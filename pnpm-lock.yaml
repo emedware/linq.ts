@@ -172,6 +172,40 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
+  packages/google-sheets:
+    dependencies:
+      '@linq.ts/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      '@types/chai':
+        specifier: ^5.2.3
+        version: 5.2.3
+      '@types/mocha':
+        specifier: ^10.0.10
+        version: 10.0.10
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+      chai:
+        specifier: ^6.3.0
+        version: 6.3.0
+      mocha:
+        specifier: ^12.0.3
+        version: 12.0.3
+      ts-node:
+        specifier: ^10.9.2
+        version: 10.9.2(@types/node@26.6.11)(typescript@5.9.3)
+      tsdown:
+        specifier: ^0.23.8
+        version: 0.23.8(tsx@4.23.15)(typescript@5.9.3)
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
   packages/idb:
     dependencies:
       '@linq.ts/core':

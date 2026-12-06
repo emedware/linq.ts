@@ -1,0 +1,735 @@
+// Deferred Sheets query source: fetch at terminal, delegate to mem pipeline.
+
+import type {
+	IterableRoot,
+	JoinKind,
+	LxValue,
+	Predicate,
+	QuerySource,
+	SyncQuerySource,
+} from '@linq.ts/core/provide'
+import {
+	assertReadableSource,
+	buildDictionary,
+	buildHashSet,
+	buildLookup,
+	DirectQuerySource,
+	elementAtOrDefaultImpl,
+	firstOrDefaultImpl,
+	lastOrDefaultImpl,
+	normalizeOptionalPredicate,
+	normalizeRequiredPredicate,
+	parseObject,
+	parsePredicate,
+	parseScalarLambda,
+	partialToDbValue,
+	singleOrDefaultImpl,
+	stableKey,
+	throwEmpty,
+	throwMoreThanOne,
+	throwOutOfRange,
+	validateIndexArg,
+} from '@linq.ts/core/provide'
+import { decodeCell } from './decode'
+import type { DiscoveryCache } from './discovery'
+import { resolveTable } from './discovery'
+import { mapTransportError, withReadBackoff } from './errors'
+import type { SheetsOp } from './ops'
+import { materializeOther } from './ops'
+import type {
+	GoogleSheetsDiagnostics,
+	SheetsCell,
+	SheetsDateCodec,
+	SheetsTableMeta,
+	SheetsTransport,
+} from './types'
+
+export interface SourceCtx {
+	spreadsheetId: string
+	transport: SheetsTransport
+	cache: DiscoveryCache
+	diag?: GoogleSheetsDiagnostics
+	owner: object
+	dateCodec?: SheetsDateCodec | null
+}
+
+export async function fetchTableRows(
+	ctx: SourceCtx,
+	table: SheetsTableMeta
+): Promise<Record<string, unknown>[]> {
+	ctx.diag?.requests.push({ op: 'readGridValues', table: table.tableName })
+	let grid: { values: SheetsCell[][] }
+	try {
+		grid = await withReadBackoff(
+			() => ctx.transport.readGridValues(ctx.spreadsheetId, table.gridRange),
+			{ isSafeRead: true }
+		)
+	} catch (e) {
+		throw mapTransportError(e, {
+			spreadsheetId: ctx.spreadsheetId,
+			table: table.tableName,
+			operation: 'read',
+		})
+	}
+	const rows: Record<string, unknown>[] = []
+	for (let r = 0; r < grid.values.length; r++) {
+		const cells = grid.values[r]
+		if (
+			cells.every(
+				(c) =>
+					(c.effectiveValue === null ||
+						c.effectiveValue === undefined ||
+						c.effectiveValue === '') &&
+					!c.formula &&
+					!c.error
+			)
+		)
+			continue
+		const row: Record<string, unknown> = {}
+		for (let c = 0; c < table.columns.length; c++) {
+			const col = table.columns[c]
+			const cell = cells[c] ?? { effectiveValue: null }
+			row[col.columnName] = decodeCell({
+				spreadsheetId: ctx.spreadsheetId,
+				tableName: table.tableName,
+				column: col,
+				cell,
+				rowNumber: table.gridRange.startRowIndex + r,
+				columnIndex: table.gridRange.startColumnIndex + c,
+				dateCodec: ctx.dateCodec,
+			})
+		}
+		rows.push(row)
+	}
+	return rows
+}
+
+export class SheetsQuerySource<Entry> implements QuerySource<Entry> {
+	readonly owner: object
+	constructor(
+		private ctx: SourceCtx,
+		private tableName: string,
+		private ops: SheetsOp[] = []
+	) {
+		this.owner = ctx.owner
+	}
+	get __table(): string {
+		return this.tableName
+	}
+	private cloneWith(op: SheetsOp): SheetsQuerySource<Entry> {
+		return new SheetsQuerySource<Entry>(this.ctx, this.tableName, [...this.ops, op])
+	}
+	private cloneAs<Output>(ops: SheetsOp[]): SheetsQuerySource<Output> {
+		return new SheetsQuerySource<Output>(this.ctx, this.tableName, ops)
+	}
+	private async table(): Promise<SheetsTableMeta> {
+		return resolveTable({
+			spreadsheetId: this.ctx.spreadsheetId,
+			tableName: this.tableName,
+			transport: this.ctx.transport,
+			cache: this.ctx.cache,
+			diag: this.ctx.diag,
+		})
+	}
+	async executePipeline(): Promise<unknown[]> {
+		const table = await this.table()
+		const decoded = await fetchTableRows(this.ctx, table)
+		let sync: SyncQuerySource<unknown> = new DirectQuerySource<unknown>(decoded, [])
+		for (const op of this.ops) {
+			switch (op.kind) {
+				case 'where':
+					sync = sync.where(op.run as (r: unknown) => boolean) as SyncQuerySource<unknown>
+					break
+				case 'select':
+				case 'selectScalar':
+				case 'cast':
+					sync = sync.select(op.run as (r: unknown) => unknown)
+					break
+				case 'ofType':
+					sync = sync.where(
+						op.run as (r: unknown) => boolean
+					) as unknown as SyncQuerySource<unknown>
+					break
+				case 'order':
+					sync = applyOrders(sync, op.orders)
+					break
+				case 'skip':
+					sync = sync.skip(op.n)
+					break
+				case 'take':
+					sync = sync.take(op.n)
+					break
+				case 'distinct':
+					sync = sync.distinct()
+					break
+				case 'distinctBy':
+					sync = sync.distinctBy(op.run as (r: unknown) => unknown)
+					break
+				case 'defaultIfEmpty':
+					sync = sync.defaultIfEmpty(op.dft as never)
+					break
+				case 'reverse':
+					sync = sync.reverse()
+					break
+				case 'concat': {
+					const o = await op.rows()
+					sync = sync.concat(o as IterableRoot<unknown>)
+					break
+				}
+				case 'set': {
+					const o = await op.rows()
+					if (op.op === 'union') sync = sync.union(o as IterableRoot<unknown>)
+					else if (op.op === 'unionAll') sync = sync.concat(o as IterableRoot<unknown>)
+					else if (op.op === 'intersect') sync = sync.intersect(o as IterableRoot<unknown>)
+					else sync = sync.except(o as IterableRoot<unknown>)
+					break
+				}
+				case 'setBy': {
+					const o = await op.rows()
+					if (op.op === 'union')
+						sync = sync.unionBy(o as IterableRoot<unknown>, op.key as (r: unknown) => never)
+					else if (op.op === 'intersect')
+						sync = sync.intersectBy(o as IterableRoot<unknown>, op.key as (r: unknown) => never)
+					else sync = sync.exceptBy(o as IterableRoot<unknown>, op.key as (r: unknown) => never)
+					break
+				}
+				case 'join': {
+					const inner = await op.inner()
+					sync = sync.join(
+						inner as IterableRoot<unknown>,
+						op.outerKey as (r: unknown) => never,
+						op.innerKey as (r: unknown) => unknown,
+						op.result as (o: unknown, i: unknown) => never,
+						op.mode
+					) as SyncQuerySource<unknown>
+					break
+				}
+				case 'groupJoin': {
+					const inner = await op.inner()
+					sync = sync.groupJoin(
+						inner as IterableRoot<unknown>,
+						op.outerKey as (r: unknown) => never,
+						op.innerKey as (r: unknown) => unknown,
+						op.result as (o: unknown, g: SyncQuerySource<unknown>) => never
+					) as SyncQuerySource<unknown>
+					break
+				}
+				case 'groupBy': {
+					sync = (
+						sync as unknown as {
+							groupBy(
+								k: (r: unknown) => unknown,
+								r: (k: unknown, g: SyncQuerySource<unknown>) => unknown
+							): SyncQuerySource<unknown>
+						}
+					).groupBy(
+						op.key as (r: unknown) => unknown,
+						op.result as (k: unknown, g: SyncQuerySource<unknown>) => unknown
+					)
+					break
+				}
+				case 'aggregateBy': {
+					sync = (
+						sync as unknown as {
+							aggregateBy(
+								k: (r: unknown) => unknown,
+								s: unknown,
+								f: (a: unknown, r: unknown) => unknown
+							): SyncQuerySource<unknown>
+						}
+					).aggregateBy(
+						op.key as (r: unknown) => unknown,
+						op.seed as unknown,
+						op.func as (a: unknown, r: unknown) => unknown
+					)
+					break
+				}
+				case 'countBy': {
+					sync = sync.countBy(
+						op.key as (r: unknown) => never
+					) as unknown as SyncQuerySource<unknown>
+					break
+				}
+			}
+		}
+		return sync.toArray()
+	}
+	toArray(): Promise<Entry[]> {
+		return this.executePipeline() as Promise<Entry[]>
+	}
+	async *[Symbol.asyncIterator](): AsyncGenerator<Entry, void, void> {
+		const rows = await this.executePipeline()
+		for (const r of rows) yield r as Entry
+	}
+	private filtered(
+		predicate: Predicate<Entry> | null | undefined,
+		op: string
+	): SheetsQuerySource<Entry> {
+		const filter = normalizeOptionalPredicate(predicate, op)
+		if (!filter) return this
+		const parsed =
+			typeof predicate === 'function'
+				? parsePredicate(predicate)
+				: partialToDbValue(predicate as Partial<Entry>)
+		void parsed
+		return this.cloneWith({ kind: 'where', run: filter as (row: never) => boolean })
+	}
+	where(predicate: Predicate<Entry>): QuerySource<Entry> {
+		if (typeof predicate === 'function') {
+			const parsed = parsePredicate(predicate)
+			void parsed
+			return this.cloneWith({ kind: 'where', run: predicate as (row: never) => boolean })
+		}
+		if (predicate !== null && typeof predicate === 'object') {
+			const parsed = partialToDbValue(predicate as Partial<Entry>)
+			void parsed
+			const filter = normalizeRequiredPredicate(predicate, 'where')
+			return this.cloneWith({ kind: 'where', run: filter as (row: never) => boolean })
+		}
+		throw new Error('where predicate must be a function or a partial object')
+	}
+	select<Output>(selector: (entry: Entry) => Output): QuerySource<Output> {
+		try {
+			const parsed = parseObject(selector as (e: Entry) => Record<string, unknown>)
+			void parsed
+			return this.cloneAs<Output>([
+				...this.ops,
+				{ kind: 'select', run: selector as (row: never) => unknown },
+			])
+		} catch {
+			const parsed = parseScalarLambda(selector)
+			void parsed
+			return this.cloneAs<Output>([
+				...this.ops,
+				{ kind: 'selectScalar', run: selector as (row: never) => unknown },
+			])
+		}
+	}
+	async first(predicate?: Predicate<Entry>): Promise<Entry> {
+		const q = this.filtered(predicate, 'first')
+		const rows = await q.cloneWith({ kind: 'take', n: 1 }).executePipeline()
+		if (rows.length === 0) throwEmpty('first')
+		return rows[0] as Entry
+	}
+	firstOrDefault(predicate?: Predicate<Entry> | null, dft?: Entry | null): Promise<Entry | null> {
+		return firstOrDefaultImpl(this, predicate, dft)
+	}
+	async single(predicate?: Predicate<Entry>): Promise<Entry> {
+		const q = this.filtered(predicate, 'single')
+		const rows = await q.cloneWith({ kind: 'take', n: 2 }).executePipeline()
+		if (rows.length === 0) throwEmpty('single')
+		if (rows.length > 1) throwMoreThanOne('single')
+		return rows[0] as Entry
+	}
+	singleOrDefault(predicate?: Predicate<Entry> | null, dft?: Entry | null): Promise<Entry | null> {
+		return singleOrDefaultImpl(this, predicate, dft)
+	}
+	async last(predicate?: Predicate<Entry>): Promise<Entry> {
+		const q = this.filtered(predicate, 'last')
+		const rows = await q.executePipeline()
+		if (rows.length === 0) throwEmpty('last')
+		return rows[rows.length - 1] as Entry
+	}
+	lastOrDefault(predicate?: Predicate<Entry> | null, dft?: Entry | null): Promise<Entry | null> {
+		return lastOrDefaultImpl(this, predicate, dft)
+	}
+	async elementAt(index: number): Promise<Entry> {
+		validateIndexArg('elementAt', index)
+		const rows = await this.cloneWith({ kind: 'take', n: index + 1 }).executePipeline()
+		if (index >= rows.length) throwOutOfRange(index)
+		return rows[index] as Entry
+	}
+	elementAtOrDefault(index: number, dft?: Entry | null): Promise<Entry | null> {
+		return elementAtOrDefaultImpl(this, index, dft)
+	}
+	async any(predicate?: Predicate<Entry>): Promise<boolean> {
+		const q = this.filtered(predicate, 'any')
+		return (await q.cloneWith({ kind: 'take', n: 1 }).executePipeline()).length > 0
+	}
+	async all(predicate: Predicate<Entry>): Promise<boolean> {
+		const filter = normalizeRequiredPredicate(predicate, 'all')
+		for (const row of await this.executePipeline())
+			if (!(filter as (r: unknown) => boolean)(row)) return false
+		return true
+	}
+	async contains(value: Entry): Promise<boolean> {
+		const k = stableKey(value)
+		return (await this.executePipeline()).some((r) => stableKey(r) === k)
+	}
+	async sequenceEqual(other: QuerySource<Entry> | IterableRoot<Entry>): Promise<boolean> {
+		assertReadableSource(other, 'sequenceEqual')
+		const a = await this.executePipeline()
+		const b = await materializeOther(other)
+		if (a.length !== b.length) return false
+		return a.every((v, i) => stableKey(v) === stableKey(b[i]))
+	}
+	concat(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
+		assertReadableSource(other, 'concat')
+		return this.cloneWith({ kind: 'concat', rows: () => materializeOther(other) })
+	}
+	union(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
+		assertReadableSource(other, 'union')
+		return this.cloneWith({ kind: 'set', op: 'union', rows: () => materializeOther(other) })
+	}
+	unionBy<Key>(
+		other: QuerySource<Entry> | IterableRoot<Entry>,
+		keySelector: (entry: Entry) => Key
+	): QuerySource<Entry> {
+		assertReadableSource(other, 'unionBy')
+		return this.cloneWith({
+			kind: 'setBy',
+			op: 'union',
+			rows: () => materializeOther(other),
+			key: keySelector as (row: never) => unknown,
+		})
+	}
+	intersect(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
+		assertReadableSource(other, 'intersect')
+		return this.cloneWith({ kind: 'set', op: 'intersect', rows: () => materializeOther(other) })
+	}
+	intersectBy<Key>(
+		other: QuerySource<Entry> | IterableRoot<Entry>,
+		keySelector: (entry: Entry) => Key
+	): QuerySource<Entry> {
+		assertReadableSource(other, 'intersectBy')
+		return this.cloneWith({
+			kind: 'setBy',
+			op: 'intersect',
+			rows: () => materializeOther(other),
+			key: keySelector as (row: never) => unknown,
+		})
+	}
+	except(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
+		assertReadableSource(other, 'except')
+		return this.cloneWith({ kind: 'set', op: 'except', rows: () => materializeOther(other) })
+	}
+	exceptBy<Key>(
+		other: QuerySource<Entry> | IterableRoot<Entry>,
+		keySelector: (entry: Entry) => Key
+	): QuerySource<Entry> {
+		assertReadableSource(other, 'exceptBy')
+		return this.cloneWith({
+			kind: 'setBy',
+			op: 'except',
+			rows: () => materializeOther(other),
+			key: keySelector as (row: never) => unknown,
+		})
+	}
+	distinctBy<Key>(keySelector: (entry: Entry) => Key): QuerySource<Entry> {
+		return this.cloneWith({ kind: 'distinctBy', run: keySelector as (row: never) => unknown })
+	}
+	reverse(): QuerySource<Entry> {
+		return this.cloneWith({ kind: 'reverse' })
+	}
+	groupJoin<Inner, Key, Result>(
+		inner: QuerySource<Inner> | IterableRoot<Inner>,
+		outerKey: (entry: Entry) => Key,
+		innerKey: (inner: Inner) => Key,
+		result: (outer: Entry, group: SyncQuerySource<Inner>) => Result
+	): QuerySource<Result> {
+		assertReadableSource(inner, 'groupJoin')
+		return this.cloneAs<Result>([
+			...this.ops,
+			{
+				kind: 'groupJoin',
+				inner: () => materializeOther(inner),
+				outerKey: outerKey as (row: never) => unknown,
+				innerKey: innerKey as unknown as (row: unknown) => unknown,
+				result: result as unknown as (o: never, g: SyncQuerySource<unknown>) => unknown,
+			},
+		])
+	}
+	orderBy(selector: (entry: Entry) => unknown): QuerySource<Entry> {
+		return this.cloneWith({
+			kind: 'order',
+			orders: [{ run: selector as (row: never) => unknown, direction: 'asc' }],
+		})
+	}
+	orderByDescending(selector: (entry: Entry) => unknown): QuerySource<Entry> {
+		return this.cloneWith({
+			kind: 'order',
+			orders: [{ run: selector as (row: never) => unknown, direction: 'desc' }],
+		})
+	}
+	thenBy(selector: (entry: Entry) => unknown): QuerySource<Entry> {
+		const last = this.ops[this.ops.length - 1]
+		if (last?.kind === 'order')
+			return new SheetsQuerySource<Entry>(this.ctx, this.tableName, [
+				...this.ops.slice(0, -1),
+				{
+					kind: 'order',
+					orders: [
+						...last.orders,
+						{ run: selector as (row: never) => unknown, direction: 'asc' as const },
+					],
+				},
+			])
+		return this.cloneWith({
+			kind: 'order',
+			orders: [{ run: selector as (row: never) => unknown, direction: 'asc' }],
+		})
+	}
+	thenByDescending(selector: (entry: Entry) => unknown): QuerySource<Entry> {
+		const last = this.ops[this.ops.length - 1]
+		if (last?.kind === 'order')
+			return new SheetsQuerySource<Entry>(this.ctx, this.tableName, [
+				...this.ops.slice(0, -1),
+				{
+					kind: 'order',
+					orders: [
+						...last.orders,
+						{ run: selector as (row: never) => unknown, direction: 'desc' as const },
+					],
+				},
+			])
+		return this.cloneWith({
+			kind: 'order',
+			orders: [{ run: selector as (row: never) => unknown, direction: 'desc' }],
+		})
+	}
+	skip(n: number): QuerySource<Entry> {
+		validateIndexArg('skip', n)
+		return this.cloneWith({ kind: 'skip', n })
+	}
+	take(n: number): QuerySource<Entry> {
+		validateIndexArg('take', n)
+		const prev = [...this.ops].reverse().find((o) => o.kind === 'take') as { n: number } | undefined
+		return this.cloneWith({ kind: 'take', n: prev ? Math.min(prev.n, n) : n })
+	}
+	distinct(): QuerySource<Entry> {
+		return this.cloneWith({ kind: 'distinct' })
+	}
+	join<Inner, Key, Result>(
+		inner: QuerySource<Inner> | IterableRoot<Inner>,
+		outerKey: (entry: Entry) => Key,
+		innerKey: (inner: Inner) => Key,
+		result: (outer: Entry, inner: Inner | null) => Result,
+		mode: JoinKind = 'inner'
+	): QuerySource<Result> {
+		assertReadableSource(inner, 'join')
+		return this.cloneAs<Result>([
+			...this.ops,
+			{
+				kind: 'join',
+				inner: () => materializeOther(inner),
+				outerKey: outerKey as (row: never) => unknown,
+				innerKey: innerKey as unknown as (row: unknown) => unknown,
+				result: result as unknown as (o: never, i: unknown) => unknown,
+				mode,
+			},
+		])
+	}
+	groupBy<Key extends LxValue, Result>(
+		keySelector: (entry: Entry) => Key,
+		resultSelector: (key: Key, entries: SyncQuerySource<Entry>) => Result
+	): QuerySource<Result> {
+		return this.cloneAs<Result>([
+			...this.ops,
+			{
+				kind: 'groupBy',
+				key: keySelector as (row: never) => unknown,
+				result: resultSelector as unknown as (k: never, g: SyncQuerySource<never>) => unknown,
+			},
+		])
+	}
+	aggregateBy<Key, Acc>(
+		keySelector: (entry: Entry) => Key,
+		seed: Acc,
+		func: (acc: Acc, entry: Entry) => Acc
+	): QuerySource<{ key: Key; value: Acc }> {
+		return this.cloneAs<{ key: Key; value: Acc }>([
+			...this.ops,
+			{
+				kind: 'aggregateBy',
+				key: keySelector as (row: never) => unknown,
+				seed,
+				func: func as (a: never, r: never) => unknown,
+			},
+		])
+	}
+	defaultIfEmpty(dft?: Entry): QuerySource<Entry> {
+		return this.cloneWith({ kind: 'defaultIfEmpty', dft, hasDefault: dft !== undefined })
+	}
+	order(): QuerySource<Entry> {
+		return this.cloneWith({
+			kind: 'order',
+			orders: [{ run: ((x: never) => x) as (row: never) => unknown, direction: 'asc' }],
+		})
+	}
+	orderDescending(): QuerySource<Entry> {
+		return this.cloneWith({
+			kind: 'order',
+			orders: [{ run: ((x: never) => x) as (row: never) => unknown, direction: 'desc' }],
+		})
+	}
+	countBy<Key>(keySelector: (entry: Entry) => Key): QuerySource<{ key: Key; count: number }> {
+		return this.cloneAs<{ key: Key; count: number }>([
+			...this.ops,
+			{ kind: 'countBy', key: keySelector as (row: never) => unknown },
+		])
+	}
+	toDictionary<Key, Element = Entry>(
+		keySelector: (entry: Entry) => Key,
+		elementSelector?: (entry: Entry) => Element
+	): Promise<Map<Key, Element>> {
+		return this.executePipeline().then((rows) =>
+			buildDictionary(rows, keySelector as (r: unknown) => Key, elementSelector as never)
+		)
+	}
+	toLookup<Key, Element = Entry>(
+		keySelector: (entry: Entry) => Key,
+		elementSelector?: (entry: Entry) => Element
+	): Promise<Map<Key, Element[]>> {
+		return this.executePipeline().then((rows) =>
+			buildLookup(rows, keySelector as (r: unknown) => Key, elementSelector as never)
+		)
+	}
+	toHashSet(): Promise<Set<Entry>> {
+		return this.executePipeline().then((rows) => buildHashSet(rows) as Set<Entry>)
+	}
+	toList(): Promise<Entry[]> {
+		return this.toArray()
+	}
+	cast<Output>(fn: (entry: Entry) => Output): QuerySource<Output> {
+		return this.cloneAs<Output>([...this.ops, { kind: 'cast', run: fn as (row: never) => unknown }])
+	}
+	ofType<Output extends Entry>(guard: (entry: Entry) => entry is Output): QuerySource<Output> {
+		return this.cloneAs<Output>([
+			...this.ops,
+			{ kind: 'ofType', run: guard as (row: never) => boolean },
+		])
+	}
+	count(predicate?: Predicate<Entry>): Promise<number> {
+		const q = this.filtered(predicate, 'count')
+		return q.executePipeline().then((rows) => rows.length)
+	}
+	longCount(predicate?: Predicate<Entry>): Promise<number> {
+		return this.count(predicate)
+	}
+	sum(): Promise<number>
+	sum(selector: (entry: Entry) => number): Promise<number>
+	sum(selector?: (entry: Entry) => number): Promise<number> {
+		const sel = (selector ?? ((row: Entry) => row as unknown as number)) as (row: unknown) => number
+		return this.executePipeline().then((rows): number => {
+			let t = 0
+			for (const r of rows) t += sel(r)
+			return t
+		})
+	}
+	avg(): Promise<number>
+	avg(selector: (entry: Entry) => number): Promise<number>
+	avg(selector?: (entry: Entry) => number): Promise<number> {
+		const sel = (selector ?? ((row: Entry) => row as unknown as number)) as (row: unknown) => number
+		return this.executePipeline().then((rows) => {
+			let t = 0
+			for (const r of rows) t += sel(r)
+			if (rows.length === 0) throwEmpty('avg')
+			return t / Math.max(1, rows.length)
+		})
+	}
+	average(): Promise<number>
+	average(selector: (entry: Entry) => number): Promise<number>
+	average(selector?: (entry: Entry) => number): Promise<number> {
+		return this.avg(selector as (entry: Entry) => number)
+	}
+	min(): Promise<number>
+	min(selector: (entry: Entry) => number): Promise<number>
+	min(selector?: (entry: Entry) => number): Promise<number> {
+		const sel = (selector ?? ((row: Entry) => row as unknown as number)) as (row: unknown) => number
+		return this.executePipeline().then((rows) => {
+			let b: number | null = null
+			for (const r of rows) {
+				const v = sel(r)
+				if (b === null || v < b) b = v
+			}
+			if (b === null) throwEmpty('min')
+			return b
+		})
+	}
+	max(): Promise<number>
+	max(selector: (entry: Entry) => number): Promise<number>
+	max(selector?: (entry: Entry) => number): Promise<number> {
+		const sel = (selector ?? ((row: Entry) => row as unknown as number)) as (row: unknown) => number
+		return this.executePipeline().then((rows) => {
+			let b: number | null = null
+			for (const r of rows) {
+				const v = sel(r)
+				if (b === null || v > b) b = v
+			}
+			if (b === null) throwEmpty('max')
+			return b
+		})
+	}
+	minBy<Key>(keySelector: (entry: Entry) => Key): Promise<Entry | null> {
+		return this.executePipeline().then((rows) => {
+			let best: unknown = null
+			let bestK: unknown
+			let seen = false
+			for (const r of rows) {
+				const k = (keySelector as (x: unknown) => unknown)(r)
+				if (!seen || compare2(k, bestK) < 0) {
+					best = r
+					bestK = k
+					seen = true
+				}
+			}
+			return (best ?? null) as Entry | null
+		})
+	}
+	maxBy<Key>(keySelector: (entry: Entry) => Key): Promise<Entry | null> {
+		return this.executePipeline().then((rows) => {
+			let best: unknown = null
+			let bestK: unknown
+			let seen = false
+			for (const r of rows) {
+				const k = (keySelector as (x: unknown) => unknown)(r)
+				if (!seen || compare2(k, bestK) > 0) {
+					best = r
+					bestK = k
+					seen = true
+				}
+			}
+			return (best ?? null) as Entry | null
+		})
+	}
+	aggregate<Acc>(
+		seed: Acc,
+		func: (acc: Acc, entry: Entry) => Acc,
+		resultSelector?: (acc: Acc) => unknown
+	): Promise<unknown> {
+		return this.executePipeline().then((rows) => {
+			let acc = seed
+			for (const r of rows) acc = func(acc, r as Entry)
+			return resultSelector ? resultSelector(acc) : acc
+		})
+	}
+}
+function compare2(a: unknown, b: unknown): number {
+	if (a === b) return 0
+	if (a == null) return -1
+	if (b == null) return 1
+	if (typeof a === 'number' && typeof b === 'number') return a < b ? -1 : 1
+	if (typeof a === 'string' && typeof b === 'string') return a < b ? -1 : a > b ? 1 : 0
+	return 0
+}
+function applyOrders(
+	sync: SyncQuerySource<unknown>,
+	orders: { run: (row: never) => unknown; direction: 'asc' | 'desc' }[]
+): SyncQuerySource<unknown> {
+	const first = orders[0]
+	let out =
+		first.direction === 'asc'
+			? sync.orderBy(first.run as (row: unknown) => unknown)
+			: sync.orderByDescending(first.run as (row: unknown) => unknown)
+	for (const o of orders.slice(1)) {
+		const cur = out as unknown as {
+			thenBy(s: (r: unknown) => unknown): SyncQuerySource<unknown>
+			thenByDescending(s: (r: unknown) => unknown): SyncQuerySource<unknown>
+		}
+		out =
+			o.direction === 'asc'
+				? cur.thenBy(o.run as (row: unknown) => unknown)
+				: cur.thenByDescending(o.run as (row: unknown) => unknown)
+	}
+	return out
+}

@@ -185,7 +185,23 @@ export const searchIndex: SearchEntry[] = [
 
 export function searchDocs(query: string, limit = 8): SearchEntry[] {
 	const q = query.trim().toLowerCase()
-	if (!q) return []
+	if (!q)
+		return [
+			{
+				href: '/google-sheets/setup',
+				label: 'Sheets setup',
+				group: 'Sheets',
+				keywords:
+					'google sheets native table setup format convert to table keys prepareTable metadata spreadsheetId service account oauth',
+			},
+			{
+				href: '/google-sheets/provider',
+				label: 'Sheets provider',
+				group: 'Sheets',
+				keywords:
+					'google sheets provider query write formula capabilities indeterminate blank decoding metadata troubleshooting',
+			},
+		]
 	const terms = q.split(/\s+/)
 	const scored = searchIndex
 		.map((e) => {

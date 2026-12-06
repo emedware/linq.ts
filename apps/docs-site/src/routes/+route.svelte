@@ -121,6 +121,13 @@ const groups: { title: string; links: { href: string; label: string }[] }[] = [
 		],
 	},
 	{
+		title: 'Sheets',
+		links: [
+			{ href: '/google-sheets/setup', label: 'Setup tutorial' },
+			{ href: '/google-sheets/provider', label: 'Provider reference' },
+		],
+	},
+	{
 		title: 'IndexedDB',
 		links: [
 			{ href: '/idb/provider', label: 'Provider setup' },

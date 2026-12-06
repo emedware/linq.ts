@@ -629,4 +629,63 @@ await provider.executeReturning(users, {
 // readwrite transactions on the same store; mergeFrom across
 // stores rejects explicitly — write per store instead`,
 	},
+
+	'sheets-setup': {
+		lang: 'ts',
+		code: `// 1. Sheets UI: headers in row 1, Format > Convert to table, name it Users
+// 2. spreadsheetId from the URL; share with a service account or use OAuth
+import { GoogleSheetsProvider } from '@linq.ts/google-sheets'
+
+const provider = new GoogleSheetsProvider(
+	{ spreadsheetId: '1Bxi...', keys: [{ tableName: 'Users', keys: ['id'] }] },
+	transport // your authenticated SheetsTransport (googleapis/fetch wrapper)
+)
+await provider.prepareTable('Users')
+const rows = await provider.from<User>('Users').where({ active: true }).toArray()`,
+	},
+	'sheets-provider': {
+		lang: 'ts',
+		code: `import { GoogleSheetsProvider } from '@linq.ts/google-sheets'
+
+const provider = new GoogleSheetsProvider(
+	{ spreadsheetId, keys: [{ tableName: 'Users', keys: ['id'] }] },
+	transport // injected: owns OAuth/service-account auth + token refresh
+)
+// from() is sync with zero I/O; terminals fetch fresh metadata + values
+const q = provider.from<User>('Users').where((u) => u.age > 25).orderBy((u) => u.age)
+await q.toArray()`,
+	},
+	'sheets-query': {
+		lang: 'ts',
+		code: `// same LINQ surface, evaluated locally after fetch (fresh per terminal)
+const rows = await provider
+	.from<User>('Users')
+	.where({ dept: 'HR' })
+	.orderBy((u) => u.age)
+	.select((u) => ({ name: u.name }))
+	.toArray()
+// iteration walks the fetched snapshot — no server cursor
+for await (const u of provider.from<User>('Users').take(5)) { /* ... */ }`,
+	},
+	'sheets-write': {
+		lang: 'ts',
+		code: `import { directCrud } from '@linq.ts/core/direct'
+
+await provider.prepareTable('Users') // explicit, repeatable, preserves foreign metadata
+const db = directCrud(provider)
+await db.table<User>('Users').insert([{ id: 3, name: 'Cy' }])
+await provider.execute(provider.table<User>('Users'), {
+	kind: 'update', match: { id: 1 }, patch: { name: 'Ada' },
+})
+await provider.executeReturning(provider.table<User>('Users'), {
+	kind: 'delete', match: (u) => u.age < 18,
+})`,
+	},
+	'sheets-errors': {
+		lang: 'ts',
+		code: `// blanks -> null; bad cells raise table/column/cell context
+// TABLE_NOT_FOUND, INVALID_SCHEMA, DECODING, UNSUPPORTED_COLUMN,
+// MISSING_KEY, DUPLICATE_KEY, MISSING_METADATA, KEY_MISMATCH,
+// FORMULA_CELL, INDETERMINATE (recover via prepareTable, never re-append)`,
+	},
 }
