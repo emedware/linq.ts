@@ -24,11 +24,12 @@ import {
 	markSourcePlaceholders,
 	matchReceiverProjection,
 	mergeInsertSourceFrom,
+	mergeWriteSourceFrom,
 	parseLqBody,
 	sourcePlaceholderIndex,
 	splitInsertHeadFragment,
 	splitTopLevelEntries,
-	splitWriteTargetFragment,
+	splitUpdateDeleteHeadFragment,
 } from '@linq.ts/lq/plugin'
 import { parse } from 'acorn'
 
@@ -81,11 +82,39 @@ export function analyzeWriteTemplate(body: string): WriteTemplateScope | null {
 	if (head.kind !== 'update' && head.kind !== 'delete' && head.kind !== 'insert') return null
 	const vars: WriteScopeVar[] = []
 	if (head.kind === 'update' || head.kind === 'delete') {
-		const parts = splitWriteTargetFragment(head.text.trim())
+		// Single-target AND source-driven heads (`… from s in ${src} on …`)
+		// merge like the runtime before splitting (see
+		// `mergeWriteSourceFrom` + `splitUpdateDeleteHeadFragment`).
+		const merged = mergeWriteSourceFrom(
+			head.text.trim(),
+			parsed.clauses.slice(1).map((c) => ({ index: c.index, kind: c.kind, text: c.text }))
+		)
+		const parts = splitUpdateDeleteHeadFragment(merged.headText)
 		if (!parts) return null
-		const idx = sourcePlaceholderIndex(parts.source)
+		const idx = sourcePlaceholderIndex(parts.target)
 		if (idx === null) return null
 		vars.push({ name: parts.rangeVar, placeholderIndex: idx, role: 'target' })
+		if (parts.sourceVar !== null && parts.source !== null) {
+			const sIdx = sourcePlaceholderIndex(parts.source)
+			if (sIdx === null) return null
+			vars.push({ name: parts.sourceVar, placeholderIndex: sIdx, role: 'source' })
+			// Join keys ride the scope too: `checkWriteTemplate` reports
+			// unknown range vars inside `on`/`equals` verbatim (clause 1).
+			if (parts.targetKey !== null && parts.sourceKey !== null) {
+				vars.push({ name: `on:${parts.targetKey}`, placeholderIndex: -1, role: 'target' })
+				vars.push({ name: `equals:${parts.sourceKey}`, placeholderIndex: -2, role: 'source' })
+			}
+		}
+		// The merged `from` is the head continuation, not a scope fragment.
+		const fragments: Fragment[] = []
+		for (const c of parsed.clauses.slice(1 + merged.consumed)) {
+			if (c.kind !== 'where' && c.kind !== 'select') {
+				if (c.kind !== head.kind) return null
+				continue
+			}
+			fragments.push({ index: c.index, kind: c.kind, text: c.text })
+		}
+		return { op: head.kind as 'update' | 'delete', vars, fragments }
 	} else {
 		// Source-driven insert lexes `insert … from s in ${src}` as an
 		// `insert` head plus a `from` clause — merge them like the runtime
@@ -112,17 +141,8 @@ export function analyzeWriteTemplate(body: string): WriteTemplateScope | null {
 			}
 			fragments.push({ index: c.index, kind: c.kind, text: c.text })
 		}
-		return { op: head.kind, vars, fragments }
+		return { op: head.kind as 'insert', vars, fragments }
 	}
-	const fragments: Fragment[] = []
-	for (const c of parsed.clauses) {
-		if (c.kind !== 'where' && c.kind !== 'select') {
-			if (c.kind !== head.kind) return null
-			continue
-		}
-		fragments.push({ index: c.index, kind: c.kind, text: c.text })
-	}
-	return { op: head.kind, vars, fragments }
 }
 
 /** Element-type view: member name -> TS type string (`number`, `string`, ...). */
@@ -315,6 +335,102 @@ function checkFragment(
 	return errors
 }
 
+/**
+ * Pair-aware fragment check: both range vars stay visible (source-driven
+ * update/delete `where`/patch), unknown member access reports against the
+ * pair. Single-var callers keep `checkFragment`; this is the two-var form.
+ */
+function checkFragmentPair(
+	fragment: string,
+	bound: ReadonlyMap<string, ElementProps>,
+	clauseIndex: number,
+	kind: string
+): string[] {
+	const visible = [...bound.keys()]
+	if (visible.length <= 1) {
+		const sole = visible[0]
+		if (!sole) return []
+		return checkFragment(fragment, sole, bound.get(sole) as ElementProps, clauseIndex, kind)
+	}
+	const errors: string[] = []
+	const NUL = String.fromCharCode(0)
+	const lowered = fragment.replace(new RegExp(`${NUL}\\d+${NUL}`, 'g'), '0')
+	let ast: unknown
+	try {
+		ast = parse(`(${lowered})`, { ecmaVersion: 2020 })
+	} catch {
+		return errors
+	}
+	const JS_GLOBALS = new Set([
+		'Math',
+		'Number',
+		'String',
+		'Boolean',
+		'Date',
+		'JSON',
+		'Object',
+		'Array',
+	])
+	const failUnknown = (name: string): string =>
+		`lq: clause ${clauseIndex} (${kind}) unknown range variable '${name}' (visible: ${visible.join(', ')}) — check the spelling (join/group/let/second-from/into introduce new range variables): \`${fragment.trim()}\``
+	const walk = (node: unknown, parent: unknown): void => {
+		if (node === null || typeof node !== 'object') return
+		const n = node as Record<string, unknown> & { type?: string }
+		if (n.type === 'MemberExpression' && (n as { computed?: boolean }).computed !== true) {
+			const base = memberBase({ object: n.object as { object?: unknown } as never })
+			const p = parent as { type?: string } | null
+			const isCalleeProp = p?.type === 'CallExpression'
+			if (base !== null && !isCalleeProp && !visible.includes(base) && !JS_GLOBALS.has(base)) {
+				// Bare globals (`Math`) are fine; anything else with no visible
+				// binding is an unknown range variable.
+				const prop = memberProp({
+					property: (n as { property?: unknown }).property,
+					computed: (n as { computed?: boolean }).computed,
+				})
+				errors.push(failUnknown(prop !== null ? `${base}.${prop}` : base))
+			} else if (base !== null && visible.includes(base)) {
+				const props = bound.get(base)
+				const prop = memberProp({
+					property: (n as { property?: unknown }).property,
+					computed: (n as { computed?: boolean }).computed,
+				})
+				if (prop !== null && props && !props.has(prop) && !JS_GLOBALS.has(prop)) {
+					errors.push(failUnknown(`${base}.${prop}`))
+				}
+			}
+		}
+		if (n.type === 'Identifier') {
+			const name = (n as { name?: unknown }).name
+			if (
+				typeof name === 'string' &&
+				!visible.includes(name) &&
+				!JS_GLOBALS.has(name) &&
+				!(name in Math) &&
+				!['true', 'false', 'null', 'undefined', 'NaN', 'Infinity'].includes(name)
+			) {
+				const p = parent as {
+					type?: string
+					property?: unknown
+					computed?: boolean
+					key?: unknown
+				} | null
+				const isMemberProp =
+					p?.type === 'MemberExpression' && (p.property as unknown) === node && p.computed !== true
+				const isObjKey =
+					p?.type === 'Property' && (p.key as unknown) === node && p.computed !== true
+				if (!isMemberProp && !isObjKey) errors.push(failUnknown(name))
+			}
+		}
+		for (const v of Object.values(n)) {
+			if (Array.isArray(v)) {
+				for (const x of v) walk(x, node)
+			} else if (v !== null && typeof v === 'object') walk(v, node)
+		}
+	}
+	walk(ast, null)
+	return errors
+}
+
 /** Check a write template against per-placeholder element types. */
 export function checkWriteTemplate(
 	body: string,
@@ -323,40 +439,79 @@ export function checkWriteTemplate(
 	const scope = analyzeWriteTemplate(body)
 	if (!scope) return null
 	// Bind each scope variable to its element type; an unresolvable slot
-	// degrades to the syntax-only path (shared with read templates).
+	// degrades to the syntax-only path (shared with read templates). Join-key
+	// pseudo-vars (`on:…`/`equals:…`) carry no type — they only surface
+	// verbatim key-scope diagnostics below.
 	const bound = new Map<string, ElementProps>()
 	for (const v of scope.vars) {
+		if (v.name.startsWith('on:') || v.name.startsWith('equals:')) continue
+		if (v.placeholderIndex < 0) continue
 		const props = resolve(v.placeholderIndex)
 		if (!props) return null
 		bound.set(v.name, props)
 	}
 	if (bound.size === 0) return []
 	const out: Array<{ clauseIndex: number; kind: string; message: string }> = []
-	for (const f of scope.fragments) {
-		// A write fragment has exactly one scope variable in scope; check
-		// the fragment against that variable's members. Fragments over a
-		// target validate the patch/insert field reads; source fragments
-		// validate source member reads.
-		const sole = scope.vars.length === 1 ? scope.vars[0] : null
-		if (!sole) continue
-		const props = bound.get(sole.name)
-		if (!props) continue
-		for (const message of checkFragment(f.text, sole.name, props, f.index, f.kind)) {
-			out.push({ clauseIndex: f.index, kind: f.kind, message })
+	// Join keys check FIRST (clause 1, both range vars visible): an unknown
+	// range var in either key names the variable plus the visible pair —
+	// verbatim with the runtime `validateWriteTemplate` shape.
+	for (const v of scope.vars) {
+		const sep = v.name.indexOf(':')
+		if (sep === -1) continue
+		const kind = v.name.slice(0, sep)
+		if (kind !== 'on' && kind !== 'equals') continue
+		const frag = v.name.slice(sep + 1)
+		for (const message of checkFragmentPair(frag, bound, 1, kind)) {
+			out.push({ clauseIndex: 1, kind, message })
 		}
+	}
+	for (const f of scope.fragments) {
+		// Single-target fragments have exactly one scope variable; check
+		// against it. Source-driven fragments check pair-aware: fragment
+		// text validates with both range vars visible (BOTH stay in scope
+		// for `where` and for the update patch).
+		if (bound.size === 1) {
+			const sole = [...bound.keys()][0]
+			const props = bound.get(sole)
+			if (!props) continue
+			for (const message of checkFragment(f.text, sole, props, f.index, f.kind)) {
+				out.push({ clauseIndex: f.index, kind: f.kind, message })
+			}
+		} else {
+			for (const message of checkFragmentPair(f.text, bound, f.index, f.kind)) {
+				out.push({ clauseIndex: f.index, kind: f.kind, message })
+			}
+		}
+		// Selected property check: pair-aware. Terminal `select` on a
+		// source-driven update projects the PATCH shape (target type); on a
+		// source-driven insert it projects the RECORD shape (source type).
+		// Single-target checks keep exact prior behavior.
+		const boundProps: ReadonlyMap<string, string> | null = (() => {
+			if (bound.size === 1) return bound.get([...bound.keys()][0]) ?? null
+			// update/delete patch: target shape (scope.vars[0] is the target
+			// slot; checkWriteTemplate bound it above).
+			if ((scope.op === 'update' || scope.op === 'delete') && scope.vars.length >= 2) {
+				return bound.get(scope.vars[0].name) ?? null
+			}
+			// insert record: source shape (sole bound entry when present).
+			if (scope.op === 'insert' && bound.size >= 1) return bound.get([...bound.keys()][0]) ?? null
+			return null
+		})()
+		const known = boundProps ? [...boundProps.keys()] : null
 		// Selected property check: when the target/source TYPE IS KNOWN,
 		// unknown output keys in the terminal object selection diagnose
 		// (shared clause-index message shape). Dynamic shapes stay silent —
 		// runtime source validation is authoritative for those.
 		if (f.kind === 'select' && f.text.trim().startsWith('{')) {
+			if (boundProps === null || known === null) continue
 			for (const key of selectOutputKeys(f.text)) {
-				if (!props.has(key)) {
+				if (!(boundProps as ReadonlyMap<string, string>).has(key)) {
 					out.push({
 						clauseIndex: f.index,
 						kind: f.kind,
 						message:
 							`lq: clause ${f.index} (${f.kind}) unknown selected property '${key}' ` +
-							`(known: ${[...props.keys()].join(', ') || '(none)'}) — check the target type: ` +
+							`(known: ${(known as string[]).join(', ') || '(none)'}) — check the target type: ` +
 							`\`${f.text.trim()}\``,
 					})
 				}

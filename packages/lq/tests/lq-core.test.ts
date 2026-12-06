@@ -360,6 +360,146 @@ describe('lq core (Array)', () => {
 		})
 	})
 
+	describe('lq CUD source-driven update/delete (add-lq-source-driven-writes)', () => {
+		it('update from another table touches only key-matched targets', async () => {
+			const dbq = directCrud(MemCrudProvider.instance)
+			const users = [
+				{ id: 1, name: 'Alice' },
+				{ id: 2, name: 'Bob' },
+			]
+			const t = dbq.from(users)
+			const staged = [
+				{ id: 1, name: 'Alicia', active: true },
+				{ id: 3, name: 'C', active: true },
+			]
+			const cmd = lq`update u in ${t} from s in ${staged} on u.id equals s.id where s.active select { name: s.name }`
+			expect(users).to.deep.equal([
+				{ id: 1, name: 'Alice' },
+				{ id: 2, name: 'Bob' },
+			])
+			expect(await cmd.count()).to.equal(1)
+			expect(users).to.deep.equal([
+				{ id: 1, name: 'Alicia' },
+				{ id: 2, name: 'Bob' },
+			])
+		})
+
+		it('delete from another table removes exactly the join hits', async () => {
+			const dbq = directCrud(MemCrudProvider.instance)
+			const users = [
+				{ id: 1, name: 'A' },
+				{ id: 2, name: 'B' },
+			]
+			const t = dbq.from(users)
+			const gone = [{ id: 2, retired: true }]
+			const cmd = lq`delete u in ${t} from s in ${gone} on u.id equals s.id where s.retired`
+			expect(await cmd.count()).to.equal(1)
+			expect(users).to.deep.equal([{ id: 1, name: 'A' }])
+		})
+
+		it('update toArray reports post-images and delete toArray reports pre-images', async () => {
+			const dbq = directCrud(MemCrudProvider.instance)
+			const u1 = [
+				{ id: 1, name: 'A' },
+				{ id: 2, name: 'B' },
+			]
+			const t1 = dbq.from(u1)
+			const post =
+				await lq`update u in ${t1} from s in ${[{ id: 1, name: 'A2' }]} on u.id equals s.id where s.id === 1 select { name: s.name }`.toArray()
+			expect(post).to.deep.equal([{ id: 1, name: 'A2' }])
+			const u2 = [
+				{ id: 1, name: 'A' },
+				{ id: 2, name: 'B' },
+			]
+			const t2 = dbq.from(u2)
+			const pre =
+				await lq`delete u in ${t2} from s in ${[{ id: 2 }]} on u.id equals s.id where s.id === 2`.toArray()
+			expect(pre).to.deep.equal([{ id: 2, name: 'B' }])
+			expect(u2).to.deep.equal([{ id: 1, name: 'A' }])
+		})
+
+		it('projection failure leaves the target untouched', async () => {
+			const dbq = directCrud(MemCrudProvider.instance)
+			const users = [{ id: 1, name: 'A' }]
+			const t = dbq.from(users)
+			const bad = [{ id: 1, boom: true }]
+			let err: unknown = null
+			try {
+				await lq`update u in ${t} from s in ${bad} on u.id equals s.id where s.boom select { name: s.missing.prop.nested.deeper }`.count()
+			} catch (e) {
+				err = e
+			}
+			expect(err).to.not.equal(null)
+			expect(users).to.deep.equal([{ id: 1, name: 'A' }])
+		})
+
+		it('predicate-free source-driven writes require allowFullTable', async () => {
+			const dbq = directCrud(MemCrudProvider.instance)
+			const users = [{ id: 1, name: 'A' }]
+			const t = dbq.from(users)
+			const staged = [{ id: 1, name: 'B' }]
+			let err: unknown = null
+			try {
+				await lq`update u in ${t} from s in ${staged} on u.id equals s.id select { name: s.name }`.count()
+			} catch (e) {
+				err = e
+			}
+			expect(String((err as Error)?.message ?? err)).to.match(/allowFullTable/)
+			const n = await writeOptions(
+				lq`update u in ${t} from s in ${staged} on u.id equals s.id select { name: s.name }`,
+				{ allowFullTable: true }
+			).count()
+			expect(n).to.equal(1)
+		})
+
+		it('grammar errors name the clause and unknown range variable', async () => {
+			const dbq = directCrud(MemCrudProvider.instance)
+			const t = dbq.from([{ id: 1 }])
+			const staged = [{ id: 1 }]
+			const cases: Array<{ label: string; run: () => Promise<unknown>; part: RegExp }> = [
+				{
+					label: 'second-from',
+					run: () =>
+						lq`update u in ${t} from s in ${staged} from x in ${staged} on u.id equals s.id select { id: 1 }`.count(),
+					part: /not supported in a write template/,
+				},
+				{
+					label: 'join-key',
+					run: () =>
+						lq`update u in ${t} from s in ${staged} on x.id equals s.id select { id: 1 }`.count(),
+					part: /unknown range variable 'x'/,
+				},
+				{
+					label: 'join-shape',
+					run: () =>
+						lq`update u in ${t} join s in ${staged} on u.id equals s.id select { id: 1 }`.count(),
+					part: /not supported in a write template/,
+				},
+				{
+					label: 'missing-select',
+					run: () =>
+						lq`update u in ${t} from s in ${staged} on u.id equals s.id where s.id`.count(),
+					part: /terminal object/,
+				},
+				{
+					label: 'delete-select',
+					run: () =>
+						lq`delete u in ${t} from s in ${staged} on u.id equals s.id select { id: 1 }`.count(),
+					part: /takes no terminal/,
+				},
+			]
+			for (const c of cases) {
+				let err: unknown = null
+				try {
+					await c.run()
+				} catch (e) {
+					err = e
+				}
+				expect(String((err as Error)?.message ?? err), c.label).to.match(c.part)
+			}
+		})
+	})
+
 	describe('lq common return alias (4.4)', () => {
 		it('all templates share one content-independent signature', async () => {
 			const rows = [{ id: 1, age: 20 }]

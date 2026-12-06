@@ -86,7 +86,7 @@ function maskStrings(src: string): string {
 	return out.join('')
 }
 
-/** Find top-level `equals` (the join contextual keyword, not `==`/`=>`). */
+/** Find top-level `equals` (the join contextual keyword, not `==`/`=>`). Member spellings (`s.equals`) keep expression roles: a `.` on either side blocks the split. */
 export function splitTopLevelEquals(text: string): [string, string] | null {
 	const masked = maskStrings(text)
 	let depthParen = 0
@@ -104,8 +104,8 @@ export function splitTopLevelEquals(text: string): [string, string] | null {
 		if (depthParen !== 0 || depthBracket !== 0 || depthBrace !== 0) continue
 		if (
 			text.startsWith('equals', i) &&
-			(i === 0 || !isIdentChar(text[i - 1])) &&
-			(i + 6 >= text.length || !isIdentChar(text[i + 6]))
+			(i === 0 || (!isIdentChar(text[i - 1]) && text[i - 1] !== '.')) &&
+			(i + 6 >= text.length || (!isIdentChar(text[i + 6]) && text[i + 6] !== '.'))
 		) {
 			return [text.slice(0, i), text.slice(i + 6)]
 		}
@@ -141,7 +141,7 @@ function matchKeywordAt(_text: string, masked: string, pos: number, kw: string):
 	if (kw === 'insert') {
 		// `insert in ${...}` (+ optional ` from s in ${...}` second head) —
 		// no range variable on the head itself. `from` also lexes (see
-		// `mergeInsertSourceFrom`): after an `insert` clause the source
+		// `mergeWriteSourceFrom`): after an `insert` clause the source
 		// `from` is consumed as a head continuation, not a read clause.
 		const rest = masked.slice(after)
 		return /\s+in\b/.test(rest)
@@ -228,8 +228,8 @@ export function splitFromFragment(fragment: string): { rangeVar: string; source:
 		if (depthParen !== 0 || depthBracket !== 0 || depthBrace !== 0) continue
 		if (
 			fragment.startsWith('in', i) &&
-			(i === 0 || !isIdentChar(fragment[i - 1])) &&
-			(i + 2 >= fragment.length || !isIdentChar(fragment[i + 2]))
+			(i === 0 || (!isIdentChar(fragment[i - 1]) && fragment[i - 1] !== '.')) &&
+			(i + 2 >= fragment.length || (!isIdentChar(fragment[i + 2]) && fragment[i + 2] !== '.'))
 		) {
 			const rangeVar = fragment.slice(0, i).trim()
 			const source = fragment.slice(i + 2).trim()
@@ -249,20 +249,41 @@ export function splitWriteTargetFragment(
 
 /**
  * Merge a source-side `from <var> in <src>` clause back into a preceding
- * `insert` head: the lexer splits `insert … from s in ${src}` into an
- * `insert` clause plus a `from` clause — but inside a WRITE template that
- * `from` is the insertion-source head continuation, not a read source.
- * Returns the merged head text plus the number of extra clauses consumed
- * (0 when the next clause is not a source continuation).
+ * write head (`insert` single-source form, or source-driven
+ * `update`/`delete` heads per the lq-source-driven-writes spec): the lexer
+ * splits `… from s in ${src}` into a head clause plus a `from` clause — but
+ * inside a WRITE template that `from` is the source head continuation, not a
+ * read source. Returns the merged head text plus the number of extra clauses
+ * consumed (0 when the next clause is not a source continuation).
  */
-export function mergeInsertSourceFrom(
+export function mergeWriteSourceFrom(
 	headText: string,
 	tail: { index: number; kind: string; text: string }[]
 ): { headText: string; consumed: number } {
 	if (tail.length === 0 || tail[0].kind !== 'from') return { headText, consumed: 0 }
 	const parts = splitFromFragment(tail[0].text.trim())
 	if (!parts) return { headText, consumed: 0 }
+	// `update`/`delete` heads only merge a `from` tail carrying the join keys
+	// (`on … equals …`): the spec fixes the join to the head line, and a bare
+	// second `from` must stay a separate clause so `validateWriteClauses`
+	// rejects it with a clause-index diagnostic. `insert` keeps the keyless
+	// continuation, so probe which head we are on. Head text at this point is
+	// the trimmed clause text WITHOUT the keyword (`parseLqBody` strips it),
+	// so `update`/`delete` heads start with `<var> in …` while `insert` heads
+	// start with `in …` (see `splitInsertHeadFragment` handling).
+	const headKind = headText.trim().startsWith('in') ? 'insert' : 'other'
+	if (headKind !== 'insert' && findTopLevelOn(tail[0].text) === -1) return { headText, consumed: 0 }
 	return { headText: `${headText} from ${parts.rangeVar} in ${parts.source}`, consumed: 1 }
+}
+
+/**
+ * Backward-compatible alias: insert-only call sites keep working.
+ */
+export function mergeInsertSourceFrom(
+	headText: string,
+	tail: { index: number; kind: string; text: string }[]
+): { headText: string; consumed: number } {
+	return mergeWriteSourceFrom(headText, tail)
 }
 
 /**
@@ -294,6 +315,100 @@ export function splitInsertHeadFragment(fragment: string): {
 	if (!parts) return null
 	if (!target) return null
 	return { target, sourceVar: parts.rangeVar, source: parts.source }
+}
+
+/**
+ * Split an `update <var> in <target> [from <svar> in <src> on <tk> equals <sk>]`
+ * or `delete …` head fragment. Single-target heads return the range var plus
+ * the target text; source-driven heads additionally return the source variable,
+ * source text, and the `on`/`equals` key pair. Top-level scanning is
+ * depth/mask aware with member guards, so `u.on` / `s.equals` member
+ * spellings stay expression roles (they never split as keywords).
+ */
+export function splitUpdateDeleteHeadFragment(fragment: string): {
+	rangeVar: string
+	target: string
+	sourceVar: string | null
+	source: string | null
+	targetKey: string | null
+	sourceKey: string | null
+} | null {
+	const head = splitFromFragment(fragment.trim())
+	if (!head) return null
+	const fromAt = findTopLevelFrom(head.source)
+	if (fromAt === -1)
+		return {
+			rangeVar: head.rangeVar,
+			target: head.source,
+			sourceVar: null,
+			source: null,
+			targetKey: null,
+			sourceKey: null,
+		}
+	const target = head.source.slice(0, fromAt).trim()
+	const tail = head.source.slice(fromAt).trim()
+	const tailWithoutFrom = tail.startsWith('from') ? tail.slice(4).trim() : tail
+	const parts = splitFromFragment(tailWithoutFrom)
+	if (!parts) return null
+	const onAt = findTopLevelOn(parts.source)
+	if (onAt === -1) return null
+	const source = parts.source.slice(0, onAt).trim()
+	const afterOn = parts.source.slice(onAt + 2)
+	const eq = splitTopLevelEquals(afterOn)
+	if (!eq) return null
+	const targetKey = eq[0].trim()
+	const sourceKey = eq[1].trim()
+	if (!target || !source || !targetKey || !sourceKey) return null
+	return {
+		rangeVar: head.rangeVar,
+		target,
+		sourceVar: parts.rangeVar,
+		source,
+		targetKey,
+		sourceKey,
+	}
+}
+
+/** Index of the top-level `on` word, or -1 (depth/mask aware, member-guarded). */
+export function findTopLevelOn(fragment: string): number {
+	const masked = maskStrings(fragment)
+	let depthParen = 0
+	let depthBracket = 0
+	let depthBrace = 0
+	let i = 0
+	while (i < fragment.length) {
+		// NUL placeholder spans (`\0i\0`) are opaque: skip them so a marker
+		// never participates in a keyword match.
+		if (fragment.charCodeAt(i) === 0) {
+			const end = fragment.indexOf('\0', i + 1)
+			i = end === -1 ? fragment.length : end + 1
+			continue
+		}
+		if (masked[i] === ' ') {
+			i++
+			continue
+		}
+		const ch = masked[i]
+		if (ch === '(') depthParen++
+		else if (ch === ')') depthParen--
+		else if (ch === '[') depthBracket++
+		else if (ch === ']') depthBracket--
+		else if (ch === '{') depthBrace++
+		else if (ch === '}') depthBrace--
+		if (depthParen !== 0 || depthBracket !== 0 || depthBrace !== 0) {
+			i++
+			continue
+		}
+		if (
+			fragment.startsWith('on', i) &&
+			(i === 0 || (!isIdentChar(fragment[i - 1]) && fragment[i - 1] !== '.')) &&
+			(i + 2 >= fragment.length || (!isIdentChar(fragment[i + 2]) && fragment[i + 2] !== '.'))
+		) {
+			return i
+		}
+		i++
+	}
+	return -1
 }
 
 /** Index of the top-level `from` word, or -1 (depth/mask aware). */
@@ -328,8 +443,8 @@ function findTopLevelFrom(fragment: string): number {
 		}
 		if (
 			fragment.startsWith('from', i) &&
-			(i === 0 || !isIdentChar(fragment[i - 1])) &&
-			(i + 4 >= fragment.length || !isIdentChar(fragment[i + 4]))
+			(i === 0 || (!isIdentChar(fragment[i - 1]) && fragment[i - 1] !== '.')) &&
+			(i + 4 >= fragment.length || (!isIdentChar(fragment[i + 4]) && fragment[i + 4] !== '.'))
 		) {
 			return i
 		}

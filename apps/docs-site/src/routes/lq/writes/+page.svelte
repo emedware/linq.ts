@@ -28,6 +28,21 @@ import { codeHtml } from '#lib/snippets.gen.js'
 <h2 class="text-2xl font-bold mt-6">Syntax and dispatch</h2>
 <Code snippet={codeHtml['lq-writes-syntax']} />
 
+<h2 class="text-2xl font-bold mt-6">Table-to-table updates and deletes</h2>
+<p class="py-4 opacity-80">
+	Source-driven <code>update</code>/<code>delete</code> move data from one table to another:
+	matched rows AND patch values come from a selection over another table. The join
+	keys ride the head (<code>on u.id equals s.id</code>); the pair <code>where</code>
+	folds into the join match so each provider executes one command
+	(<code>mergeFrom</code> for update, <code>deleteFrom</code> for delete).
+	Construction stays deferred: target, source, and value placeholders evaluate once,
+	the source reads once per execution, and a projection/match failure leaves the
+	target untouched. Predicate-free forms still require <code>allowFullTable</code> —
+	the bare join never implies it.
+</p>
+<Code snippet={codeHtml['lq-source-update']} />
+<Code snippet={codeHtml['lq-source-delete']} />
+
 <h2 class="text-2xl font-bold mt-6">Results and result modes</h2>
 <p class="py-4 opacity-80">
 	<code>count()</code> reports affected records; <code>toArray()</code> reports full post-images

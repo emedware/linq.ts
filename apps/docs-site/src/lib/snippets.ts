@@ -400,6 +400,26 @@ const rows = await lq\`
 	select u.name
 \`.toArray()`,
 	},
+	// source-driven update/delete lower to one command each (mergeFrom/deleteFrom)
+	'lq-source-update': {
+		lang: 'ts',
+		code: `await lq\`
+	update u in \${users}
+	from s in \${priceUpdates}
+	on u.id equals s.id
+	where s.price > 0
+	select { price: s.price }
+\`.count()`,
+	},
+	'lq-source-delete': {
+		lang: 'ts',
+		code: `await lq\`
+	delete u in \${users}
+	from s in \${retiredUsers}
+	on u.id equals s.id
+	where s.retired
+\`.count()`,
+	},
 	'lq-writes-syntax': {
 		lang: 'ts',
 		code: `import lq, { writeOptions } from '@linq.ts/lq'

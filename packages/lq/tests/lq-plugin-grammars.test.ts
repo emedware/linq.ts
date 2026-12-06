@@ -180,6 +180,108 @@ describe('lq-build-plugin', () => {
 		expect(compiledFile.code).to.include('constructLqWrite')
 		void fn
 	})
+
+	it('write compile covers source-driven update/delete with runtime parity', async () => {
+		const { constructLqWrite } = await import('../src/desugar')
+		const { MemCrudProvider } = await import('@linq.ts/core')
+		const { directCrud } = await import('@linq.ts/core/direct')
+		const { default: lq } = await import('../src/index')
+		// Update: compiled and runtime construction each evaluate every
+		// referenced placeholder once with zero construction-time mutation.
+		const uBody =
+			'update u in ${t} from s in ${st} on u.id equals s.id where s.id === ${id} select { name: s.name }'
+		const uCode = compileBody(uBody)
+		expect(uCode, 'source-driven update should compile').to.be.a('string')
+		expect(uCode).to.include('constructLqWrite')
+		expect(uCode).to.include('targetKey')
+		const rows = [{ id: 1, name: 'A' }]
+		const rowsR = [{ id: 1, name: 'A' }]
+		const t = directCrud(MemCrudProvider.instance).from(rows)
+		const tR = directCrud(MemCrudProvider.instance).from(rowsR)
+		type BuiltWrite = ReturnType<typeof constructLqWrite>
+		let targetEvals = 0
+		let srcEvals = 0
+		let idEvals = 0
+		const staged = [{ id: 1, name: 'B' }]
+		const counting = new Function(
+			'constructLqWrite',
+			'mkTarget',
+			'mkSrc',
+			'mkId',
+			`return (${(uCode as string)
+				.replace(/__v0: \(t\)/, '__v0: (mkTarget())')
+				.replace(/__v1: \(st\)/, '__v1: (mkSrc())')
+				.replace(/__v2: \(id\)/, '__v2: (mkId())')})`
+		) as (
+			c: typeof constructLqWrite,
+			mt: () => typeof t,
+			ms: () => unknown,
+			mi: () => number
+		) => BuiltWrite
+		const compiled = counting(
+			constructLqWrite,
+			() => {
+				targetEvals++
+				return t
+			},
+			() => {
+				srcEvals++
+				return staged
+			},
+			() => {
+				idEvals++
+				return 1
+			}
+		)
+		expect(targetEvals).to.equal(1)
+		expect(srcEvals).to.equal(1)
+		expect(idEvals).to.equal(1)
+		expect(rows).to.deep.equal([{ id: 1, name: 'A' }])
+		expect(await compiled.count()).to.equal(1)
+		expect(rows).to.deep.equal([{ id: 1, name: 'B' }])
+		const rt = lq`update u in ${tR} from s in ${staged} on u.id equals s.id where s.id === 1 select { name: s.name }`
+		expect(await rt.count()).to.equal(1)
+		expect(rowsR).to.deep.equal([{ id: 1, name: 'B' }])
+		// Delete: one evaluation, pre-image parity.
+		const dCode = compileBody(
+			'delete u in ${t} from s in ${g} on u.id equals s.id where s.id === ${id}'
+		)
+		expect(dCode, 'source-driven delete should compile').to.be.a('string')
+		const dRows = [
+			{ id: 1, name: 'A' },
+			{ id: 2, name: 'B' },
+		]
+		const dRowsR = [
+			{ id: 1, name: 'A' },
+			{ id: 2, name: 'B' },
+		]
+		const dt = directCrud(MemCrudProvider.instance).from(dRows)
+		const dtR = directCrud(MemCrudProvider.instance).from(dRowsR)
+		const gone = [{ id: 2 }]
+		const dFn = new Function('constructLqWrite', 't', 'g', 'id', `return (${dCode as string})`) as (
+			c: typeof constructLqWrite,
+			tt: typeof dt,
+			gg: unknown,
+			ii: number
+		) => BuiltWrite
+		expect(await dFn(constructLqWrite, dt, gone, 2).toArray()).to.deep.equal([{ id: 2, name: 'B' }])
+		expect(
+			await lq`delete u in ${dtR} from s in ${gone} on u.id equals s.id where s.id === 2`.toArray()
+		).to.deep.equal([{ id: 2, name: 'B' }])
+		// Sourcemapped diagnostics: key-scope errors surface identically.
+		expect(
+			validateSource(
+				lqFile('update u in ${t} from s in ${st} on x.id equals s.id select { name: s.name }'),
+				'f.ts'
+			).join(NL)
+		).to.match(/unknown range variable 'x'/)
+		expect(
+			validateSource(
+				lqFile('delete u in ${t} from s in ${st} on u.id equals s.id select { id: 1 }'),
+				'f.ts'
+			).join(NL)
+		).to.match(/takes no terminal/)
+	})
 	it('finds template spans', () => {
 		expect(findLqTemplates(`a lq${BT}from u in x select u${BT} b`)).to.have.length(1)
 	})

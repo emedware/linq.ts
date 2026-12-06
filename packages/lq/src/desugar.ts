@@ -30,6 +30,8 @@ import {
 	type WriteTargetBinding,
 } from '@linq.ts/core'
 import {
+	parseBinaryObject,
+	parseBinaryPredicate,
 	parseGroupJoinResult,
 	parseGroupResult,
 	parseJoinResult,
@@ -46,7 +48,7 @@ import {
 	LqSyntaxError,
 	matchDefaultIfEmpty,
 	matchReceiverProjection,
-	mergeInsertSourceFrom,
+	mergeWriteSourceFrom,
 	normalizeSelectFragment,
 	parseLqBody,
 	sourcePlaceholderIndex,
@@ -56,7 +58,7 @@ import {
 	splitJoinFragment,
 	splitLetFragment,
 	splitOrderbyKeys,
-	splitWriteTargetFragment,
+	splitUpdateDeleteHeadFragment,
 } from './parser'
 
 function fail(index: number, kind: string, fragment: string, message: string): never {
@@ -366,8 +368,11 @@ export interface LqWriteAnalysis {
 	op: LqWriteKind
 	/** Range variable (`update`/`delete` head) or null (target-only insert). */
 	rangeVar: string | null
-	/** Insertion-source variable or null (constant insert). */
+	/** Source variable (source-driven insert/update/delete) or null (single-target). */
 	sourceVar: string | null
+	/** Join keys (`on`/`equals` fragments, NUL markers intact); null for single-target. */
+	targetKey: string | null
+	sourceKey: string | null
 	/** Expression index of the write-target placeholder. */
 	targetIndex: number
 	/** Expression index of the insertion-source placeholder (-1 when constant). */
@@ -436,6 +441,8 @@ interface WritePlanSpec {
 	op: LqWriteKind
 	rangeVar: string | null
 	sourceVar: string | null
+	targetKey: string | null
+	sourceKey: string | null
 	targetIdx: number
 	sourceIdx: number
 	wheres: string[]
@@ -453,6 +460,8 @@ function parseWriteTemplate(
 		targetRef: number
 		sourceVar: string | null
 		sourceRef: number
+		targetKey: string | null
+		sourceKey: string | null
 	}
 	shape: { wheres: string[]; selectFrag: string | null }
 	scopeVars: Set<string>
@@ -467,10 +476,7 @@ function parseWriteTemplate(
 			`lq: template references \${${parsed.maxPlaceholder}} but only ${valuesLength} value(s) were supplied`
 		)
 	}
-	const mergedHead =
-		clauses[0].kind === 'insert'
-			? mergeInsertSourceFrom(clauses[0].text.trim(), clauses.slice(1))
-			: { headText: clauses[0].text.trim(), consumed: 0 }
+	const mergedHead = mergeWriteSourceFrom(clauses[0].text.trim(), clauses.slice(1))
 	const headForValidation = { ...clauses[0], text: mergedHead.headText }
 	const spec = validateWriteHead(headForValidation, valuesLength)
 	const scopeVars = new Set<string>()
@@ -481,7 +487,7 @@ function parseWriteTemplate(
 				clauses[0].index,
 				clauses[0].kind,
 				clauses[0].text,
-				`insertion source variable '${spec.sourceVar}' shadows the target variable`
+				`source variable '${spec.sourceVar}' shadows the target variable`
 			)
 		scopeVars.add(spec.sourceVar)
 	}
@@ -513,6 +519,8 @@ export function analyzeWriteStructure(body: string, valuesLength: number): LqWri
 			sourceVar: spec.sourceVar,
 			targetIndex: spec.targetRef,
 			sourceIndex: spec.sourceRef,
+			targetKey: spec.targetKey,
+			sourceKey: spec.sourceKey,
 			wheres: [...shape.wheres],
 			selectFrag: shape.selectFrag,
 		}
@@ -524,6 +532,20 @@ export function analyzeWriteStructure(body: string, valuesLength: number): LqWri
 /** Validate a write template without executing: same structural + expression checks as runtime. */
 export function validateWriteTemplate(body: string, values: unknown[]): void {
 	const { spec, shape, scopeVars } = parseWriteTemplate(body, values.length)
+	if (spec.targetKey !== null && spec.sourceKey !== null) {
+		for (const [frag, label] of [
+			[spec.targetKey, 'on'],
+			[spec.sourceKey, 'equals'],
+		] as const) {
+			const inlinedKey = inlinePlaceholders(frag, values, 1, label)
+			checkIdents(inlinedKey, scopeVars, new Map(), new Set(), 1, label)
+			try {
+				parse(`(function(){ return (${inlinedKey}); })`, { ecmaVersion: 2020 })
+			} catch (e) {
+				fail(1, label, frag, `expression does not parse (${(e as Error).message})`)
+			}
+		}
+	}
 	const lets = new Map<string, string>()
 	for (const frag of shape.wheres) {
 		const inlined = inlinePlaceholders(frag, values, 1, 'where')
@@ -541,7 +563,31 @@ export function validateWriteTemplate(body: string, values: unknown[]): void {
 	void spec
 }
 
-/** Validate an operation-first write head; returns target/source refs. */
+/** Single-placeholder check shared by all write-head target/source positions. */
+function writePlaceholder(
+	head: { index: number; kind: string; text: string },
+	valuesLength: number,
+	text: string
+): number {
+	const idx = sourcePlaceholderIndex(text)
+	if (idx === null)
+		fail(
+			head.index,
+			head.kind,
+			head.text,
+			'the write target or source must be exactly one ${...} placeholder'
+		)
+	if (idx >= valuesLength)
+		fail(
+			head.index,
+			head.kind,
+			head.text,
+			`placeholder \${${idx}} is out of range (${valuesLength} value(s) supplied)`
+		)
+	return idx
+}
+
+/** Validate an operation-first write head; returns target/source refs plus join keys. */
 function validateWriteHead(
 	head: { index: number; kind: string; text: string },
 	valuesLength: number
@@ -551,36 +597,53 @@ function validateWriteHead(
 	targetRef: number
 	sourceVar: string | null
 	sourceRef: number
+	targetKey: string | null
+	sourceKey: string | null
 } {
 	const headFrag = head.text.trim()
 	const op = head.kind as LqWriteKind
 	if (op === 'update' || op === 'delete') {
-		const parts = splitWriteTargetFragment(headFrag)
-		if (!parts)
+		const driven = splitUpdateDeleteHeadFragment(headFrag)
+		if (!driven)
 			fail(
 				head.index,
 				head.kind,
 				head.text,
 				op === 'update'
-					? 'expected `update <var> in ${target} [where …] [select { … }]`'
-					: 'expected `delete <var> in ${target} [where …]`'
+					? 'expected `update <var> in ${target} [from <var> in ${source} on <key> equals <key> …] [select { … }]`'
+					: 'expected `delete <var> in ${target} [from <var> in ${source} on <key> equals <key> …]`'
 			)
-		const idx = sourcePlaceholderIndex(parts.source)
-		if (idx === null)
+		const targetIdx = writePlaceholder(head, valuesLength, driven.target)
+		if (driven.sourceVar === null || driven.source === null) {
+			return {
+				op,
+				rangeVar: driven.rangeVar,
+				targetRef: targetIdx,
+				sourceVar: null,
+				sourceRef: -1,
+				targetKey: null,
+				sourceKey: null,
+			}
+		}
+		if (driven.targetKey === null || driven.sourceKey === null)
 			fail(
 				head.index,
 				head.kind,
 				head.text,
-				'the write target must be exactly one ${...} placeholder'
+				'source-driven update/delete needs `on <target-key> equals <source-key>` on the head'
 			)
-		if (idx >= valuesLength)
-			fail(
-				head.index,
-				head.kind,
-				head.text,
-				`placeholder \${${idx}} is out of range (${valuesLength} value(s) supplied)`
-			)
-		return { op, rangeVar: parts.rangeVar, targetRef: idx, sourceVar: null, sourceRef: -1 }
+		const srcIdx = writePlaceholder(head, valuesLength, driven.source)
+		if (srcIdx === targetIdx)
+			fail(head.index, head.kind, head.text, 'the source must differ from the target')
+		return {
+			op,
+			rangeVar: driven.rangeVar,
+			targetRef: targetIdx,
+			sourceVar: driven.sourceVar,
+			sourceRef: srcIdx,
+			targetKey: driven.targetKey,
+			sourceKey: driven.sourceKey,
+		}
 	}
 	const parts = splitInsertHeadFragment(headFrag)
 	if (!parts)
@@ -607,6 +670,8 @@ function validateWriteHead(
 		)
 	let sourceVar: string | null = null
 	let sourceRef = -1
+	const targetKey: string | null = null
+	const sourceKey: string | null = null
 	if (parts.source !== null) {
 		const sIdx = sourcePlaceholderIndex(parts.source)
 		if (sIdx === null)
@@ -628,7 +693,7 @@ function validateWriteHead(
 		sourceVar = parts.sourceVar
 		sourceRef = sIdx
 	}
-	return { op, rangeVar: null, targetRef: idx, sourceVar, sourceRef }
+	return { op, rangeVar: null, targetRef: idx, sourceVar, sourceRef, targetKey, sourceKey }
 }
 
 /** Validate write middle clauses; returns filters + terminal shape. */
@@ -716,6 +781,20 @@ function desugarWrite<Output>(body: string, values: unknown[]): DesugarPlan<Outp
 			fail(1, 'where', frag, `expression does not parse (${(e as Error).message})`)
 		}
 	}
+	if (spec.targetKey !== null && spec.sourceKey !== null) {
+		for (const [frag, label] of [
+			[spec.targetKey, 'on'],
+			[spec.sourceKey, 'equals'],
+		] as const) {
+			const inlinedKey = inlinePlaceholders(frag, values, 1, label)
+			checkIdents(inlinedKey, scopeVarsOf(spec), lets, new Set(), 1, label)
+			try {
+				parse(`(function(){ return (${inlinedKey}); })`, { ecmaVersion: 2020 })
+			} catch (e) {
+				fail(1, label, frag, `expression does not parse (${(e as Error).message})`)
+			}
+		}
+	}
 	if (shape.selectFrag) {
 		const inlinedSelect = inlinePlaceholders(shape.selectFrag, values, 1, 'select')
 		checkIdents(inlinedSelect, scopeVarsOf(spec), lets, new Set(), 1, 'select')
@@ -724,6 +803,8 @@ function desugarWrite<Output>(body: string, values: unknown[]): DesugarPlan<Outp
 		op: spec.op,
 		rangeVar: spec.rangeVar,
 		sourceVar: spec.sourceVar,
+		targetKey: spec.targetKey,
+		sourceKey: spec.sourceKey,
 		targetIdx: spec.targetRef,
 		sourceIdx: spec.sourceRef,
 		wheres: [...shape.wheres],
@@ -764,6 +845,8 @@ export function constructLqWrite<Output>(args: {
 	op: LqWriteKind
 	rangeVar: string | null
 	sourceVar: string | null
+	targetKey: string | null
+	sourceKey: string | null
 	targetValue: unknown
 	sourceValue: unknown
 	targetIndex: number
@@ -779,6 +862,8 @@ export function constructLqWrite<Output>(args: {
 		op: args.op,
 		rangeVar: args.rangeVar,
 		sourceVar: args.sourceVar,
+		targetKey: args.targetKey,
+		sourceKey: args.sourceKey,
 		targetIdx: args.targetIndex,
 		sourceIdx: args.sourceIndex,
 		wheres: [...args.wheres],
@@ -821,6 +906,8 @@ export function emitWriteCall(analysis: LqWriteAnalysis, exprs: string[]): strin
 	}
 	for (const w of analysis.wheres) collect(w)
 	if (analysis.selectFrag !== null) collect(analysis.selectFrag)
+	if (analysis.targetKey !== null) collect(analysis.targetKey)
+	if (analysis.sourceKey !== null) collect(analysis.sourceKey)
 	const decls = [...referenced]
 		.sort((a, b) => a - b)
 		.map((i) => `__v${i}: (${exprs[i] ?? 'undefined'})`)
@@ -829,7 +916,7 @@ export function emitWriteCall(analysis: LqWriteAnalysis, exprs: string[]): strin
 	const wheres = `[${analysis.wheres.map((w) => JSON.stringify(w)).join(', ')}]`
 	// Fragment lambdas stay deferred inside `constructLqWrite`, which inlines
 	// the carried values exactly like the runtime tag — full parity.
-	return `((__s) => ((__v) => constructLqWrite({ op: ${JSON.stringify(analysis.op)}, rangeVar: ${q(analysis.rangeVar)}, sourceVar: ${q(analysis.sourceVar)}, targetValue: __v[${analysis.targetIndex}], sourceValue: ${analysis.sourceIndex >= 0 ? `__v[${analysis.sourceIndex}]` : 'undefined'}, targetIndex: ${analysis.targetIndex}, sourceIndex: ${analysis.sourceIndex}, wheres: ${wheres}, selectFrag: ${q(analysis.selectFrag)}, values: __v }))([${values}]))({ ${decls.join(', ')} })`
+	return `((__s) => ((__v) => constructLqWrite({ op: ${JSON.stringify(analysis.op)}, rangeVar: ${q(analysis.rangeVar)}, sourceVar: ${q(analysis.sourceVar)}, targetKey: ${q(analysis.targetKey)}, sourceKey: ${q(analysis.sourceKey)}, targetValue: __v[${analysis.targetIndex}], sourceValue: ${analysis.sourceIndex >= 0 ? `__v[${analysis.sourceIndex}]` : 'undefined'}, targetIndex: ${analysis.targetIndex}, sourceIndex: ${analysis.sourceIndex}, wheres: ${wheres}, selectFrag: ${q(analysis.selectFrag)}, values: __v }))([${values}]))({ ${decls.join(', ')} })`
 }
 function resolveLqWriteBinding(
 	targetValue: unknown,
@@ -904,7 +991,169 @@ function buildLqWritePatch(
 	return (row: never): Record<string, unknown> => lambda(row) as Record<string, unknown>
 }
 
-/** Constant insert record: object literal evaluated once at execution. */
+/** Computed pair `Patch` for source-driven update (both range vars in scope). */
+function buildLqMergePatch(
+	targetVar: string,
+	sourceVar: string,
+	selectFrag: string,
+	values: unknown[]
+): (target: never, source: never) => Record<string, unknown> {
+	const inlinedFrag = inlinePlaceholders(selectFrag, values, 1, 'select')
+	const m = matchReceiverProjection(inlinedFrag)
+	const expanded = m ? expandReceiverBody(m.receiver, m.body) : inlinedFrag
+	const lambda = makeLambda([targetVar, sourceVar], `(${expanded})`) as (
+		target: never,
+		source: never
+	) => Record<string, unknown>
+	try {
+		parseBinaryObject(lambda as (target: never, source: never) => Record<string, unknown>)
+	} catch (e) {
+		throw wrapParseError(e, 1, 'select', selectFrag)
+	}
+	return lambda
+}
+
+/** Pair key equality `match` for source-driven update/delete (`on`/`equals`). */
+function buildLqMergeMatch(
+	targetVar: string,
+	sourceVar: string,
+	targetKey: string,
+	sourceKey: string,
+	values: unknown[]
+): (target: never, source: never) => boolean {
+	const inlinedTarget = inlinePlaceholders(targetKey, values, 1, 'on')
+	const inlinedSource = inlinePlaceholders(sourceKey, values, 1, 'equals')
+	const body = `((${inlinedTarget}) === (${inlinedSource}))`
+	const lambda = makeLambda([targetVar, sourceVar], body) as (
+		target: never,
+		source: never
+	) => boolean
+	try {
+		parseBinaryPredicate(lambda)
+	} catch (e) {
+		throw wrapParseError(e, 1, 'on', `${targetKey} equals ${sourceKey}`)
+	}
+	return lambda
+}
+
+/** Pair `where` predicate for source-driven update/delete (AND over the pair). */
+function buildLqMergeWhere(
+	targetVar: string,
+	sourceVar: string,
+	wheres: string[],
+	values: unknown[]
+): ((target: never, source: never) => boolean) | null {
+	if (wheres.length === 0) return null
+	const combined = wheres
+		.map((frag) => `(${inlinePlaceholders(frag, values, 2, 'where')})`)
+		.join(' && ')
+	const lambda = makeLambda([targetVar, sourceVar], combined) as (
+		target: never,
+		source: never
+	) => boolean
+	try {
+		parseBinaryPredicate(lambda)
+	} catch (e) {
+		throw wrapParseError(e, 2, 'where', wheres.join(' / '))
+	}
+	return lambda
+}
+
+/**
+ * Adapt a source-driven `update`/`delete` source value to the one-shot
+ * `QuerySource` the `mergeFrom`/`deleteFrom` commands consume: a single
+ * source read per execution. Query sources pass through (their `toArray`
+ * is called once at dispatch); plain iterables (arrays/sets) get a
+ * one-shot memory `QuerySource` so `mergeFrom`/`deleteFrom` treat them
+ * like any other source without a second execution.
+ */
+function toMergeSource<Source>(
+	sourceValue: unknown,
+	op: string,
+	sourceIdx: number,
+	sourceVar: string | null
+): QuerySource<Source> {
+	assertReadableSource(sourceValue, `${op} source`)
+	if (sourceValue != null && typeof (sourceValue as QuerySource<Source>).toArray === 'function') {
+		return sourceValue as QuerySource<Source>
+	}
+	if (
+		sourceValue != null &&
+		typeof (sourceValue as Iterable<Source>)[Symbol.iterator] === 'function' &&
+		typeof sourceValue !== 'string'
+	) {
+		return coreFrom([...(sourceValue as Iterable<Source>)]) as unknown as QuerySource<Source>
+	}
+	void sourceVar
+	throw new Error(
+		`lq ${op}: source \${${sourceIdx}} must be Entry[] | SubQuerySource | QuerySource (got ${describeLqValue(sourceValue)})`
+	)
+}
+
+/** Single-evaluation source-driven `update` executor: read source once, then one merge. */
+async function runSourceDrivenUpdate(
+	plan: WritePlanSpec,
+	targetValue: unknown,
+	sourceValue: unknown,
+	options: WriteCommandOptions,
+	writeValues: unknown[]
+): Promise<{ kind: 'mergeFrom'; source: QuerySource<never>; command: Record<string, unknown> }> {
+	const binding = resolveLqWriteBinding(targetValue, plan.op, plan.targetIdx)
+	if (!binding.supportsReturning || typeof binding.execute !== 'function') void binding
+	const targetVar = plan.rangeVar as string
+	const sourceVar = plan.sourceVar as string
+	// Construction-time validation (keys + patch parseability): fail BEFORE
+	// any source read so invalid templates leave the target untouched, with
+	// clause-index diagnostics matching single-target writes.
+	const match = buildLqMergeMatch(
+		targetVar,
+		sourceVar,
+		plan.targetKey as string,
+		plan.sourceKey as string,
+		writeValues
+	)
+	const pairWhere = buildLqMergeWhere(targetVar, sourceVar, plan.wheres, writeValues)
+	const patch = buildLqMergePatch(targetVar, sourceVar, plan.selectFrag as string, writeValues)
+	// Single source read per execution, then one provider command.
+	const source = toMergeSource<never>(sourceValue, plan.op, plan.sourceIdx, plan.sourceVar)
+	const fullMatch =
+		pairWhere === null
+			? match
+			: (t: never, s: never) => match(t, s) && (pairWhere as (t: never, s: never) => boolean)(t, s)
+	return {
+		kind: 'mergeFrom',
+		source,
+		command: { ...options, kind: 'mergeFrom', source, match: fullMatch, whenMatched: patch },
+	}
+}
+
+/** Single-evaluation source-driven `delete` executor: read source once, then one delete. */
+async function runSourceDrivenDelete(
+	plan: WritePlanSpec,
+	sourceValue: unknown,
+	writeValues: unknown[]
+): Promise<{ kind: 'deleteFrom'; source: QuerySource<never>; command: Record<string, unknown> }> {
+	const targetVar = plan.rangeVar as string
+	const sourceVar = plan.sourceVar as string
+	const match = buildLqMergeMatch(
+		targetVar,
+		sourceVar,
+		plan.targetKey as string,
+		plan.sourceKey as string,
+		writeValues
+	)
+	const pairWhere = buildLqMergeWhere(targetVar, sourceVar, plan.wheres, writeValues)
+	const source = toMergeSource<never>(sourceValue, plan.op, plan.sourceIdx, plan.sourceVar)
+	const fullMatch =
+		pairWhere === null
+			? match
+			: (t: never, s: never) => match(t, s) && (pairWhere as (t: never, s: never) => boolean)(t, s)
+	return {
+		kind: 'deleteFrom',
+		source,
+		command: { kind: 'deleteFrom', source, match: fullMatch },
+	}
+}
 function evalLqInsertRecord(selectFrag: string, values: unknown[]): Record<string, unknown> {
 	const inlinedFrag = inlinePlaceholders(selectFrag, values, 1, 'select')
 	const lambda = makeLambda([], `(${inlinedFrag})`) as () => Record<string, unknown>
@@ -989,9 +1238,33 @@ function buildWriteSource<Output>(
 	pending: PendingWriteOptions,
 	writeValues: unknown[]
 ): WriteOnlyQuerySource<Output> {
+	const isSourceDrivenWrite =
+		(plan.sourceVar !== null && plan.sourceIdx >= 0) || plan.targetKey !== null
 	const runCount = async (): Promise<number> => {
 		const binding = resolveLqWriteBinding(targetValue, plan.op, plan.targetIdx)
 		const options = (pending.options ?? {}) as WriteCommandOptions
+		if (isSourceDrivenWrite && (plan.op === 'update' || plan.op === 'delete')) {
+			// Preflight BEFORE any lambda validation or source read: binding
+			// + readability checks and the predicate-free full-table guard
+			// reject without mutation, matching single-target semantics.
+			assertReadableSource(sourceValue, `${plan.op} source`)
+			if (plan.wheres.length === 0 && options.allowFullTable !== true)
+				throw new Error(
+					'Empty match selects the whole table: pass { allowFullTable: true } to confirm.'
+				)
+			if (plan.op === 'update') {
+				const built = await runSourceDrivenUpdate(
+					plan,
+					targetValue,
+					sourceValue,
+					options,
+					writeValues
+				)
+				return binding.execute(built.command as never)
+			}
+			const built = await runSourceDrivenDelete(plan, sourceValue, writeValues)
+			return binding.execute({ ...options, ...built.command } as never)
+		}
 		if (plan.op === 'update' || plan.op === 'delete') {
 			const match = buildLqWriteMatch(plan.rangeVar, plan.wheres, 2, writeValues)
 			const patch =
@@ -1028,6 +1301,30 @@ function buildWriteSource<Output>(
 			throw new Error(
 				`lq ${plan.op}: toArray() is not supported on this target — the provider cannot produce returning row snapshots for this command; use count()/await instead.`
 			)
+		}
+		if (isSourceDrivenWrite && (plan.op === 'update' || plan.op === 'delete')) {
+			assertReadableSource(sourceValue, `${plan.op} source`)
+			if (plan.wheres.length === 0 && options.allowFullTable !== true)
+				throw new Error(
+					'Empty match selects the whole table: pass { allowFullTable: true } to confirm.'
+				)
+			if (plan.op === 'update') {
+				const built = await runSourceDrivenUpdate(
+					plan,
+					targetValue,
+					sourceValue,
+					options,
+					writeValues
+				)
+				return binding.executeReturning(built.command as never) as unknown as Promise<
+					readonly Output[]
+				>
+			}
+			const built = await runSourceDrivenDelete(plan, sourceValue, writeValues)
+			return binding.executeReturning({
+				...options,
+				...built.command,
+			} as never) as unknown as Promise<readonly Output[]>
 		}
 		if (plan.op === 'update' || plan.op === 'delete') {
 			const match = buildLqWriteMatch(plan.rangeVar, plan.wheres, 2, writeValues)

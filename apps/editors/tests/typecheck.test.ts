@@ -148,6 +148,57 @@ describe('lq-editor typecheck (single-from)', () => {
 		expect(analyzeWriteTemplate('insert in ${t} select { id: 1 }')?.vars).to.deep.equal([])
 		expect(analyzeWriteTemplate('from u in ${users} select u')).to.equal(null)
 	})
+	it('write scope binds source-driven update/delete pairs with join keys', () => {
+		const sd = analyzeWriteTemplate(
+			'update u in ${t} from s in ${src} on u.id equals s.id where s.active select { name: s.name }'
+		)
+		expect(sd?.op).to.equal('update')
+		expect(sd?.vars.slice(0, 2)).to.deep.equal([
+			{ name: 'u', placeholderIndex: 0, role: 'target' },
+			{ name: 's', placeholderIndex: 1, role: 'source' },
+		])
+		const del = analyzeWriteTemplate(
+			'delete u in ${t} from s in ${gone} on u.id equals s.id where s.retired'
+		)
+		expect(del?.op).to.equal('delete')
+		expect(del?.vars.slice(0, 2)).to.deep.equal([
+			{ name: 'u', placeholderIndex: 0, role: 'target' },
+			{ name: 's', placeholderIndex: 1, role: 'source' },
+		])
+		const target = new Map<string, string>([
+			['id', 'number'],
+			['name', 'string'],
+		])
+		const source = new Map<string, string>([
+			['id', 'number'],
+			['name', 'string'],
+			['active', 'boolean'],
+		])
+		const resolvePair = (i: number): ElementProps | null =>
+			i === 0 ? target : i === 1 ? source : null
+		// Pair-aware: both range vars visible in where and the patch.
+		expect(
+			checkWriteTemplate(
+				'update u in ${t} from s in ${src} on u.id equals s.id where s.active select { name: s.name }',
+				resolvePair
+			)
+		).to.deep.equal([])
+		// Key scope names the variable plus the visible pair (clause 1).
+		const keyBad = checkWriteTemplate(
+			'update u in ${t} from s in ${src} on x.id equals s.id select { name: s.name }',
+			resolvePair
+		)
+		expect(keyBad?.map((d) => d.message).join('\n')).to.match(/clause 1 \(on\)/)
+		expect(keyBad?.map((d) => d.message).join('\n')).to.match(/unknown range variable 'x'/)
+		expect(keyBad?.map((d) => d.message).join('\n')).to.match(/u, s/)
+		// Unknown members on either side report pair-aware.
+		const memBad = checkWriteTemplate(
+			'update u in ${t} from s in ${src} on u.id equals s.id where s.nam select { name: s.name }',
+			resolvePair
+		)
+		expect(memBad).to.have.length(1)
+		expect(memBad?.[0].message).to.match(/unknown range variable 's\.nam'/)
+	})
 	it('expands receiver shorthand so unknown members report like the object form', () => {
 		const diags = checkSingleFromTemplate('from u in ${users} select u.{ nam }', resolveUsers)
 		expect(diags).to.have.length(1)

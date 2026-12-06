@@ -27,14 +27,17 @@ import { markSourcePlaceholders, parseLqBody, splitPlaceholders } from './parser
 export type { ParsedClause, ParsedQuery } from './parser'
 export {
 	expandReceiverBody,
+	findTopLevelOn,
 	markSourcePlaceholders,
 	matchReceiverProjection,
 	mergeInsertSourceFrom,
+	mergeWriteSourceFrom,
 	parseLqBody,
 	sourcePlaceholderIndex,
 	splitFromFragment,
 	splitInsertHeadFragment,
 	splitTopLevelEntries,
+	splitUpdateDeleteHeadFragment,
 	splitWriteTargetFragment,
 } from './parser'
 
