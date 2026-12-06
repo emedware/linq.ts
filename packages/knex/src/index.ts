@@ -5,6 +5,7 @@ import {
 	buildHashSet,
 	buildLookup,
 	type CUD,
+	DbAtom,
 	DbObject,
 	DbOperator,
 	type DbValue,
@@ -2004,6 +2005,8 @@ async function runKnexCommand<Target extends object, Source>(
 			return runKnexUpdate(ctx, table, command, result, inTransaction)
 		case 'delete':
 			return runKnexDeleteFull(ctx, table, command, result, inTransaction)
+		case 'deleteFrom':
+			return runKnexDeleteFrom(ctx, target, command, result, inTransaction)
 		case 'upsert':
 			return runKnexUpsert(ctx, table, command, result, inTransaction)
 		case 'mergeFrom':
@@ -2294,6 +2297,172 @@ async function runKnexMergeFrom<Target extends object, Source>(
 	}
 	if (inTransaction) return run(ctx.knex)
 	return ctx.knex.transaction(async (trx) => run(trx as unknown as Knex))
+}
+
+interface CompiledDeleteFrom {
+	table: string
+	sourceSql: string
+	sourceBindings: unknown[]
+	condText: string
+	condBindings: unknown[]
+	staticWholeTable: boolean
+}
+
+/**
+ * Compile a `deleteFrom` match into a correlated `WHERE EXISTS` predicate without
+ * touching the database. Rejects incompatible sources and untranslatable matches
+ * before any mutation. The outer scope is the deleted table itself (knex cannot
+ * alias a DELETE target portably), so `__outer.*` compiles to `"<table>"."<col>"`
+ * correlated references while `__inner.*` addresses the `__s` source subquery.
+ */
+function compileDeleteFromPlan<Target extends object, Source>(
+	target: WriteTarget<Target, string>,
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
+): CompiledDeleteFrom {
+	const table = target.handle
+	const source = command.source as unknown as KnexQuerySource<Source> | null
+	assertReadableSource(source, 'deleteFrom')
+	if (
+		source == null ||
+		typeof (source as KnexQuerySource<Source>).toSQL !== 'function' ||
+		!((source as unknown) instanceof KnexQuerySource)
+	) {
+		throw new Error(
+			'deleteFrom source must be a compatible Knex query source from the same provider; refusing to change the target.'
+		)
+	}
+	const owner = (source as KnexQuerySource<Source>).owner as object | undefined
+	if (owner !== undefined && owner !== (target.owner as object)) {
+		throw new Error(
+			'deleteFrom source belongs to an incompatible provider; refusing to change the target.'
+		)
+	}
+	let matchIr: DbValue
+	try {
+		matchIr = parseBinaryPredicate(command.match)
+	} catch (e) {
+		throw new Error(
+			`deleteFrom match expression cannot be compiled to SQL: ${(e as Error).message}`
+		)
+	}
+	const staticWholeTable = matchIr instanceof DbAtom && matchIr.value === true
+	let cond: { text: string; bindings: unknown[] }
+	try {
+		cond = toKnexExpr(matchIr, true, { outerAlias: table, innerAlias: '__s' })
+	} catch (e) {
+		throw new Error(
+			`deleteFrom match expression cannot be compiled to SQL: ${(e as Error).message}`
+		)
+	}
+	if (typeof cond.text !== 'string' || cond.text.trim().length === 0) {
+		throw new Error('deleteFrom match produced no SQL condition; refusing to change the target.')
+	}
+	const built = (source as KnexQuerySource<Source>).toSQL()
+	return {
+		table,
+		sourceSql: built.sql,
+		sourceBindings: [...(built.bindings as unknown[])],
+		condText: cond.text,
+		condBindings: cond.bindings,
+		staticWholeTable,
+	}
+}
+
+/** Build a fresh correlated `EXISTS (SELECT 1 FROM (<source>) AS __s WHERE <cond>)`. */
+function buildDeleteFromExists(
+	exec: KnexExecutionContext,
+	plan: CompiledDeleteFrom
+): Knex.QueryBuilder {
+	return exec.knex
+		.queryBuilder()
+		.select(exec.knex.raw('1'))
+		.from(exec.knex.raw(`(${plan.sourceSql}) as ??`, [...plan.sourceBindings, '__s'] as never))
+		.whereRaw(plan.condText, plan.condBindings as never)
+}
+
+async function countDeleteFromHits(
+	exec: KnexExecutionContext,
+	plan: CompiledDeleteFrom
+): Promise<number> {
+	const rows = (await exec
+		.knex(plan.table)
+		.count('* as count')
+		.whereExists(buildDeleteFromExists(exec, plan))) as unknown as
+		| Record<string, unknown>[]
+		| Record<string, unknown>
+	const first = Array.isArray(rows) ? rows[0] : rows
+	return Number((first as Record<string, unknown>)?.count ?? 0)
+}
+
+/**
+ * One-statement source-driven delete on every dialect: `DELETE WHERE EXISTS`.
+ * Counts hits first (drives `expected`, the dynamic whole-table guard, and the
+ * count result), then deletes — all inside one transaction unless already staged.
+ * `rows` mode uses `RETURNING *` on pg-family dialects and a pre-read snapshot on
+ * sqlite-family ones; other dialects reject returning before mutation.
+ */
+async function runKnexDeleteFrom<Target extends object, Source>(
+	ctx: KnexExecutionContext,
+	target: WriteTarget<Target, string>,
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>,
+	result: 'count' | 'rows',
+	inTransaction: boolean
+): Promise<number | readonly Target[]> {
+	// Preflight: fail unsupported returning before touching the database.
+	if (result === 'rows' && !supportsReturning(ctx.dialect)) {
+		// sqlite reaches here as supported; the pre-read path below serves it.
+		// Non-returning dialects (mysql) reject like runKnexDeleteFull.
+		if (!isSqliteDialect(ctx.dialect)) {
+			throw new Error(
+				`executeReturning deleteFrom is not supported on dialect '${ctx.dialect}': returning is unavailable before mutation.`
+			)
+		}
+	}
+	const plan = compileDeleteFromPlan(target, command)
+	if (!command.allowFullTable && plan.staticWholeTable) {
+		throw new Error(
+			'Empty match selects the whole table: pass { allowFullTable: true } to confirm.'
+		)
+	}
+	const run = async (exec: KnexExecutionContext): Promise<number | readonly Target[]> => {
+		const hitCount = await countDeleteFromHits(exec, plan)
+		if (!command.allowFullTable && hitCount > 0) {
+			const totalRow = (await exec.knex(plan.table).count('* as count').first()) as unknown as
+				| { count?: number | string }
+				| undefined
+			const total = Number(totalRow?.count ?? 0)
+			if (total > 0 && hitCount === total) {
+				throw new Error(
+					'Empty match selects the whole table: pass { allowFullTable: true } to confirm.'
+				)
+			}
+		}
+		assertSingleKnex(command.expected, hitCount, 'deleteFrom')
+		if (result === 'rows' && isPostgresDialect(ctx.dialect)) {
+			const raw = (await exec
+				.knex(plan.table)
+				.whereExists(buildDeleteFromExists(exec, plan))
+				.delete()
+				.returning('*')) as unknown as Target[]
+			return (await postProcessKnexQuery<Target>(Promise.resolve(raw))) as readonly Target[]
+		}
+		if (result === 'rows') {
+			const pre = (await postProcessKnexQuery<Target>(
+				exec
+					.knex(plan.table)
+					.select('*')
+					.whereExists(buildDeleteFromExists(exec, plan)) as unknown as Promise<Target[]>
+			)) as Target[]
+			await exec.knex(plan.table).whereExists(buildDeleteFromExists(exec, plan)).delete()
+			return pre.map(cloneKnexRow)
+		}
+		await exec.knex(plan.table).whereExists(buildDeleteFromExists(exec, plan)).delete()
+		return hitCount
+	}
+	if (inTransaction) return run(ctx)
+	return ctx.knex.transaction(async (trx) =>
+		run({ knex: trx as unknown as Knex, dialect: ctx.dialect })
+	)
 }
 
 interface MergeKey {

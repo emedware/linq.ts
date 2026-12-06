@@ -23,9 +23,9 @@ const first = from(users).first((u) => u.name === 'Alice')
 | `src/query.ts` | `QuerySource` (async terminals) / `SyncQuerySource` (sync, in-memory-only extras) shape, `IterableRoot` guard, `stableKey` value-equality, `Ordering` / `compareBy`, `*OrDefaultImpl` helpers, error helpers. |
 | `src/mem-linq.ts` | In-memory roots: `from()` / `range()` / `repeat()` / `empty()`, `DirectQuerySource`, `MemQuerySource`. Deferred: ops append to a pipeline, terminals pull. One-shot generators stream once (C# parity, no memoization). |
 | `src/mem.ts` | Writable memory roots: `MemCrudSource` (live `Entry[] \| Set<Entry>`), `MemCrudProvider`, staged `MemTransaction` (commit swaps copies in place). |
-| `src/cud.ts` | Write commands: `insert` / `update` / `delete` / `upsert` / `mergeFrom`, `Match` / `Patch`, `CUD` / `Transaction` / `TransactionalCUD`, `ACud` base + `assertWriteAllowed`. |
+| `src/cud.ts` | Write commands: `insert` / `update` / `delete` / `deleteFrom` / `upsert` / `mergeFrom`, `Match` / `Patch`, `CUD` / `Transaction` / `TransactionalCUD`, `ACud` base + `assertWriteAllowed`. |
 | `src/write-only.ts` | Deferred write commands: `WriteOnlyQuerySource` (single execution, count/rows result modes, `await`-as-count, snapshot detachment via `cloneSnapshot`), read-source guards (`isWriteOnlySource` / `assertReadableSource` / `WRITE_ONLY_SOURCE` marker). |
-| `src/direct-crud.ts` | `cud-engine` mixin: `directCrud(provider)` wraps `from()` roots with `DirectWrites` (`insert/update/delete/upsert/mergeFrom` + `*Get`), `DirectProvider` view type. |
+| `src/direct-crud.ts` | `cud-engine` mixin: `directCrud(provider)` wraps `from()` roots with `DirectWrites` (`insert/update/delete/deleteFrom/upsert/mergeFrom` + `*Get`), `DirectProvider` view type. |
 | `src/utils.ts` | `mapObject`, `cached1` (identity memo), `overProto` (proxy mixin keeping `this` bound). |
 | `src/parse.ts` + `src/nodes.ts` + `src/lx-types.ts` | Lambda → IR: `where(u => …)` / `select` / `join` / `groupBy` compile via `acorn` to `DbValue` (`DbVariable` columns, `DbAtom` literals, `DbOperator` ops). Full operator catalog in `src/operations.ts`. |
 | `src/index.ts` | **End-user entry** (`@linq.ts/core`): mem access (`from()` mem overload — writable for object collections, `MemCrudProvider`, read-only roots) + `QuerySource` shapes + CUD command *types*. Ships the plain provider only; compose with `./direct` in userland for root methods. No `parse`/`acorn`. |
@@ -57,6 +57,11 @@ await provider.execute(target, { kind: 'update', match: { department: 'HR' }, pa
 await provider.execute(target, { kind: 'delete', match: (u) => u.age < 18 })
 await provider.execute(target, {
   kind: 'upsert', match: { id: 1 }, insert: { id: 1, name: 'A' }, patch: { name: 'A2' },
+})
+// deleteFrom: remove exactly the source-matched targets (idempotent duplicates);
+await provider.execute(target, {
+  kind: 'deleteFrom', source: from(gone),
+  match: (t, s) => t.id === s.id,
 })
 // mergeFrom: pair source rows with target rows 1:1, else throw before mutating
 await provider.execute(target, {
@@ -98,7 +103,7 @@ Guard placement rules:
   detection, iterable probes, or empty-source short circuits: `from()`,
   `join`/`groupJoin` inners, set-op `other` sides (`concat`/`union`/`intersect`/
   `except` + `*By`), `zip`, `sequenceEqual`/`contains` comparisons, and CUD
-  `mergeFrom` sources.
+  `mergeFrom` / `deleteFrom` sources.
 * **Callback-produced sources when yielded**, before consumption:
   `selectMany` selector results (checked lazily at pull, when the callback runs).
 * **Deferred closures** (`fromRowsClient` on Knex, `{ rows: () => … }` /

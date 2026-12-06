@@ -68,15 +68,18 @@ function resolvePatch<Entry extends object>(patch: Patch<Entry>, row: Entry): Pa
 }
 
 /**
- * Materialize a merge source once, before the target mutates. Accepts any
+ * Materialize a merge/deleteFrom source once, before the target mutates. Accepts any
  * enumerable query source (memory roots, derived views, other providers'
  * sync sources, or async sources resolved via `toArray`); anything else is
  * rejected before the target changes.
  */
-async function materializeMergeSource<Source>(source: QuerySource<Source>): Promise<Source[]> {
-	assertReadableSource(source, 'mergeFrom')
+async function materializeMergeSource<Source>(
+	source: QuerySource<Source>,
+	op = 'mergeFrom'
+): Promise<Source[]> {
+	assertReadableSource(source, op)
 	if (source == null || typeof (source as QuerySource<Source>).toArray !== 'function') {
-		throw new Error('mergeFrom source must be a query source with toArray().')
+		throw new Error(`${op} source must be a query source with toArray().`)
 	}
 	const sync = (source as unknown as { syncSource?: SyncQuerySource<Source> }).syncSource
 	const raw: unknown =
@@ -86,9 +89,53 @@ async function materializeMergeSource<Source>(source: QuerySource<Source>): Prom
 		raw == null ||
 		typeof (raw as Iterable<Source>)[Symbol.iterator] !== 'function'
 	) {
-		throw new Error('mergeFrom source must be enumerable before changing the target.')
+		throw new Error(`${op} source must be enumerable before changing the target.`)
 	}
 	return [...(raw as Iterable<Source>)].map((row) => cloneRow(row as object) as Source)
+}
+
+/** A source-driven delete plan: target indices to remove (each listed once). */
+interface DeleteFromPlan {
+	/** Target indices to remove, ascending, deduplicated. */
+	indices: number[]
+}
+
+/**
+ * Plan a `deleteFrom`: pair each target row against every source row with the
+ * same clone discipline as `planMerge`. Matches are idempotent — a target hit
+ * by several source rows (or a source row hitting several targets) is listed
+ * once, never rejected. Throws before mutation on non-function matches or
+ * match callback errors, so the caller leaves the target untouched.
+ */
+function planDeleteFrom<Target extends object, Source>(
+	targetSnaps: readonly Target[],
+	sourceRows: readonly Source[],
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>,
+	op: 'deleteFrom' | 'delete' = 'deleteFrom'
+): DeleteFromPlan {
+	if (typeof command.match !== 'function') {
+		throw new Error(`${op} match must be a (target, source) predicate.`)
+	}
+	const match = command.match
+	const snapSource = (row: Source): Source => cloneRow(row as object) as Source
+	const hits = new Set<number>()
+	for (let t = 0; t < targetSnaps.length; t++) {
+		const targetSnap = cloneRow(targetSnaps[t])
+		for (let s = 0; s < sourceRows.length; s++) {
+			if (match(cloneRow(targetSnap), snapSource(sourceRows[s]))) {
+				hits.add(t)
+				break
+			}
+		}
+	}
+	const indices = [...hits].sort((a, b) => a - b)
+	if (targetSnaps.length > 0 && indices.length === targetSnaps.length && !command.allowFullTable) {
+		throw new Error(
+			'Empty match selects the whole table: pass { allowFullTable: true } to confirm.'
+		)
+	}
+	assertSingle(command.expected, indices.length, op)
+	return { indices }
 }
 
 /** A merged source row paired with its target index (`-1` = no target match). */
@@ -220,6 +267,9 @@ function runArrayDirect<Target extends object, Source>(
 		case 'mergeFrom': {
 			return runArrayMerge(rows, command)
 		}
+		case 'deleteFrom': {
+			return runArrayDeleteFrom(rows, command)
+		}
 	}
 }
 
@@ -257,6 +307,24 @@ async function runArrayMerge<Target extends object, Source>(
 		if (step.targetIndex === -1 && step.insert !== null) rows.push(cloneRow(step.insert))
 	}
 	return affected.map(cloneRow)
+}
+
+/**
+ * Delete a materialized source's hit-set from an array target. The source is
+ * read once before any mutation; the hit-set is fully computed before the
+ * array changes, so any match error or guard rejection leaves the array
+ * untouched. Removed rows return as independent pre-image clones.
+ */
+async function runArrayDeleteFrom<Target extends object, Source>(
+	rows: Target[],
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
+): Promise<readonly Target[]> {
+	const sourceRows = await materializeMergeSource(command.source, 'deleteFrom')
+	const targetSnaps = rows.map(cloneRow)
+	const plan = planDeleteFrom(targetSnaps, sourceRows, command)
+	const removed = plan.indices.map((index) => cloneRow(rows[index]))
+	for (let k = plan.indices.length - 1; k >= 0; k--) rows.splice(plan.indices[k], 1)
+	return removed
 }
 
 /** Set-native command runner: mutates the live `Set` directly, no array round-trip. */
@@ -310,6 +378,9 @@ function runSetDirect<Target extends object, Source>(
 		case 'mergeFrom': {
 			return runSetMerge(rows, command)
 		}
+		case 'deleteFrom': {
+			return runSetDeleteFrom(rows, command)
+		}
 	}
 }
 
@@ -345,6 +416,24 @@ async function runSetMerge<Target extends object, Source>(
 		if (step.targetIndex === -1 && step.insert !== null) rows.add(cloneRow(step.insert))
 	}
 	return affected.map(cloneRow)
+}
+
+/**
+ * Delete a materialized source's hit-set from a Set target. Works from an
+ * ordered snapshot: the hit-set is fully computed before any member is
+ * removed, so any match error or guard rejection leaves the set untouched.
+ */
+async function runSetDeleteFrom<Target extends object, Source>(
+	rows: Set<Target>,
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
+): Promise<readonly Target[]> {
+	const sourceRows = await materializeMergeSource(command.source, 'deleteFrom')
+	const members = [...rows]
+	const memberSnaps = members.map(cloneRow)
+	const plan = planDeleteFrom(memberSnaps, sourceRows, command)
+	const removed = plan.indices.map((index) => cloneRow(members[index]))
+	for (const index of plan.indices) rows.delete(members[index])
+	return removed
 }
 
 /** Backing collection for a writable memory root: a live array or `Set`.

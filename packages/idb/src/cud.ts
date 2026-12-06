@@ -1,4 +1,11 @@
-import type { CUD, Match, Patch, WriteCommand, WriteTarget } from '@linq.ts/core/provide'
+import {
+	assertReadableSource,
+	type CUD,
+	type Match,
+	type Patch,
+	type WriteCommand,
+	type WriteTarget,
+} from '@linq.ts/core/provide'
 import { closeDatabase, openDatabase, requestToPromise, txPromise } from './idb'
 import { IndexedDbQuerySource } from './source'
 import type { IndexedDbConfig, IndexedDbStoreDecl } from './types'
@@ -130,6 +137,37 @@ export async function runIdbCommand<Target extends object, Source>(
 				throw new Error(
 					'IndexedDB mergeFrom is not supported: multi-store atomic transactions need shared IDBDatabase scope the provider does not coordinate. Stage reads per store and write per-store instead.'
 				)
+			case 'deleteFrom': {
+				// The source read opens its own connection; release ours first
+				// (fake-indexeddb serializes connections and real IDB blocks
+				// version-change/reopen while connections are open).
+				closeDatabase(db)
+				let released = true
+				try {
+					const materialized = await materializeIdbDeleteSource<Target, Source>(
+						command as Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
+					)
+					const reopened = await openDatabase(config)
+					released = false
+					try {
+						return await runDeleteFromPlanned(
+							reopened,
+							storeName,
+							decl,
+							command as Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>,
+							materialized,
+							result
+						)
+					} finally {
+						closeDatabase(reopened)
+					}
+				} finally {
+					if (released) {
+						// runIdbCommand's finally will close `db` again; harmless.
+					}
+					// Prevent the outer finally from closing an already-closed handle twice — safe anyway.
+				}
+			}
 		}
 		throw new Error('unreachable')
 	} finally {
@@ -201,6 +239,113 @@ async function runUpdate<Target extends object>(
 	await done
 	return result === 'count' ? out.length : out
 }
+async function materializeIdbDeleteSource<Target extends object, Source>(
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
+): Promise<Source[]> {
+	assertReadableSource(command.source, 'deleteFrom')
+	if (typeof command.match !== 'function') {
+		throw new Error('deleteFrom match must be a (target, source) predicate.')
+	}
+	const sync = (command.source as unknown as { syncSource?: { toArray(): unknown } }).syncSource
+	try {
+		const raw: unknown =
+			sync !== undefined
+				? sync.toArray()
+				: await (command.source as unknown as { toArray(): Promise<unknown> }).toArray()
+		if (
+			raw == null ||
+			typeof raw === 'string' ||
+			typeof (raw as Iterable<Source>)[Symbol.iterator] !== 'function'
+		) {
+			throw new Error('deleteFrom source must be enumerable before changing the target.')
+		}
+		return [...(raw as Iterable<Source>)].map((row) => cloneRow(row as object) as Source)
+	} catch (e) {
+		if (
+			e instanceof Error &&
+			/deleteFrom source must be enumerable|write-only command|deleteFrom source must be a query source/.test(
+				e.message
+			)
+		) {
+			throw e
+		}
+		throw new Error(`deleteFrom source must be enumerable before changing the target.`)
+	}
+}
+
+async function runDeleteFromPlanned<Target extends object, Source>(
+	db: import('./idb').IdbDatabase,
+	storeName: string,
+	decl: IndexedDbStoreDecl,
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>,
+	sourceRows: readonly Source[],
+	result: 'count' | 'rows'
+): Promise<number | readonly Target[]> {
+	void decl
+	const match = (command as { match: (target: Target, source: Source) => boolean }).match
+	const current = (await readAll(db, storeName)) as Target[]
+	// Plan fully before mutating: clone discipline mirrors `delete` (match on
+	// clones); idempotent — each target listed once regardless of fan-out.
+	const hits = new Set<number>()
+	for (let t = 0; t < current.length; t++) {
+		const snap = cloneRow(current[t])
+		for (let s = 0; s < sourceRows.length; s++) {
+			const hit = (match as (t: Target, s: Source) => boolean)(
+				cloneRow(snap),
+				cloneRow(sourceRows[s] as unknown as object) as unknown as Source
+			)
+			if (hit) {
+				hits.add(t)
+				break
+			}
+		}
+	}
+	const indices = [...hits].sort((a, b) => a - b)
+	if (current.length > 0 && indices.length === current.length && !command.allowFullTable) {
+		throw new Error(
+			'Empty match selects the whole table: pass { allowFullTable: true } to confirm.'
+		)
+	}
+	assertSingle(command.expected, indices.length, 'deleteFrom')
+	const removed = indices.map((i) => cloneRow(current[i]))
+	// Consume one planned pre-image per cursor hit: duplicate-valued rows each
+	// delete exactly once, in a single readwrite transaction.
+	const remaining = [...removed]
+	const tx = db.transaction(storeName, 'readwrite')
+	const store = tx.objectStore(storeName)
+	const done = txPromise(tx)
+	await requestToPromise<void>((resolve, reject) => {
+		const req = store.openCursor()
+		req.onsuccess = (ev) => {
+			const cursor = ev.target.result
+			if (cursor === null) {
+				resolve()
+				return
+			}
+			try {
+				const value = cursor.value as Target
+				const at = remaining.findIndex((gone) => JSON.stringify(value) === JSON.stringify(gone))
+				if (at !== -1) {
+					remaining.splice(at, 1)
+					const del = cursor.delete()
+					void del
+				}
+			} catch (e) {
+				reject(e)
+				return
+			}
+			try {
+				cursor.continue()
+			} catch (e) {
+				reject(e)
+			}
+		}
+		req.onerror = (ev) => reject(ev.target.error ?? new Error('IndexedDB delete failed'))
+	})
+	await done
+	return result === 'count' ? removed.length : removed.map(cloneRow)
+}
+
 async function runDelete<Target extends object>(
 	db: import('./idb').IdbDatabase,
 	storeName: string,

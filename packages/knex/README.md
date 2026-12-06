@@ -5,7 +5,7 @@ single parameterized statement per terminal (identifiers → `??`, values → `?
 interpolated). Includes deferred inspection (`toSQL()` / `toQueryPlan()`), cursor
 streaming, the `executedQueries` statement-budget tests, and a SQL-backed CUD
 executor (`KnexCrudProvider` + `KnexTransaction`, database-side `mergeFrom` on
-PostgreSQL 15+).
+PostgreSQL 15+, one-statement `deleteFrom` on every dialect).
 
 ```ts
 import knex from 'knex'
@@ -93,6 +93,7 @@ Boolean columns travel as `CASE WHEN <cond> THEN <true-marker> ELSE <false-marke
   current-row snapshots inside a transaction and require rows identifiable by a
   unique `id` column; `expected: 'one'` is checked by a pre-write count in the
   same scope. Upsert uses the explicit `insert` row on a miss.
+* **Source-driven delete (`deleteFrom`)** — every dialect, one statement: `DELETE WHERE EXISTS (source subquery)` with the match compiled against the deleted table and the `__s` source alias. Incompatible sources and untranslatable matches reject before mutation; hit-set coverage of the whole table needs `allowFullTable`; `expected: 'one'` counts hits pre-write; `rows` mode uses `RETURNING *` on pg-family dialects and a same-transaction pre-read on sqlite-family ones.
 * **SQL-native merge (`mergeFrom`)** — PostgreSQL 15+ only (other dialects reject
   before writing). The source must be a compatible Knex query from the same
   provider (including grouped aggregate sources — the subquery stays in the

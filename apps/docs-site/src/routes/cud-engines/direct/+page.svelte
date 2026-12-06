@@ -48,6 +48,15 @@
 	<Code snippet={codeHtml['direct-delete']} />
 </div>
 
+<h2 class="text-2xl font-bold mt-8">deleteFrom</h2>
+<p class="text-sm opacity-70 mt-2">
+	Source-driven delete: removes exactly the target rows matched by a source query via
+	<code>match(target, source)</code>. Duplicate hits are idempotent — each affected target is
+	deleted once, never rejected like merge pairings. Whole-table hit-sets need
+	<code>allowFullTable: true</code>. Works on every provider (Knex lowers it to one
+	<code>DELETE WHERE EXISTS</code>, no MERGE needed).
+</p>
+
 <h2 class="text-2xl font-bold mt-8">upsert</h2>
 <div class="mt-2">
 	<Code snippet={codeHtml['direct-upsert']} />

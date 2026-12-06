@@ -57,8 +57,11 @@ adding stores or indexes.
   semantics.
 - **Streaming** - `Symbol.asyncIterator` yields rows one-by-one; `take(n)`
   stops the cursor early instead of draining the store.
-- **Writes** - `insert`/`update`/`patch`/`delete`/`upsert` via `readwrite`
-  transactions on the same store (keyPath keys preserved). `mergeFrom` and
-  multi-store atomic transactions reject explicitly - write per store instead.
+- **Writes** - `insert`/`update`/`patch`/`delete`/`deleteFrom`/`upsert` via
+  `readwrite` transactions on the same store (keyPath keys preserved). `mergeFrom`
+  and multi-store atomic transactions reject explicitly - write per store instead.
+  `deleteFrom` materializes the source first (releasing the target connection while
+  it reads), plans the hit-set on clones, then cursor-deletes hits in one
+  transaction — idempotent duplicates, `allowFullTable` whole-table guard.
 - **No global, no polyfill shipped** - runtime references `globalThis.indexedDB`
   lazily; bare Node throws an explicit error naming `fake-indexeddb`.

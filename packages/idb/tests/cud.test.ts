@@ -1,6 +1,6 @@
 import './setup'
 import { expect } from 'chai'
-import { makeProvider, seed, type User } from './helpers'
+import { makeProvider, SEED, seed, type User } from './helpers'
 
 describe('idb: writes + schema + missing global', () => {
 	it('insert then query round-trip preserves keyPath keys', async () => {
@@ -26,6 +26,61 @@ describe('idb: writes + schema + missing global', () => {
 			)[0].age
 		).to.equal(100)
 		await provider.execute(t, { kind: 'delete', match: { id: 9 } })
+		expect(await provider.from<User>('users').count()).to.equal(4)
+	})
+	it('deleteFrom removes only source hits in one store transaction', async () => {
+		const { IndexedDbProvider } = await import('../src/index')
+		const provider = new IndexedDbProvider({
+			dbName: `df-${Date.now()}-${Math.random()}`,
+			version: 1,
+			stores: { users: { keyPath: 'id' }, gone: { keyPath: 'id' } },
+		})
+		const t = provider.store<User>('users')
+		await provider.execute(t, { kind: 'insert', rows: SEED })
+		await provider.execute(provider.store<User>('gone'), { kind: 'insert', rows: SEED.slice(0, 2) })
+		expect(
+			await provider.execute(t, {
+				kind: 'deleteFrom',
+				source: provider.from<User>('gone'),
+				match: (a, b) => a.id === b.id,
+			})
+		).to.equal(2)
+		expect(await provider.from<User>('users').count()).to.equal(2)
+		await provider.execute(provider.store<User>('gone'), { kind: 'delete', match: { id: 1 } })
+		await provider.execute(provider.store<User>('gone'), { kind: 'delete', match: { id: 2 } })
+		await provider.execute(provider.store<User>('gone'), {
+			kind: 'insert',
+			rows: [SEED[2]],
+		})
+		await provider.execute(t, { kind: 'insert', rows: [SEED[0]] })
+		const removed = await provider.executeReturning(t, {
+			kind: 'deleteFrom',
+			source: provider.from<User>('gone'),
+			match: (a, b) => a.id === b.id,
+		})
+		expect(removed.map((r) => r.id).sort()).to.deep.equal([3])
+		expect(await provider.from<User>('users').count()).to.equal(2)
+	})
+	it('deleteFrom whole-table guard leaves the store untouched', async () => {
+		const { IndexedDbProvider } = await import('../src/index')
+		const provider = new IndexedDbProvider({
+			dbName: `df-${Date.now()}-${Math.random()}`,
+			version: 1,
+			stores: { users: { keyPath: 'id' }, gone: { keyPath: 'id' } },
+		})
+		const t = provider.store<User>('users')
+		await provider.execute(t, { kind: 'insert', rows: SEED })
+		await provider.execute(provider.store<User>('gone'), { kind: 'insert', rows: SEED })
+		try {
+			await provider.execute(t, {
+				kind: 'deleteFrom',
+				source: provider.from<User>('gone'),
+				match: (a, b) => a.id === b.id,
+			})
+			expect.fail('should throw')
+		} catch (e) {
+			expect(String((e as Error).message)).to.contain('allowFullTable')
+		}
 		expect(await provider.from<User>('users').count()).to.equal(4)
 	})
 	it('multi-store / mergeFrom rejected explicitly', async () => {

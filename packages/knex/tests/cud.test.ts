@@ -344,6 +344,89 @@ describe('knex-crud', () => {
 		await expectChildren(before)
 	})
 
+	it('deleteFrom removes only source hits via one DELETE WHERE EXISTS', async () => {
+		const t = target()
+		await db('gone')
+			.delete()
+			.catch(() => {})
+		await db.schema.dropTableIfExists('gone')
+		await db.schema.createTable('gone', (b: Knex.TableBuilder) => {
+			b.integer('id')
+		})
+		await db('gone').insert([{ id: 1 }, { id: 3 }])
+		try {
+			expect(
+				await provider.execute(t, {
+					kind: 'deleteFrom',
+					source: provider.from<{ id: number }>('gone'),
+					match: (target, source) => target.id === source.id,
+				})
+			).to.equal(2)
+			await expectChildren([{ id: 2, name: 'b', age: 9, gifts: 2, dept: null }])
+			await db('gone').delete()
+			await db('gone').insert([{ id: 2 }])
+			await db('children').insert([{ id: 9, name: 'n', age: 1, gifts: 0 }])
+			const removed = await provider.executeReturning(t, {
+				kind: 'deleteFrom',
+				source: provider.from<{ id: number }>('gone'),
+				match: (target, source) => target.id === source.id,
+			})
+			expect(removed).to.deep.equal([{ id: 2, name: 'b', age: 9, gifts: 2, dept: null }])
+			await expectChildren([{ id: 9, name: 'n', age: 1, gifts: 0, dept: null }])
+		} finally {
+			await db.schema.dropTableIfExists('gone')
+		}
+	})
+
+	it('deleteFrom guards: whole-table, incompatible source, untranslatable match', async () => {
+		const t = target()
+		const before = await readChildrenRaw()
+		await db.schema.dropTableIfExists('gone')
+		await db.schema.createTable('gone', (b: Knex.TableBuilder) => {
+			b.integer('id')
+		})
+		await db('gone').insert(SEED.map((r) => ({ id: r.id })))
+		try {
+			// Dynamic whole-table (hit-set covers every row) rejects without opt-in.
+			await throwsWith(
+				() =>
+					provider.execute(t, {
+						kind: 'deleteFrom',
+						source: provider.from<{ id: number }>('gone'),
+						match: (target, source) => target.id === source.id,
+					}),
+				'allowFullTable'
+			)
+			await expectChildren(before)
+			// Incompatible (non-Knex) source rejects before mutation.
+			const foreign = MemCrudProvider.instance
+			await throwsWith(
+				() =>
+					provider.execute(t, {
+						kind: 'deleteFrom',
+						source: foreign.from([{ id: 1 }]),
+						match: (target, source) => target.id === (source as { id: number }).id,
+					}),
+				'compatible Knex query source'
+			)
+			await expectChildren(before)
+			// Untranslatable match rejects before mutation.
+			await throwsWith(
+				() =>
+					provider.execute(t, {
+						kind: 'deleteFrom',
+						source: provider.from<{ id: number }>('gone'),
+						match: ((_target: Child, _source: { id: number }) =>
+							String(_target.id).startsWith('x')) as never,
+					}),
+				'cannot be compiled'
+			)
+			await expectChildren(before)
+		} finally {
+			await db.schema.dropTableIfExists('gone')
+		}
+	})
+
 	it('unsupported merge shapes reject with zero mutation', async () => {
 		const t = target()
 		const before = await readChildrenRaw()

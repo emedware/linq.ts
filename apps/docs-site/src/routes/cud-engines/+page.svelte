@@ -11,7 +11,7 @@ import DocsNav from '#lib/DocsNav.svelte'
 
 <h1 class="text-4xl font-bold mt-2">CUD engines</h1>
 <p class="py-4 opacity-80">
-	Queries read; engines write. An engine mounts on a provider and gives its writable roots (<code>from()</code> collections, <code>table()</code> handles) the write methods — <code>insert</code>, <code>update</code>, <code>delete</code>, <code>upsert</code>, <code>mergeFrom</code>. Reads never need one: if linq is used read-only, skip this section entirely.
+	Queries read; engines write. An engine mounts on a provider and gives its writable roots (<code>from()</code> collections, <code>table()</code> handles) the write methods — <code>insert</code>, <code>update</code>, <code>delete</code>, <code>deleteFrom</code>, <code>upsert</code>, <code>mergeFrom</code>. Reads never need one: if linq is used read-only, skip this section entirely.
 </p>
 
 <h2 class="text-2xl font-bold mt-8">Engines</h2>

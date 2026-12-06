@@ -41,6 +41,16 @@ export interface DirectWrites<Entry extends object> {
 	): Promise<readonly Entry[]>
 	delete(match: Match<Entry>, options?: DeleteOptions): Promise<number>
 	deleteGet(match: Match<Entry>, options?: DeleteOptions): Promise<readonly Entry[]>
+	deleteFrom<Source>(
+		source: QuerySource<Source>,
+		match: (target: Entry, source: Source) => boolean,
+		options?: DeleteOptions
+	): Promise<number>
+	deleteFromGet<Source>(
+		source: QuerySource<Source>,
+		match: (target: Entry, source: Source) => boolean,
+		options?: DeleteOptions
+	): Promise<readonly Entry[]>
 	upsert(match: Match<Entry>, insert: Entry, patch: Patch<Entry>): Promise<number>
 	upsertGet(match: Match<Entry>, insert: Entry, patch: Patch<Entry>): Promise<readonly Entry[]>
 	mergeFrom<Source>(
@@ -74,6 +84,22 @@ const directPrototype = cached1(
 		},
 		deleteGet(this: WriteTarget<object, Handle>, match, options) {
 			return executor.executeReturning(this, { ...options, kind: 'delete', match })
+		},
+		deleteFrom<Source>(
+			this: WriteTarget<object, Handle>,
+			source: QuerySource<Source>,
+			match: (target: object, source: Source) => boolean,
+			options?: DeleteOptions
+		) {
+			return executor.execute(this, { ...options, kind: 'deleteFrom', source, match })
+		},
+		deleteFromGet<Source>(
+			this: WriteTarget<object, Handle>,
+			source: QuerySource<Source>,
+			match: (target: object, source: Source) => boolean,
+			options?: DeleteOptions
+		) {
+			return executor.executeReturning(this, { ...options, kind: 'deleteFrom', source, match })
 		},
 		upsert(this: WriteTarget<object, Handle>, match, insert, patch) {
 			return executor.execute(this, { kind: 'upsert', match, insert, patch })

@@ -42,6 +42,13 @@ export type WriteCommand<Target extends object, Source = any> =
 			readonly allowFullTable?: boolean
 	  }
 	| {
+			readonly kind: 'deleteFrom'
+			readonly source: QuerySource<Source>
+			readonly match: (target: Target, source: Source) => boolean
+			readonly expected?: 'one'
+			readonly allowFullTable?: boolean
+	  }
+	| {
 			readonly kind: 'upsert'
 			readonly match: Match<Target>
 			readonly insert: Target
@@ -435,7 +442,7 @@ export function requireWriteBinding<Entry extends object = object, Handle = unkn
  * Shared validation for engines and providers before a write is performed.
  * Rejects whole-table `update`/`delete` (empty object match) without explicit opt-in.
  *
- * @param command - write command to validate (only `update`/`delete` checked)
+ * @param command - write command to validate (only `update`/`delete` checked; `deleteFrom` carries a function match)
  * @throws when an object match supplies no defined field and `allowFullTable` is not set
  * @example
  * ```ts

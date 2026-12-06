@@ -129,11 +129,19 @@ describe('directCrud', () => {
 		).to.deep.equal([{ id: 2, gifts: 8 }])
 		expect(await table.delete({ id: 3 })).to.equal(1)
 		expect(await table.deleteGet({ id: 4 })).to.deep.equal([{ id: 4, gifts: 4 }])
-		expect(rows).to.deep.equal([
-			{ id: 1, gifts: 5 },
-			{ id: 2, gifts: 8 },
-			{ id: 5, gifts: 5 },
-		])
+		expect(
+			await table.deleteFrom(
+				provider.from([{ id: 5, gifts: 5 }]),
+				(target, incoming) => target.id === incoming.id
+			)
+		).to.equal(1)
+		expect(
+			await table.deleteFromGet(
+				provider.from([{ id: 2, gifts: 8 }]),
+				(target, incoming) => target.id === incoming.id
+			)
+		).to.deep.equal([{ id: 2, gifts: 8 }])
+		expect(rows).to.deep.equal([{ id: 1, gifts: 5 }])
 	})
 
 	it('plain roots stay engine-free; free from shares the provider owner', async () => {
