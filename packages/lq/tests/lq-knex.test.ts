@@ -135,8 +135,7 @@ describe('lq knex parity', () => {
 				}
 				destroy(): Promise<void>
 			}
-			const { KnexCrudProvider } = await import('../../knex/src/index')
-			const { directCrud } = await import('@linq.ts/core/direct')
+			const { KnexStore } = await import('../../knex/src/index')
 			const db = makeKnex({
 				client: 'sqlite3',
 				connection: { filename: ':memory:' },
@@ -147,12 +146,12 @@ describe('lq knex parity', () => {
 				t.string('name')
 				t.integer('age')
 			})
-			const provider = new KnexCrudProvider(db as never)
-			const dbq = directCrud(provider)
+			const provider = new KnexStore(db as never)
+			const dbq = provider
 			const t = dbq.table<{ id: number; name: string; age: number }>('kids')
-			await (t as unknown as { insert(rows: unknown[]): Promise<number> }).insert([
-				{ name: 'a', age: 1 },
-				{ name: 'b', age: 2 },
+			await t.insert([
+				{ id: 1, name: 'a', age: 1 },
+				{ id: 2, name: 'b', age: 2 },
 			])
 			// NOTE: Knex function-match lowering rejects inline-placeheld
 			// lambdas (placeholder-bound closures); partial-object matches work.

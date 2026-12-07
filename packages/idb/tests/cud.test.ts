@@ -29,8 +29,8 @@ describe('idb: writes + schema + missing global', () => {
 		expect(await provider.from<User>('users').count()).to.equal(4)
 	})
 	it('deleteFrom removes only source hits in one store transaction', async () => {
-		const { IndexedDbProvider } = await import('../src/index')
-		const provider = new IndexedDbProvider({
+		const { IndexedDbStore } = await import('../src/index')
+		const provider = new IndexedDbStore({
 			dbName: `df-${Date.now()}-${Math.random()}`,
 			version: 1,
 			stores: { users: { keyPath: 'id' }, gone: { keyPath: 'id' } },
@@ -62,8 +62,8 @@ describe('idb: writes + schema + missing global', () => {
 		expect(await provider.from<User>('users').count()).to.equal(2)
 	})
 	it('deleteFrom whole-table guard leaves the store untouched', async () => {
-		const { IndexedDbProvider } = await import('../src/index')
-		const provider = new IndexedDbProvider({
+		const { IndexedDbStore } = await import('../src/index')
+		const provider = new IndexedDbStore({
 			dbName: `df-${Date.now()}-${Math.random()}`,
 			version: 1,
 			stores: { users: { keyPath: 'id' }, gone: { keyPath: 'id' } },
@@ -116,8 +116,8 @@ describe('idb: writes + schema + missing global', () => {
 		g.indexedDB = undefined
 		g.IDBKeyRange = undefined
 		try {
-			const { IndexedDbProvider } = await import('../src/index')
-			const p = new IndexedDbProvider({ dbName: 'x', stores: { users: { keyPath: 'id' } } })
+			const { IndexedDbStore } = await import('../src/index')
+			const p = new IndexedDbStore({ dbName: 'x', stores: { users: { keyPath: 'id' } } })
 			try {
 				await p.from<{ id: number }>('users').toArray()
 				expect.fail('should throw')

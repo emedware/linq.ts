@@ -97,7 +97,7 @@ describe('knex write-only source guards (2.2)', () => {
 		// the source-driven write path is exercised here through mem under the
 		// same guard contract, while the knex placement (first statement of
 		// compileMergePlan, before SQL compilation) is covered by review.
-		const { MemCrudProvider } = await import('@linq.ts/core/provide')
+		const { MemStore } = await import('@linq.ts/core/provide')
 		let runs = 0
 		const cmd = new WriteOnlyQuerySource<{ id: number }>({
 			runCount: async () => {
@@ -109,10 +109,10 @@ describe('knex write-only source guards (2.2)', () => {
 				return [{ id: 1 }]
 			},
 		})
-		const target = MemCrudProvider.instance.from([{ id: 1 }])
+		const target = MemStore.instance.from([{ id: 1 }])
 		let err: unknown = null
 		try {
-			await MemCrudProvider.instance.execute(target, {
+			await MemStore.instance.execute(target, {
 				kind: 'mergeFrom',
 				source: cmd as never,
 				match: (t, s) => t.id === s.id,
@@ -127,31 +127,25 @@ describe('knex write-only source guards (2.2)', () => {
 	})
 })
 
-describe('knex direct write binding (3.1/3.3 sqlite)', () => {
-	it('publishes binding with original handle and sqlite returning preflight', async () => {
-		const { directCrud } = await import('@linq.ts/core/direct')
-		const { getWriteBinding } = await import('@linq.ts/core/direct')
-		const dbq = directCrud(provider)
-		const users = dbq.table<User>('users')
-		const binding = getWriteBinding(users)!
-		expect(binding.handle).to.equal('users')
-		expect(binding.owner).to.equal(users.owner)
+describe('knex native table binding (3.1/3.3 sqlite)', () => {
+	it('tables carry their handle/owner and sqlite returning preflight', async () => {
+		const users = provider.table<User>('users')
+		expect(users.handle).to.equal('users')
+		expect(users.store).to.equal(provider)
 		// sqlite dialect serves returning per the provider's own check.
-		expect(binding.supportsReturning()).to.equal(true)
+		expect(users.supportsReturning()).to.equal(true)
 	})
 
-	it('rejects raw roots and foreign targets', async () => {
-		const { directCrud } = await import('@linq.ts/core/direct')
-		const { getWriteBinding, requireWriteBinding } = await import('@linq.ts/core/direct')
-		const raw = provider.from<User>('users')
-		expect(getWriteBinding(raw)).to.equal(undefined)
-		expect(() => requireWriteBinding(raw, provider.owner, 'update')).to.throw(
-			/writable engine root/
-		)
-		const { MemCrudProvider } = await import('@linq.ts/core/provide')
-		const foreign = directCrud(MemCrudProvider.instance).from([{ id: 1 }])
-		expect(() => requireWriteBinding(foreign, provider.owner, 'insert')).to.throw(
-			/writable engine root|another CUD executor/
-		)
+	it('rejects foreign targets without mutation', async () => {
+		const { mem } = await import('@linq.ts/core')
+		const foreign = mem.from([{ id: 1 }])
+		const before = await provider.from<User>('users').count()
+		try {
+			await provider.execute(foreign as never, { kind: 'delete', match: { id: 1 } })
+			expect.fail('expected foreign rejection')
+		} catch (e) {
+			expect(String((e as Error).message)).to.match(/another CUD executor/)
+		}
+		expect(await provider.from<User>('users').count()).to.equal(before)
 	})
 })

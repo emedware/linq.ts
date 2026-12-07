@@ -48,7 +48,7 @@ WriteOnlyQuerySource SHALL implement PromiseLike<number> with then delegating to
 
 ### Requirement: Read-source exclusion
 
-Source-consuming query and CUD operations SHALL reject write-only sources before evaluating them, even when they have cached rows. Guards SHALL cover base sources, joins, set operations, membership/comparison inputs, selectMany results, and source-driven writes across all providers. Explicitly materialized row arrays SHALL remain valid input data.
+Source-consuming query and CUD operations SHALL reject write-only sources before evaluating them, even when they have cached rows. Guards SHALL cover base sources, joins, set operations, membership/comparison inputs, selectMany results, and source-driven writes across all providers. Explicitly materialized row arrays SHALL remain valid input data. Enforcement SHALL be run-time-only: no static type split SHALL distinguish write-only from readable sources.
 
 #### Scenario: Completed write used as source
 - **WHEN** a write source that completed toArray is supplied to from, join, or mergeFrom

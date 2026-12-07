@@ -17,17 +17,16 @@
  */
 
 import {
+	type ATable,
 	assertReadableSource,
 	from as coreFrom,
-	getWriteBinding,
+	isTable,
 	isWriteOnlySource,
 	type PendingWriteOptions,
 	type QuerySource,
 	type QuerySource as QuerySourceShape,
-	requireWriteBinding,
 	type WriteCommandOptions,
 	WriteOnlyQuerySource,
-	type WriteTargetBinding,
 } from '@linq.ts/core'
 import {
 	parseBinaryObject,
@@ -816,7 +815,7 @@ function desugarWrite<Output>(body: string, values: unknown[]): DesugarPlan<Outp
 			const targetValue = values[planSpec.targetIdx]
 			const sourceValue = planSpec.sourceIdx >= 0 ? values[planSpec.sourceIdx] : undefined
 			if (isWriteOnlySource(targetValue)) failWriteTargetIsCommand(planSpec.op, planSpec.targetIdx)
-			if (getWriteBinding(targetValue) === undefined)
+			if (!isTable(targetValue))
 				failWriteTargetNoBinding(planSpec.op, planSpec.targetIdx, targetValue)
 			const pending: PendingWriteOptions = { options: null }
 			return buildWriteSource<Output>(planSpec, targetValue, sourceValue, pending, values)
@@ -856,7 +855,7 @@ export function constructLqWrite<Output>(args: {
 	values: unknown[]
 }): WriteOnlyQuerySource<Output> {
 	if (isWriteOnlySource(args.targetValue)) failWriteTargetIsCommand(args.op, args.targetIndex)
-	if (getWriteBinding(args.targetValue) === undefined)
+	if (!isTable(args.targetValue))
 		failWriteTargetNoBinding(args.op, args.targetIndex, args.targetValue)
 	const planSpec: WritePlanSpec = {
 		op: args.op,
@@ -918,19 +917,29 @@ export function emitWriteCall(analysis: LqWriteAnalysis, exprs: string[]): strin
 	// the carried values exactly like the runtime tag — full parity.
 	return `((__s) => ((__v) => constructLqWrite({ op: ${JSON.stringify(analysis.op)}, rangeVar: ${q(analysis.rangeVar)}, sourceVar: ${q(analysis.sourceVar)}, targetKey: ${q(analysis.targetKey)}, sourceKey: ${q(analysis.sourceKey)}, targetValue: __v[${analysis.targetIndex}], sourceValue: ${analysis.sourceIndex >= 0 ? `__v[${analysis.sourceIndex}]` : 'undefined'}, targetIndex: ${analysis.targetIndex}, sourceIndex: ${analysis.sourceIndex}, wheres: ${wheres}, selectFrag: ${q(analysis.selectFrag)}, values: __v }))([${values}]))({ ${decls.join(', ')} })`
 }
+interface LqWriteDispatch {
+	supportsReturning(): boolean
+	execute(command: never): Promise<number>
+	executeReturning(command: never): Promise<readonly never[]>
+}
 function resolveLqWriteBinding(
 	targetValue: unknown,
 	op: string,
 	targetIdx: number
-): WriteTargetBinding<object, unknown> {
-	const binding = getWriteBinding<object, unknown>(targetValue)
-	if (!binding) {
-		throw new Error(
-			`lq ${op}: write target \${${targetIdx}} must be a writable engine root with a write-target binding; ` +
-				`raw read roots and arrays are invalid write targets.`
-		)
+): LqWriteDispatch {
+	if (isTable(targetValue)) {
+		const table = targetValue as ATable<object, unknown>
+		return {
+			supportsReturning: () => table.supportsReturning(),
+			execute: (command: never) => table.executeCommand(command as never),
+			executeReturning: (command: never) =>
+				table.executeCommandReturning(command as never) as unknown as Promise<readonly never[]>,
+		}
 	}
-	return requireWriteBinding<object, unknown>(targetValue, binding.owner, `lq ${op}`)
+	throw new Error(
+		`lq ${op}: write target \${${targetIdx}} must be a writable engine root with a write-target binding; ` +
+			`raw read roots and arrays are invalid write targets.`
+	)
 }
 
 /** Empty-match-safe `Match`: AND of per-where fragments in source order. */
@@ -1098,8 +1107,8 @@ async function runSourceDrivenUpdate(
 	options: WriteCommandOptions,
 	writeValues: unknown[]
 ): Promise<{ kind: 'mergeFrom'; source: QuerySource<never>; command: Record<string, unknown> }> {
-	const binding = resolveLqWriteBinding(targetValue, plan.op, plan.targetIdx)
-	if (!binding.supportsReturning || typeof binding.execute !== 'function') void binding
+	void targetValue
+	void plan
 	const targetVar = plan.rangeVar as string
 	const sourceVar = plan.sourceVar as string
 	// Construction-time validation (keys + patch parseability): fail BEFORE
@@ -3138,7 +3147,8 @@ function callSelectMany(
 	text: string
 ): unknown {
 	try {
-		return (current as Record<string, (...a: unknown[]) => unknown>).selectMany(lambda as never)
+		const sync = (current as { syncSource?: unknown }).syncSource ?? current
+		return (sync as Record<string, (...a: unknown[]) => unknown>).selectMany(lambda as never)
 	} catch (e) {
 		throw wrapParseError(e, clauseIndex, 'from', text)
 	}

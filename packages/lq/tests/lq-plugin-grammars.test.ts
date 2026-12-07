@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { from } from '@linq.ts/core'
+import { from, mem } from '@linq.ts/core'
 import { expect } from 'chai'
 import { GRAMMAR_DEF } from '../src/grammar-def'
 import { getMonarchDef, getTextMateGrammar, getTreeSitterRules } from '../src/grammars'
@@ -109,8 +109,6 @@ describe('lq-build-plugin', () => {
 
 	it('write compile emits via the shared constructor with one evaluation and runtime parity', async () => {
 		const { constructLqWrite } = await import('../src/desugar')
-		const { MemCrudProvider } = await import('@linq.ts/core')
-		const { directCrud } = await import('@linq.ts/core/direct')
 		// Runtime/compile parity: same computed update, same affected count.
 		const body = 'update u in ${t} where u.id === ${id} select { age: 34 }'
 		const code = compileBody(body)
@@ -118,8 +116,8 @@ describe('lq-build-plugin', () => {
 		expect(code).to.include('constructLqWrite')
 		const rows = [{ id: 1, age: 20 }]
 		const rowsR = [{ id: 1, age: 20 }]
-		const t = directCrud(MemCrudProvider.instance).from(rows)
-		const tR = directCrud(MemCrudProvider.instance).from(rowsR)
+		const t = mem.from(rows)
+		const tR = mem.from(rowsR)
 		void tR
 		type BuiltWrite = ReturnType<typeof constructLqWrite>
 		const fn = new Function('constructLqWrite', 't', 'id', `return (${code as string})`) as (
@@ -183,8 +181,6 @@ describe('lq-build-plugin', () => {
 
 	it('write compile covers source-driven update/delete with runtime parity', async () => {
 		const { constructLqWrite } = await import('../src/desugar')
-		const { MemCrudProvider } = await import('@linq.ts/core')
-		const { directCrud } = await import('@linq.ts/core/direct')
 		const { default: lq } = await import('../src/index')
 		// Update: compiled and runtime construction each evaluate every
 		// referenced placeholder once with zero construction-time mutation.
@@ -196,8 +192,8 @@ describe('lq-build-plugin', () => {
 		expect(uCode).to.include('targetKey')
 		const rows = [{ id: 1, name: 'A' }]
 		const rowsR = [{ id: 1, name: 'A' }]
-		const t = directCrud(MemCrudProvider.instance).from(rows)
-		const tR = directCrud(MemCrudProvider.instance).from(rowsR)
+		const t = mem.from(rows)
+		const tR = mem.from(rowsR)
 		type BuiltWrite = ReturnType<typeof constructLqWrite>
 		let targetEvals = 0
 		let srcEvals = 0
@@ -255,8 +251,8 @@ describe('lq-build-plugin', () => {
 			{ id: 1, name: 'A' },
 			{ id: 2, name: 'B' },
 		]
-		const dt = directCrud(MemCrudProvider.instance).from(dRows)
-		const dtR = directCrud(MemCrudProvider.instance).from(dRowsR)
+		const dt = mem.from(dRows)
+		const dtR = mem.from(dRowsR)
 		const gone = [{ id: 2 }]
 		const dFn = new Function('constructLqWrite', 't', 'g', 'id', `return (${dCode as string})`) as (
 			c: typeof constructLqWrite,

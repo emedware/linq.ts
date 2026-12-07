@@ -1,5 +1,5 @@
 import { expect } from 'chai'
-import { GoogleSheetsProvider } from '../src/provider'
+import { GoogleSheetsStore } from '../src/provider'
 import { FakeSheetsTransport } from './fake-transport'
 
 describe('sheets optional provenance passthrough', () => {
@@ -21,7 +21,7 @@ describe('sheets optional provenance passthrough', () => {
 				rows: [['HR']],
 			},
 		])
-		const provider = new GoogleSheetsProvider({ spreadsheetId: 'ss1' }, t)
+		const provider = new GoogleSheetsStore({ spreadsheetId: 'ss1' }, t)
 		// No EFL engine imported: engine-neutral descriptors ride on the rows when a caller attaches them.
 		const users = await provider.from<Record<string, unknown>>('Users').toArray()
 		expect(users[0]).to.deep.equal({ id: 1, dept: 'HR' })

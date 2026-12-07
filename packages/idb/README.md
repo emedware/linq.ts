@@ -4,9 +4,9 @@ Browser-first IndexedDB provider for `linq.ts`: the same `QuerySource` surface a
 
 ```ts
 import 'fake-indexeddb/auto' // Node tests only; browsers ship indexedDB natively
-import { IndexedDbProvider } from '@linq.ts/idb'
+import { IndexedDbStore } from '@linq.ts/idb'
 
-const provider = new IndexedDbProvider({
+const provider = new IndexedDbStore({
   dbName: 'app-db',
   version: 1,
   stores: {

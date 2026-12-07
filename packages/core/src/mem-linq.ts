@@ -29,7 +29,7 @@ export { assertIterableRoot, type IterableRoot, stableKey } from './query'
 
 /**
  * Default owner token for free in-memory roots (`from()`/`range`/`repeat`/`empty`).
- * Overwritten by `mem.ts` once `MemCrudProvider` loads so every free factory
+ * Overwritten by `mem.ts` once `MemStore` loads so every free factory
  * shares provenance with the shared memory provider without a module cycle.
  */
 export let defaultMemOwner: object = {}
@@ -1017,8 +1017,7 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 		assertIterableRoot(source as Iterable<Entry>, 'from')
 		return new MemQuerySource(new DirectQuerySource(source as Iterable<Entry>, [], owner))
 	}
-	/** Single owner store: delegated from the wrapped sync pipeline.
-	 * Subclasses (e.g. `MemCrudSource`) narrow the getter — never re-store. */
+	/** Single owner store: delegated from the wrapped sync pipeline. */
 	protected constructor(protected directSource: SyncQuerySource<Entry>) {}
 	get owner(): object {
 		return this.directSource.owner
@@ -1383,34 +1382,6 @@ export class MemQuerySource<Entry> implements QuerySource<Entry> {
 		return Promise.resolve(this.directSource.aggregate(s, f, r))
 	}
 }
-/** Read-only in-memory source brand: `TRoot` may be any non-string `Iterable`.
- *
- * @example
- * ```ts
- * const src: RoMemSource<User> = from(users).syncSource
- * ```
- */
-export type RoMemSource<
-	Entry,
-	TRoot extends Iterable<Entry> = Iterable<Entry>,
-> = DirectQuerySource<Entry> & {
-	readonly rootRef: TRoot
-}
-/** Read-write in-memory source brand: `TRoot` is a mutable container (`Entry[]`, `Set<Entry>`).
- *
- * @example
- * ```ts
- * declare const rows: User[]
- * const src: RwMemSource<User, User[]> = provider.from(rows).syncSource
- * ```
- */
-export type RwMemSource<
-	Entry,
-	TRoot extends Iterable<Entry> = Entry[] | Set<Entry>,
-> = DirectQuerySource<Entry> & {
-	readonly rootRef: TRoot
-}
-
 /**
  * Create a deferred in-memory query over any non-string iterable.
  * Nothing runs until a terminal (`toArray()`, `count()`, …).

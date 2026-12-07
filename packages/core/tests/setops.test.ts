@@ -4,7 +4,7 @@ import {
 	type DirectQuerySource as DirectQuerySourceType,
 	empty,
 	from,
-	MemCrudProvider,
+	MemStore,
 	range,
 	repeat,
 } from '../src'
@@ -228,7 +228,7 @@ describe('set operations + windows', () => {
 		expect(await rp.toArray()).to.deep.equal(['x', 'x'])
 		expect(await rp.toArray()).to.deep.equal(['x', 'x'])
 		expect(await empty<number>().toArray()).to.deep.equal([])
-		expect(MemCrudProvider.instance).to.equal(MemCrudProvider.instance)
+		expect(MemStore.instance).to.equal(MemStore.instance)
 		const oneShot = from(genOf([1, 2, 3]))
 		expect(await oneShot.toArray()).to.deep.equal([1, 2, 3])
 		expect(await oneShot.toArray()).to.deep.equal([])

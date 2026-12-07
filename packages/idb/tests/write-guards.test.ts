@@ -118,7 +118,7 @@ describe('idb write-only source guards (2.3)', () => {
 				source: cmd as never,
 				match: (t, s) => t.id === s.id,
 				whenMatched: () => ({}),
-				whenNotMatched: (s) => ({ ...s }),
+				whenNotMatched: (s: User) => ({ ...s }),
 			})
 		} catch (e) {
 			err = e
@@ -141,12 +141,10 @@ describe('idb write-only source guards (2.3)', () => {
 describe('lq CUD idb integration (4.5 scoped)', () => {
 	it('insert/update/delete round-trip through LQ writes', async () => {
 		const { makeProvider, seed } = await import('./helpers')
-		const { directCrud } = await import('@linq.ts/core/direct')
 		const { default: lq } = await import('../../lq/src/index')
 		const provider = makeProvider()
 		await seed(provider)
-		const dbq = directCrud(provider)
-		const t = dbq.store<{ id: number; name: string; age: number; department: string }>('users')
+		const t = provider.store<{ id: number; name: string; age: number; department: string }>('users')
 		const ins = (lq as never as (
 			s: TemplateStringsArray,
 			...v: unknown[]
@@ -169,25 +167,15 @@ describe('lq CUD idb integration (4.5 scoped)', () => {
 	})
 })
 
-describe('idb direct write binding (3.1/3.3)', () => {
-	it('publishes binding from composed store roots with returning support', async () => {
-		const { directCrud } = await import('@linq.ts/core/direct')
-		const { getWriteBinding, requireWriteBinding } = await import('@linq.ts/core/direct')
+describe('idb native table binding (3.1/3.3)', () => {
+	it('store roots carry handle/owner with returning support', async () => {
 		const raw = makeProvider()
 		await seed(raw)
-		const dbq = directCrud(raw)
-		const users = dbq.store<User>('users')
-		const binding = getWriteBinding(users)!
-		expect(binding.handle).to.equal('users')
-		expect(binding.owner).to.equal(users.owner)
-		expect(binding.supportsReturning()).to.equal(true)
-		expect(
-			await binding.execute({ kind: 'update', match: { id: 1 }, patch: { age: 26 } })
-		).to.equal(1)
-		// raw store roots carry no binding; EFL/third-party roots fail explicitly.
-		expect(getWriteBinding(raw.store<User>('users'))).to.equal(undefined)
-		expect(() => requireWriteBinding(raw.store<User>('users'), raw.owner, 'update')).to.throw(
-			/writable engine root/
-		)
+		const users = raw.store<User>('users')
+		expect(users.handle).to.equal('users')
+		expect(users.store).to.equal(raw)
+		expect(users.supportsReturning()).to.equal(true)
+		expect(await users.update({ id: 1 }, { age: 26 })).to.equal(1)
+		expect(await users.where((u) => u.id === 1).toArray()).to.have.length(1)
 	})
 })

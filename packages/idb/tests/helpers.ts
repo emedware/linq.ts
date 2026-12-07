@@ -1,4 +1,4 @@
-import { type IndexedDbDiagnostics, IndexedDbProvider } from '../src/index'
+import { type IndexedDbDiagnostics, IndexedDbStore } from '../src/index'
 
 export interface User {
 	id: number
@@ -19,8 +19,8 @@ export function freshDb() {
 export function makeProvider(
 	dbName = freshDb(),
 	diagnostics?: IndexedDbDiagnostics
-): IndexedDbProvider {
-	return new IndexedDbProvider(
+): IndexedDbStore {
+	return new IndexedDbStore(
 		{
 			dbName,
 			version: 1,
@@ -29,7 +29,7 @@ export function makeProvider(
 		diagnostics
 	)
 }
-export async function seed(provider: IndexedDbProvider, rows: User[] = SEED): Promise<void> {
+export async function seed(provider: IndexedDbStore, rows: User[] = SEED): Promise<void> {
 	const t = provider.store<User>('users')
 	await provider.execute(t, { kind: 'insert', rows })
 }

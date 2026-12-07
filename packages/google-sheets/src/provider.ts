@@ -1,18 +1,22 @@
 // Provider: spreadsheet-as-database, from(tableName) deferred roots + table() writable roots.
 
 import type {
-	CUD,
 	IterableRoot,
 	Match,
 	Patch,
 	QueryProvider,
 	QuerySource,
 	Transaction,
-	TransactionalCUD,
 	WriteCommand,
 	WriteTarget,
 } from '@linq.ts/core/provide'
-import { ACud, MemQuerySource } from '@linq.ts/core/provide'
+import {
+	AExecutor,
+	AStore,
+	ATable,
+	assertWriteAllowed,
+	MemQuerySource,
+} from '@linq.ts/core/provide'
 import type { WriteCtx } from './cud'
 import { buildSparseUpdate, resolveTargets, verifyKeyStillMatches } from './cud'
 import type { DiscoveryCache } from './discovery'
@@ -37,21 +41,31 @@ export interface PreparedTableInfo {
 
 export class GoogleSheetsQuerySource<Entry> extends SheetsQuerySource<Entry> {}
 
-export class GoogleSheetsTable<Entry extends object>
-	extends SheetsQuerySource<Entry>
-	implements WriteTarget<Entry, string>
-{
-	readonly handle: string
-	constructor(ctx: SourceCtx, table: string) {
-		super(ctx, table)
-		this.handle = table
+/** ATable over a `SheetsQuerySource` delegate; verbs route to the owning store. */
+class SheetsTable<Entry extends object> extends ATable<Entry, string> {
+	private readonly query: SheetsQuerySource<Entry>
+	constructor(
+		readonly owner: AStore<string>,
+		ctx: SourceCtx,
+		private readonly tableNameValue: string
+	) {
+		super()
+		this.query = new SheetsQuerySource<Entry>({ ...ctx, owner: this.owner }, tableNameValue)
+	}
+	get handle(): string {
+		return this.tableNameValue
+	}
+	get store(): AStore<string> {
+		return this.owner
+	}
+	protected querySource(): QuerySource<Entry> {
+		return this.query
 	}
 }
 
-export class GoogleSheetsProvider
-	extends ACud<string>
-	implements QueryProvider, TransactionalCUD<string>
-{
+export class GoogleSheetsTable<Entry extends object> extends SheetsTable<Entry> {}
+
+export class GoogleSheetsStore extends AStore<string> implements QueryProvider {
 	private cache: DiscoveryCache = createDiscoveryCache()
 	private keyDecls = new Map<string, string[]>()
 	constructor(
@@ -62,7 +76,7 @@ export class GoogleSheetsProvider
 		super()
 		for (const k of opts.keys ?? []) this.keyDecls.set(k.tableName, [...k.keys])
 	}
-	get owner(): CUD<string> {
+	get owner(): AExecutor<string> {
 		return this
 	}
 	get __diagnostics(): GoogleSheetsDiagnostics | undefined {
@@ -98,7 +112,7 @@ export class GoogleSheetsProvider
 			throw new SheetsError('TABLE_NOT_FOUND', 'table(name) requires a native table name string.', {
 				operation: 'table',
 			})
-		return new GoogleSheetsTable<Entry>(this.ctx(), tableName)
+		return new GoogleSheetsTable<Entry>(this, this.ctx(), tableName)
 	}
 	range(start: number, count: number): QuerySource<number> {
 		if (!Number.isInteger(start) || !Number.isInteger(count) || count < 0)
@@ -161,6 +175,17 @@ export class GoogleSheetsProvider
 		const keys = validateKeys(table, this.keyDecls.get(tableName), op)
 		return { spreadsheetId: this.opts.spreadsheetId, transport: this.transport, table, keys }
 	}
+	beginScopedTransaction(
+		_targets: readonly import('@linq.ts/core/provide').WriteTarget<object, string>[]
+	): Promise<GoogleSheetsTransaction> {
+		return Promise.reject(
+			new SheetsError(
+				'UNSUPPORTED_TRANSACTION',
+				'GoogleSheetsProvider does not support transactions: Sheets has no multi-row atomic commit.',
+				{ operation: 'beginScopedTransaction' }
+			)
+		)
+	}
 	beginTransaction(): Promise<GoogleSheetsTransaction> {
 		return Promise.reject(
 			new SheetsError(
@@ -173,12 +198,18 @@ export class GoogleSheetsProvider
 	supportsWriteReturning(): boolean {
 		return true
 	}
-	protected doExecute<Target extends object, Source>(
+	override async execute<Target extends object, Source>(
+		target: ATable<Target, string>,
+		command: WriteCommand<Target, Source>
+	): Promise<number> {
+		return (await this.doExecute(target, command, 'rows')).length
+	}
+	protected async doExecute<Target extends object, Source>(
 		target: WriteTarget<Target, string>,
 		command: WriteCommand<Target, Source>,
 		result: 'count'
 	): Promise<number>
-	protected doExecute<Target extends object, Source>(
+	protected async doExecute<Target extends object, Source>(
 		target: WriteTarget<Target, string>,
 		command: WriteCommand<Target, Source>,
 		result: 'rows'
@@ -188,8 +219,7 @@ export class GoogleSheetsProvider
 		command: WriteCommand<Target, Source>,
 		result: 'count' | 'rows'
 	): Promise<number | readonly Target[]> {
-		if (target.owner !== this.owner)
-			throw new Error('Write target belongs to another CUD executor.')
+		this.guardTarget(target as ATable<Target, string>, command)
 		if (command.kind === 'upsert' || command.kind === 'mergeFrom')
 			throw new SheetsError(
 				'UNSUPPORTED_WRITE',
@@ -219,13 +249,24 @@ export class GoogleSheetsProvider
 					)
 			}
 		}
-		const tableName = target.handle
+		const tableName = (target as ATable<Target, string>).handle
 		if (command.kind === 'insert')
-			return this.runInsert(tableName, command.rows as Target[], result)
-		if (command.kind === 'update') return this.runUpdate(tableName, command, result)
-		return this.runDelete(tableName, command, result)
+			return this.runInsert(tableName, command.rows as Target[], result) as Promise<
+				number | readonly Target[]
+			>
+		if (command.kind === 'update')
+			return this.runUpdate(tableName, command, result) as Promise<number | readonly Target[]>
+		return this.runDelete(tableName, command, result) as Promise<number | readonly Target[]>
 	}
-
+	private guardTarget<Target extends object, Source>(
+		t: ATable<Target, string>,
+		c: WriteCommand<Target, Source>
+	): void {
+		const store: AStore<string> = t.store
+		if (store !== (this as unknown as AStore<string>) || t.owner !== this.owner)
+			throw new Error('Write target belongs to another CUD executor.')
+		assertWriteAllowed(c)
+	}
 	private matchRows<Target extends object>(
 		rows: Record<string, unknown>[],
 		match: Match<Target>
@@ -490,12 +531,12 @@ function structuredCloneOf<T>(v: T): T {
 	return JSON.parse(JSON.stringify(v)) as T
 }
 
-export class GoogleSheetsTransaction extends ACud<string> implements Transaction<string> {
+export class GoogleSheetsTransaction extends AExecutor<string> implements Transaction<string> {
 	private settled = false
-	constructor(private parent: GoogleSheetsProvider) {
+	constructor(private parent: GoogleSheetsStore) {
 		super()
 	}
-	get owner(): CUD<string> {
+	get owner(): AExecutor<string> {
 		return this.parent.owner
 	}
 	query<Entry extends object>(_target: WriteTarget<Entry, string>): QuerySource<Entry> {

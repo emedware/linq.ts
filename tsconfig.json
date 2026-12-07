@@ -10,6 +10,16 @@
 		"noEmit": true,
 		"types": ["mocha", "chai", "node"],
 		"paths": {
+			"@linq.ts/core": ["./packages/core/src/index"],
+			"@linq.ts/core/provide": ["./packages/core/src/provide"],
+			"@linq.ts/core/sync": ["./packages/core/src/sync"],
+			"@linq.ts/lq": ["./packages/lq/src/index"],
+			"@linq.ts/lq/plugin": ["./packages/lq/src/plugin"],
+			"@linq.ts/lq/grammars": ["./packages/lq/src/grammars"],
+			"@linq.ts/knex": ["./packages/knex/src/index"],
+			"@linq.ts/idb": ["./packages/idb/src/index"],
+			"@linq.ts/google-sheets": ["./packages/google-sheets/src/index"],
+			"@linq.ts/google-sheets/auth-browser": ["./packages/google-sheets/src/auth-browser"],
 			"@linq.ts/*": ["./packages/*/src"],
 			"knex": ["./node_modules/knex"]
 		},

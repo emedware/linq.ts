@@ -1,5 +1,5 @@
 import { expect } from 'chai'
-import { GoogleSheetsProvider } from '../src/provider'
+import { GoogleSheetsStore } from '../src/provider'
 import { FakeSheetsTransport } from './fake-transport'
 
 function makeProvider() {
@@ -31,7 +31,7 @@ function makeProvider() {
 			],
 		},
 	])
-	return { t, provider: new GoogleSheetsProvider({ spreadsheetId: 'ss1' }, t) }
+	return { t, provider: new GoogleSheetsStore({ spreadsheetId: 'ss1' }, t) }
 }
 
 describe('sheets deferred queries', () => {

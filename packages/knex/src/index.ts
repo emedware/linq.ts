@@ -1,10 +1,12 @@
 import {
-	ACud,
+	AExecutor,
+	AStore,
+	ATable,
 	assertReadableSource,
+	assertWriteAllowed,
 	buildDictionary,
 	buildHashSet,
 	buildLookup,
-	type CUD,
 	DbAtom,
 	DbObject,
 	DbOperator,
@@ -36,12 +38,10 @@ import {
 	parseValue,
 	type QueryProvider,
 	type QuerySource,
-	type ScopedTransaction,
-	type ScopedTransactionalCUD,
 	type SyncQuerySource,
 	singleOrDefaultImpl,
 	stableKey,
-	type TransactionalCUD,
+	type Transaction,
 	throwEmpty,
 	type WriteCommand,
 	type WriteTarget,
@@ -118,7 +118,15 @@ function stableKeyOf(v: unknown): string {
  * (DirectQuerySource, MemQuerySource via `syncSource`) and plain iterables
  * (Array/Set/generator — Node 22 generators have a native `toArray`) go client-side. */
 function isKnexSource<Entry>(other: unknown): other is KnexQuerySource<Entry> {
-	return (other as unknown) instanceof KnexQuerySource
+	return (other as unknown) instanceof KnexQuerySource || (other as unknown) instanceof KnexTable
+}
+/** Unwrap a `KnexTable` to its backing query source; pass anything else through. */
+function asKnexQuery<Entry>(source: unknown): KnexQuerySource<Entry> | null {
+	if ((source as unknown) instanceof KnexTable)
+		return (source as unknown as KnexTable<Entry & object>)
+			.__query as unknown as KnexQuerySource<Entry>
+	if ((source as unknown) instanceof KnexQuerySource) return source as KnexQuerySource<Entry>
+	return null
 }
 
 function isSyncSource(other: unknown): boolean {
@@ -405,8 +413,8 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		kind: 'union' | 'unionAll' | 'intersect' | 'except'
 	): QuerySource<Entry> {
 		assertReadableSource(other, 'set operation other')
-		const inner = other as unknown as KnexQuerySource<Entry>
-		if (!(inner instanceof KnexQuerySource))
+		const inner = asKnexQuery<Entry>(other)
+		if (!inner)
 			throw new Error(
 				'Knex set operations over in-memory rows are materialized client-side: pass a KnexQuerySource or use toArray() first'
 			)
@@ -469,7 +477,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 				'unionBy() with a computed key expression is not supported on Knex: use a plain column key, or materialize with toArray() first'
 			)
 		}
-		if (!((other as unknown) instanceof KnexQuerySource)) {
+		if (!asKnexQuery<Entry>(other)) {
 			throw new Error(
 				'Knex unionBy of an async QuerySource is not supported: pass a table name, a KnexQuerySource, or In[] rows'
 			)
@@ -478,7 +486,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		const unioned = toKnexSetOp({
 			kind: 'unionAll',
 			left: this.state.query.clone(),
-			right: (other as unknown as KnexQuerySource<Entry>).state.query.clone(),
+			right: (asKnexQuery<Entry>(other) as KnexQuerySource<Entry>).state.query.clone(),
 		})
 		const keyExpr = toKnexExpr(kb)
 		const inner = knex
@@ -532,8 +540,8 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 				'intersectBy() with a computed key expression is not supported on Knex: use a plain column key, or materialize with toArray() first'
 			)
 		}
-		const inner = other as unknown as KnexQuerySource<Entry>
-		if (!(inner instanceof KnexQuerySource)) {
+		const inner = asKnexQuery<Entry>(other)
+		if (!inner) {
 			throw new Error(
 				'Knex intersectBy of an async QuerySource is not supported: pass a table name, a KnexQuerySource, or In[] rows'
 			)
@@ -543,7 +551,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		const mine = this.state.query.clone()
 		const out = mine.whereIn(
 			(kb as DbVariable).name,
-			(other as unknown as KnexQuerySource<Entry>).state.query
+			(asKnexQuery<Entry>(other) as KnexQuerySource<Entry>).state.query
 				.clone()
 				.clearSelect()
 				.select((kb as DbVariable).name)
@@ -588,7 +596,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 				'exceptBy() with a computed key expression is not supported on Knex: use a plain column key, or materialize with toArray() first'
 			)
 		}
-		if (!((other as unknown) instanceof KnexQuerySource)) {
+		if (!asKnexQuery<Entry>(other)) {
 			throw new Error(
 				'Knex exceptBy of an async QuerySource is not supported: pass a table name, a KnexQuerySource, or In[] rows'
 			)
@@ -597,7 +605,7 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		const mine = this.state.query.clone()
 		const out = mine.whereNotIn(
 			(kb as DbVariable).name,
-			(other as unknown as KnexQuerySource<Entry>).state.query
+			(asKnexQuery<Entry>(other) as KnexQuerySource<Entry>).state.query
 				.clone()
 				.clearSelect()
 				.select((kb as DbVariable).name)
@@ -754,9 +762,10 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		let innerSubquery: Knex.QueryBuilder | null = null
 		if (typeof inner === 'string') innerTable = inner
 		else if (isKnexSource(inner)) {
-			const st = (inner as KnexQuerySource<Inner>).state
+			const innerQ = asKnexQuery<Inner>(inner) as KnexQuerySource<Inner>
+			const st = innerQ.state
 			if (!st.composed && !(st as unknown as { scalarMode?: boolean }).scalarMode) {
-				innerTable = (inner as KnexQuerySource<Inner>).tableName
+				innerTable = innerQ.tableName
 			} else {
 				innerSubquery = st.query.clone()
 			}
@@ -903,11 +912,12 @@ export class KnexQuerySource<Entry> implements QuerySource<Entry> {
 		let innerSubquery: Knex.QueryBuilder | null = null
 		if (typeof inner === 'string') innerTable = inner
 		else if (isKnexSource(inner)) {
-			const st = (inner as KnexQuerySource<Inner>).state
+			const innerQ = asKnexQuery<Inner>(inner) as KnexQuerySource<Inner>
+			const st = innerQ.state
 			if (!st.composed && !(st as unknown as { scalarMode?: boolean }).scalarMode) {
 				// Plain-table inner: keep the single-table join path so emitted
 				// SQL for existing operators stays byte-identical.
-				innerTable = (inner as KnexQuerySource<Inner>).tableName
+				innerTable = innerQ.tableName
 			} else {
 				// Composed inner (filtered/ordered/paged/joined/grouped):
 				// embed its built query as an aliased subquery.
@@ -1599,14 +1609,11 @@ class KnexClientRowsQuerySource<T> implements QuerySource<T> {
  *
  * @example
  * ```ts
- * const provider = new KnexQueryProvider(db)
+ * const provider = new KnexStore(db)
  * await provider.from<User>('users').where((u) => u.age > 21).toArray()
  * ```
  */
-export class KnexCrudProvider
-	extends ACud<string>
-	implements QueryProvider, TransactionalCUD<string>, ScopedTransactionalCUD<string>
-{
+export class KnexStore extends AStore<string> implements QueryProvider {
 	/**
 	 * Stable provenance shared by every root and derived view from this provider.
 	 * The provider itself is the owner token (transactions capture it).
@@ -1617,7 +1624,7 @@ export class KnexCrudProvider
 	constructor(protected knex: Knex) {
 		super()
 	}
-	/** @internal Raw connection for the direct engine's shadow-receiver settlement path. */
+	/** @internal Raw connection for the shadow-receiver settlement path. */
 	get __knexConn(): Knex {
 		return this.knex
 	}
@@ -1641,8 +1648,10 @@ export class KnexCrudProvider
 			dialect === 'better-sqlite3'
 		)
 	}
-	from<Entry>(tableName: string): KnexQuerySource<Entry> {
-		return new KnexQuerySource<Entry>(this.knex, tableName, undefined, this.owner)
+	from<Entry extends object>(tableName: string): KnexTable<Entry>
+	from<Entry>(tableName: never): QuerySource<Entry>
+	from<Entry>(tableName: string): KnexTable<Entry & object> {
+		return this.table<Entry & object>(tableName)
 	}
 	/**
 	 * DB-side sequence generation: a single recursive-CTE statement
@@ -1739,24 +1748,16 @@ export class KnexCrudProvider
 	}
 	/** @internal Normalized dialect name for capability checks. */
 	get __dialect(): string {
-		const recv = this as unknown as { __knexConn?: Knex }
-		// Shadow receivers (direct engine) carry the raw connection as
-		// `__knexConn` (`knex` itself is protected on the raw provider).
-		const conn: Knex | undefined = recv.__knexConn ?? this.knex
-		if (conn == null) throw new Error('Knex provider has no connection.')
-		return executionContext(conn).dialect
+		if (this.knex == null) throw new Error('Knex provider has no connection.')
+		return executionContext(this.knex).dialect
 	}
 	/**
 	 * Writable table root: query behavior inherited, writes mutate the table
 	 * through this provider. Derived views (`where`/`select`/…) keep the
 	 * provider owner but are plain `KnexQuerySource` reads.
 	 */
-	table<Entry extends object>(tableName: string): KnexCrudSource<Entry> {
-		// Owner follows the receiver so the composed direct view (`table`
-		// applied with the view as `this`) binds roots to the view identity
-		// that `transaction()` validates. Direct calls keep provider ownership.
-		const owner = (this as unknown as { owner?: CUD<string> }).owner ?? this
-		return new KnexCrudSource<Entry>(this.knex, tableName, undefined, owner)
+	table<Entry extends object>(tableName: string): KnexTable<Entry> {
+		return new KnexTable<Entry>(this, this.knex, tableName)
 	}
 	/** Start a staged transaction sharing this provider's owner. */
 	beginTransaction(): Promise<KnexTransaction> {
@@ -1764,39 +1765,24 @@ export class KnexCrudProvider
 	}
 	/**
 	 * Start a transaction scoped to the declared writable targets, validating
-	 * ownership before any connection work. All targets must share the
-	 * receiver owner's identity; foreign or invalid targets reject before
-	 * mutation. Accepts composed-view roots (direct engine calls with a shadow
-	 * receiver carrying the composed view owner) and propagates that owner to
-	 * the transaction for `query()` validation.
+	 * ownership before any connection work. All targets must share this
+	 * provider's owner; foreign or invalid targets reject before mutation.
 	 */
 	beginScopedTransaction(
 		targets: readonly WriteTarget<object, string>[]
 	): Promise<KnexTransaction> {
-		const recv = this as unknown as { owner?: CUD<string>; __knexConn?: Knex }
-		const isShadowReceiver = Object.hasOwn(recv as object, '__knexConn')
-		const knexConn: Knex | undefined = recv.__knexConn ?? this.knex
-		if (knexConn == null) throw new Error('Knex provider has no connection.')
-		const owner: CUD<string> = isShadowReceiver && recv.owner != null ? recv.owner : this.owner
+		if (this.knex == null) throw new Error('Knex provider has no connection.')
 		for (const target of targets) {
 			if (target == null || typeof target !== 'object' || !('handle' in target)) {
 				throw new Error('Transaction target must be a writable table root with a handle.')
 			}
-			if ((target as WriteTarget<object, string>).owner !== owner) {
+			if ((target as WriteTarget<object, string>).owner !== this.owner) {
 				throw new Error('Write target belongs to another CUD executor.')
 			}
 		}
-		const rawParent = isShadowReceiver
-			? (Object.getPrototypeOf(this) as KnexCrudProvider)
-			: (this as unknown as KnexCrudProvider)
-		// `doExecute` reads `this.parent.__dialect`; capture the dialect now since
-		// the shadow receiver owns neither the connection nor the dialect getter.
-		const dialect: string = isShadowReceiver
-			? executionContext(knexConn).dialect
-			: rawParent.__dialect
-		return knexConn
+		return this.knex
 			.transaction()
-			.then((trx: Knex.Transaction) => new KnexTransaction(rawParent, trx, owner, dialect))
+			.then((trx: Knex.Transaction) => new KnexTransaction(this, trx, this.owner, this.__dialect))
 	}
 	protected async doExecute<Target extends object, Source = any>(
 		target: WriteTarget<Target, string>,
@@ -1813,31 +1799,83 @@ export class KnexCrudProvider
 		command: WriteCommand<Target, Source>,
 		result: 'count' | 'rows'
 	): Promise<number | readonly Target[]> {
+		this.guardTarget(target as ATable<Target, string>, command)
 		const ctx = executionContext(this.knex)
-		return runKnexCommand(ctx, target, command, result)
+		return runKnexCommand(ctx, target, command, result) as Promise<number | readonly Target[]>
+	}
+	/** Count fast path: row counts without fetching snapshots. */
+	override async execute<Target extends object, Source = any>(
+		target: ATable<Target, string>,
+		command: WriteCommand<Target, Source>
+	): Promise<number> {
+		this.guardTarget(target, command)
+		const ctx = executionContext(this.knex)
+		return runKnexCommand(ctx, target, command, 'count') as Promise<number>
+	}
+	private guardTarget<Target extends object, Source>(
+		t: ATable<Target, string>,
+		c: WriteCommand<Target, Source>
+	): void {
+		const store: AStore<string> = t.store
+		if (store !== (this as unknown as AStore<string>) || t.owner !== this.owner)
+			throw new Error('Write target belongs to another CUD executor.')
+		assertWriteAllowed(c)
 	}
 }
-
-/** Back-compat query entry point: same roots, no write handle of its own. */
-export class KnexQueryProvider extends KnexCrudProvider {}
 
 /**
- * Writable Knex root: query behavior inherited, writes go through the owning
- * `KnexCrudProvider`. Derived views use the inherited `cloneWith`, which builds
- * plain `KnexQuerySource` reads — no `handle`, same `owner`.
+ * Writable Knex root: an `ATable` delegating queries to an internal
+ * `KnexQuerySource` and writes to the owning `KnexStore`. Derived views are
+ * plain `KnexQuerySource` reads (verb-free, same owner).
  */
-export class KnexCrudSource<Entry extends object>
-	extends KnexQuerySource<Entry>
-	implements WriteTarget<Entry, string>
-{
-	/** Table this root writes to. */
-	readonly handle: string
-	constructor(knex: Knex, tableName: string, state?: KnexQueryState<Entry>, owner?: CUD<string>) {
-		super(knex, tableName, state, owner ?? {})
-		this.handle = tableName
+export class KnexTable<Entry extends object> extends ATable<Entry, string> {
+	private readonly query: KnexQuerySource<Entry>
+	constructor(
+		readonly owner: KnexStore,
+		knex: Knex,
+		private readonly tableNameValue: string
+	) {
+		super()
+		this.query = new KnexQuerySource<Entry>(knex, tableNameValue, undefined, this.owner)
+	}
+	/** Table this root reads and writes. */
+	get handle(): string {
+		return this.tableNameValue
+	}
+	get store(): KnexStore {
+		return this.owner
+	}
+	/** @internal Backing query pipeline (module helpers unwrap tables through this). */
+	get __query(): KnexQuerySource<Entry> {
+		return this.query
+	}
+	protected querySource(): QuerySource<Entry> {
+		return this.query
+	}
+	toSQL(): { sql: string; bindings: unknown[] } {
+		return this.query.toSQL()
+	}
+	toQueryPlan(): { sql: string; bindings: unknown[] }[] {
+		return this.query.toQueryPlan()
+	}
+	override join<Inner, Key, Result>(
+		inner: QuerySource<Inner> | IterableRoot<Inner> | string,
+		outerKey: (entry: Entry) => Key,
+		innerKey: (inner: Inner) => Key,
+		result: (outer: Entry, inner: Inner | null) => Result,
+		mode?: JoinKind
+	): QuerySource<Result> {
+		return this.query.join(inner, outerKey, innerKey, result, mode)
+	}
+	override groupJoin<Inner, Key, Result>(
+		inner: QuerySource<Inner> | IterableRoot<Inner> | string,
+		outerKey: (entry: Entry) => Key,
+		innerKey: (inner: Inner) => Key,
+		result: (outer: Entry, group: SyncQuerySource<Inner>) => Result
+	): QuerySource<Result> {
+		return this.query.groupJoin(inner, outerKey, innerKey, result)
 	}
 }
-
 /** Execution-scoped knex connection plus normalized dialect name. */
 interface KnexExecutionContext {
 	knex: Knex
@@ -2320,13 +2358,10 @@ function compileDeleteFromPlan<Target extends object, Source>(
 	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
 ): CompiledDeleteFrom {
 	const table = target.handle
-	const source = command.source as unknown as KnexQuerySource<Source> | null
-	assertReadableSource(source, 'deleteFrom')
-	if (
-		source == null ||
-		typeof (source as KnexQuerySource<Source>).toSQL !== 'function' ||
-		!((source as unknown) instanceof KnexQuerySource)
-	) {
+	const rawSource = command.source as unknown
+	assertReadableSource(rawSource, 'deleteFrom')
+	const source = asKnexQuery<Source>(rawSource)
+	if (!source) {
 		throw new Error(
 			'deleteFrom source must be a compatible Knex query source from the same provider; refusing to change the target.'
 		)
@@ -2548,13 +2583,10 @@ function compileMergePlan<Target extends object, Source>(
 	command: Extract<WriteCommand<Target, Source>, { kind: 'mergeFrom' }>
 ): CompiledMerge {
 	const table = target.handle
-	const source = command.source as unknown as KnexQuerySource<Source> | null
-	assertReadableSource(source, 'mergeFrom')
-	if (
-		source == null ||
-		typeof (source as KnexQuerySource<Source>).toSQL !== 'function' ||
-		!((source as unknown) instanceof KnexQuerySource)
-	) {
+	const rawSource = command.source as unknown
+	assertReadableSource(rawSource, 'mergeFrom')
+	const source = asKnexQuery<Source>(rawSource)
+	if (!source) {
 		throw new Error(
 			'mergeFrom source must be a compatible Knex query source from the same provider; refusing to change the target.'
 		)
@@ -2743,17 +2775,17 @@ function assertMergeCrossUnique<Target extends object>(
  * root on that same connection with the parent owner, so reads observe staged
  * writes and reject after settlement (including iterators already in progress).
  */
-export class KnexTransaction extends ACud<string> implements ScopedTransaction<string> {
+export class KnexTransaction extends AExecutor<string> implements Transaction<string> {
 	private settled = false
 	constructor(
-		private readonly parent: KnexCrudProvider,
+		private readonly parent: KnexStore,
 		private readonly trx: Knex.Transaction,
-		private readonly ownerOverride?: CUD<string>,
+		private readonly ownerOverride?: AExecutor<string>,
 		private readonly dialectOverride?: string
 	) {
 		super()
 	}
-	get owner(): CUD<string> {
+	get owner(): AExecutor<string> {
 		return this.ownerOverride ?? this.parent.owner
 	}
 	/** Whether commit/rollback already ran (drives scoped-query guards). */

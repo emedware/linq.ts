@@ -1,6 +1,6 @@
 import { expect } from 'chai'
 import knex, { type Knex } from 'knex'
-import { KnexCrudProvider } from '../src/index'
+import { KnexStore } from '../src/index'
 
 interface Target {
 	id: number
@@ -26,11 +26,11 @@ async function throwsWith(fn: () => Promise<unknown>, part: string): Promise<voi
 /** Compile-only checks: a pg-dialect instance builds SQL without a live server. */
 describe('knex-merge compile', () => {
 	let db: Knex
-	let provider: KnexCrudProvider
+	let provider: KnexStore
 
 	before(() => {
 		db = knex({ client: 'pg' })
-		provider = new KnexCrudProvider(db)
+		provider = new KnexStore(db)
 	})
 
 	after(async () => {
@@ -68,7 +68,7 @@ describe('knex-merge compile', () => {
 
 	it('rejects incompatible source owners before writing', async () => {
 		const otherDb = knex({ client: 'pg' })
-		const other = new KnexCrudProvider(otherDb)
+		const other = new KnexStore(otherDb)
 		const t = provider.table<Target>('targets')
 		try {
 			await throwsWith(
@@ -119,7 +119,7 @@ describe('knex-merge compile', () => {
 			configurable: true,
 		})
 		try {
-			const stubProvider = new KnexCrudProvider(stubDb)
+			const stubProvider = new KnexStore(stubDb)
 			const t = stubProvider.table<Target>('targets')
 			const source = stubProvider.from<{ id: number; gifts: number }>('raw_scores').groupBy(
 				(r) => r.id,
@@ -181,7 +181,7 @@ describe('knex-merge compile', () => {
 			configurable: true,
 		})
 		try {
-			const stubProvider = new KnexCrudProvider(stubDb)
+			const stubProvider = new KnexStore(stubDb)
 			const t = stubProvider.table<Target>('targets')
 			const out = await stubProvider.executeReturning(t, {
 				kind: 'mergeFrom',
@@ -207,7 +207,7 @@ describe('knex-merge compile', () => {
  */
 describe('knex-merge pg', () => {
 	let db: Knex | null = null
-	let provider: KnexCrudProvider | null = null
+	let provider: KnexStore | null = null
 	let available = false
 
 	before(async function () {
@@ -234,7 +234,7 @@ describe('knex-merge pg', () => {
 				db = null
 				return
 			}
-			provider = new KnexCrudProvider(db)
+			provider = new KnexStore(db)
 			available = true
 		} catch {
 			if (db) await db.destroy().catch(() => {})

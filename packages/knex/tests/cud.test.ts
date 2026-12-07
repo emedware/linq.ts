@@ -1,7 +1,7 @@
-import { MemCrudProvider } from '@linq.ts/core/provide'
+import { MemStore } from '@linq.ts/core/provide'
 import { expect } from 'chai'
 import knex, { type Knex } from 'knex'
-import { KnexCrudProvider, KnexCrudSource, type KnexTransaction } from '../src/index'
+import { KnexStore, KnexTable, type KnexTransaction } from '../src/index'
 
 interface Child {
 	id: number
@@ -29,7 +29,7 @@ async function throwsWith(fn: () => Promise<unknown>, part: string): Promise<voi
 
 describe('knex-crud', () => {
 	let db: Knex
-	let provider: KnexCrudProvider
+	let provider: KnexStore
 
 	before(async () => {
 		db = knex({ client: 'sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
@@ -40,7 +40,7 @@ describe('knex-crud', () => {
 			t.integer('gifts')
 			t.string('dept').nullable()
 		})
-		provider = new KnexCrudProvider(db)
+		provider = new KnexStore(db)
 	})
 
 	after(async () => {
@@ -80,10 +80,10 @@ describe('knex-crud', () => {
 		const chained = t.where((c) => c.age > 10)
 		expect(chained.owner).to.equal(provider.owner)
 		expect('handle' in chained).to.equal(false)
-		expect(t).to.be.instanceOf(KnexCrudSource)
+		expect(t).to.be.instanceOf(KnexTable)
 	})
 	it('rejects cross-provider targets without changing the table', async () => {
-		const other = new KnexCrudProvider(db)
+		const other = new KnexStore(db)
 		const before = await readChildrenRaw()
 		await throwsWith(
 			() =>
@@ -310,7 +310,7 @@ describe('knex-crud', () => {
 	})
 
 	it('cross-owner targets reject inside transactions without mutation', async () => {
-		const other = new KnexCrudProvider(db)
+		const other = new KnexStore(db)
 		const before = await readChildrenRaw()
 		const trx = await provider.beginTransaction()
 		try {
@@ -399,7 +399,7 @@ describe('knex-crud', () => {
 			)
 			await expectChildren(before)
 			// Incompatible (non-Knex) source rejects before mutation.
-			const foreign = MemCrudProvider.instance
+			const foreign = MemStore.instance
 			await throwsWith(
 				() =>
 					provider.execute(t, {
@@ -430,7 +430,7 @@ describe('knex-crud', () => {
 	it('unsupported merge shapes reject with zero mutation', async () => {
 		const t = target()
 		const before = await readChildrenRaw()
-		const foreign = MemCrudProvider.instance
+		const foreign = MemStore.instance
 		await throwsWith(
 			() =>
 				provider.execute(t, {

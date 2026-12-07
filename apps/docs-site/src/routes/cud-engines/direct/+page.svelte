@@ -7,15 +7,14 @@
 <div class="breadcrumbs text-sm">
 	<ul>
 		<li><a href="/">Home</a></li>
-		<li><a href="/cud-engines">CUD engines</a></li>
-		<li>direct</li>
+		<li><a href="/cud-engines">Writes</a></li>
+		<li>table writes</li>
 	</ul>
 </div>
 
-<h1 class="text-4xl font-bold mt-2">direct engine</h1>
+<h1 class="text-4xl font-bold mt-2">table writes</h1>
 <p class="py-4 opacity-80">
-	Method-style writes on writable roots. Mount it on a provider; the provider's <code>from()</code>
-	/ <code>table()</code> roots then expose one method per write command. Every command has a
+	Native write verbs on every table root — no composition step; <code>mem.from(rows)</code>, <code>store.table(name)</code>, and <code>store.store(name)</code> roots expose one method per write command. Every command has a
 	<code>*Get</code>
 	twin — same mutation, but returning the affected row snapshots instead of a count, for when the
 	caller needs to see what was written (post-images for <code>insert</code>/<code>
@@ -94,15 +93,14 @@
 <Code snippet={codeHtml['direct-transaction-mem']} />
 </div>
 <p class="text-sm opacity-70 mt-2">
-	Memory: pass provider.from(rows) roots (arrays or Sets). The live collections stay untouched until
+	Memory: pass mem.from(rows) roots (arrays or Sets). The live collections stay untouched until
 	commit; aliases of the same collection share staged state.
 </p>
 <div class="mt-2">
 <Code snippet={codeHtml['direct-transaction-knex']} />
 </div>
 <p class="text-sm opacity-70 mt-2">
-	Knex: pass dbq.table(name) roots — reads and writes run on one transaction connection. Use db.table(name)
-	for writable roots (documented table-root composition).
+	Knex: pass store.table(name) roots — reads and writes run on one transaction connection. 
 </p>
 <DocsNav
 	next={{ href: '/knex/provider', label: 'Provider setup' }}

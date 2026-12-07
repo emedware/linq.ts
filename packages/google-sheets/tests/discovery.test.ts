@@ -1,6 +1,6 @@
 import { expect } from 'chai'
 import type { SheetsError } from '../src/errors'
-import { GoogleSheetsProvider } from '../src/provider'
+import { GoogleSheetsStore } from '../src/provider'
 import { FakeSheetsTransport } from './fake-transport'
 
 function usersSeed() {
@@ -34,7 +34,7 @@ describe('sheets discovery', () => {
 	it('from() performs zero requests until a terminal runs', async () => {
 		const s = usersSeed()
 		const t = new FakeSheetsTransport(s.spreadsheetId, s.seeds)
-		const provider = new GoogleSheetsProvider({ spreadsheetId: s.spreadsheetId }, t)
+		const provider = new GoogleSheetsStore({ spreadsheetId: s.spreadsheetId }, t)
 		const q = provider.from('Users').where((u: { id: number }) => u.id === 1)
 		expect(t.log).to.have.length(0)
 		const rows = await q.toArray()
@@ -44,7 +44,7 @@ describe('sheets discovery', () => {
 	it('two tables share one sheet without cross-contamination', async () => {
 		const s = usersSeed()
 		const t = new FakeSheetsTransport(s.spreadsheetId, s.seeds)
-		const provider = new GoogleSheetsProvider({ spreadsheetId: s.spreadsheetId }, t)
+		const provider = new GoogleSheetsStore({ spreadsheetId: s.spreadsheetId }, t)
 		const users = await provider.from<Record<string, unknown>>('Users').toArray()
 		const depts = await provider.from<Record<string, unknown>>('Departments').toArray()
 		expect(users.every((u) => 'name' in u)).to.equal(true)
@@ -53,7 +53,7 @@ describe('sheets discovery', () => {
 	it('missing table rejects with TABLE_NOT_FOUND', async () => {
 		const s = usersSeed()
 		const t = new FakeSheetsTransport(s.spreadsheetId, s.seeds)
-		const provider = new GoogleSheetsProvider({ spreadsheetId: s.spreadsheetId }, t)
+		const provider = new GoogleSheetsStore({ spreadsheetId: s.spreadsheetId }, t)
 		try {
 			await provider.from('Nope').toArray()
 			expect.fail('should throw')
@@ -76,7 +76,7 @@ describe('sheets discovery', () => {
 				],
 			},
 		])
-		const provider = new GoogleSheetsProvider({ spreadsheetId: 'ss1' }, t)
+		const provider = new GoogleSheetsStore({ spreadsheetId: 'ss1' }, t)
 		try {
 			await provider.from('Users').toArray()
 			expect.fail('should throw')
@@ -98,7 +98,7 @@ describe('sheets discovery', () => {
 				rows: [['x']],
 			},
 		])
-		const provider = new GoogleSheetsProvider({ spreadsheetId: 'ss1' }, t)
+		const provider = new GoogleSheetsStore({ spreadsheetId: 'ss1' }, t)
 		const rows = await provider.from<Record<string, unknown>>('T').toArray()
 		expect(rows[0]).to.deep.equal({ a: 'x', b: null })
 	})
@@ -106,7 +106,7 @@ describe('sheets discovery', () => {
 		const t = new FakeSheetsTransport('ss1', [
 			{ tableId: 't1', tableName: 'Users', columns: [{ name: 'id', type: 'NUMBER' }], rows: [[1]] },
 		])
-		const provider = new GoogleSheetsProvider(
+		const provider = new GoogleSheetsStore(
 			{ spreadsheetId: 'ss1', keys: [{ tableName: 'Users', keys: ['id'] }] },
 			t
 		)

@@ -1,18 +1,18 @@
 import {
-	ACud,
+	AExecutor,
+	AStore,
 	assertReadableSource,
-	type CUD,
+	assertWriteAllowed,
 	type IterableRoot,
 	MemQuerySource,
 	type QueryProvider,
 	type QuerySource,
 	type Transaction,
-	type TransactionalCUD,
 	type WriteCommand,
 	type WriteTarget,
 } from '@linq.ts/core/provide'
-import { IndexedDbCrudTarget, runIdbCommand } from './cud'
-import { IndexedDbQuerySource } from './source'
+import { runIdbCommand } from './cud'
+import { IndexedDbTable } from './table'
 import type { IndexedDbConfig, IndexedDbDiagnostics } from './types'
 
 function* rangeGen(start: number, count: number): Generator<number> {
@@ -22,11 +22,8 @@ function* repeatGen<T>(value: T, count: number): Generator<T> {
 	for (let i = 0; i < count; i++) yield value
 }
 
-export class IndexedDbProvider
-	extends ACud<string>
-	implements QueryProvider, TransactionalCUD<string>
-{
-	get owner(): this {
+export class IndexedDbStore extends AStore<string> implements QueryProvider {
+	get owner(): AExecutor<string> {
 		return this
 	}
 	constructor(
@@ -41,19 +38,17 @@ export class IndexedDbProvider
 	get __config(): IndexedDbConfig {
 		return this.config
 	}
-	from<Entry>(storeName: string): IndexedDbQuerySource<Entry> {
-		if (!this.config.stores[storeName])
-			throw new Error(
-				`IndexedDB store '${storeName}' is not declared in the provider schema (db '${this.config.dbName}'). Declare it under \`stores: { ${storeName}: { ... } }\`.`
-			)
-		return new IndexedDbQuerySource<Entry>(this.config, storeName, [], this.owner, this.diagnostics)
+	from<Entry extends object>(storeName: string): IndexedDbTable<Entry>
+	from<Entry>(storeName: never): QuerySource<Entry>
+	from<Entry>(storeName: string): IndexedDbTable<Entry & object> {
+		return this.store<Entry & object>(storeName)
 	}
-	store<Entry extends object>(storeName: string): IndexedDbCrudTarget<Entry> {
+	store<Entry extends object>(storeName: string): IndexedDbTable<Entry> {
 		if (!this.config.stores[storeName])
 			throw new Error(
 				`IndexedDB store '${storeName}' is not declared in the provider schema (db '${this.config.dbName}'). Declare it under \`stores: { ${storeName}: { ... } }\`.`
 			)
-		return new IndexedDbCrudTarget<Entry>(this.config, storeName, [], this, this.diagnostics)
+		return new IndexedDbTable<Entry>(this, this.config, storeName)
 	}
 	range(start: number, count: number): QuerySource<number> {
 		if (!Number.isInteger(start) || !Number.isInteger(count) || count < 0)
@@ -79,48 +74,84 @@ export class IndexedDbProvider
 	beginTransaction(): Promise<IndexedDbTransaction> {
 		return Promise.resolve(new IndexedDbTransaction(this, this.config))
 	}
-	protected doExecute<Target extends object, Source>(
+	beginScopedTransaction(
+		targets: readonly import('@linq.ts/core/provide').WriteTarget<object, string>[]
+	): Promise<IndexedDbTransaction> {
+		for (const target of targets) {
+			if (target == null || typeof target !== 'object' || !('handle' in target)) {
+				throw new Error('Transaction target must be a writable root with a handle.')
+			}
+			if (target.owner !== this.owner) {
+				throw new Error('Write target belongs to another CUD executor.')
+			}
+		}
+		return Promise.resolve(new IndexedDbTransaction(this, this.config))
+	}
+	protected async doExecute<Target extends object, Source>(
 		target: WriteTarget<Target, string>,
 		command: WriteCommand<Target, Source>,
 		result: 'count'
 	): Promise<number>
-	protected doExecute<Target extends object, Source>(
+	protected async doExecute<Target extends object, Source>(
 		target: WriteTarget<Target, string>,
 		command: WriteCommand<Target, Source>,
 		result: 'rows'
 	): Promise<readonly Target[]>
-	protected doExecute<Target extends object, Source>(
+	protected async doExecute<Target extends object, Source>(
 		target: WriteTarget<Target, string>,
 		command: WriteCommand<Target, Source>,
 		result: 'count' | 'rows'
 	): Promise<number | readonly Target[]> {
+		this.guardTarget(target as import('@linq.ts/core/provide').ATable<Target, string>, command)
 		if (command.kind === 'mergeFrom') {
 			assertReadableSource(command.source, 'mergeFrom')
 			throw new Error(
 				'IndexedDB mergeFrom is not supported: multi-store atomic transactions need shared IDBDatabase scope the provider does not coordinate. Stage reads per store and write per-store instead.'
 			)
 		}
-		return runIdbCommand(this.config, target, command, result)
+		return runIdbCommand(this.config, target, command, result) as Promise<
+			number | readonly Target[]
+		>
+	}
+	override async execute<Target extends object, Source>(
+		target: import('@linq.ts/core/provide').ATable<Target, string>,
+		command: WriteCommand<Target, Source>
+	): Promise<number> {
+		this.guardTarget(target, command)
+		if (command.kind === 'mergeFrom') {
+			assertReadableSource(command.source, 'mergeFrom')
+			throw new Error(
+				'IndexedDB mergeFrom is not supported: multi-store atomic transactions need shared IDBDatabase scope the provider does not coordinate. Stage reads per store and write per-store instead.'
+			)
+		}
+		return runIdbCommand(this.config, target, command, 'count') as Promise<number>
+	}
+	private guardTarget<Target extends object, Source>(
+		t: import('@linq.ts/core/provide').ATable<Target, string>,
+		c: WriteCommand<Target, Source>
+	): void {
+		const store: AStore<string> = t.store
+		if (store !== (this as unknown as AStore<string>) || t.owner !== this.owner)
+			throw new Error('Write target belongs to another CUD executor.')
+		assertWriteAllowed(c)
 	}
 }
-export class IndexedDbQueryProvider extends IndexedDbProvider {}
-
-export class IndexedDbTransaction extends ACud<string> implements Transaction<string> {
+export class IndexedDbTransaction extends AExecutor<string> implements Transaction<string> {
 	private settled = false
 	constructor(
-		private readonly parent: IndexedDbProvider,
+		private readonly parent: IndexedDbStore,
 		private readonly config: IndexedDbConfig
 	) {
 		super()
 	}
-	get owner(): CUD<string> {
+	get owner(): AExecutor<string> {
 		return this.parent.owner
 	}
 	query<Entry extends object>(target: WriteTarget<Entry, string>): QuerySource<Entry> {
 		if (this.settled) throw new Error('Transaction has already been committed or rolled back.')
 		if (target.owner !== this.owner)
 			throw new Error('Write target belongs to another CUD executor.')
-		return this.parent.from<Entry>(target.handle)
+		return this.parent.store<Entry>(target.handle).toQuery()
 	}
 	protected doExecute<Target extends object, Source>(
 		t: WriteTarget<Target, string>,

@@ -3,14 +3,14 @@
 Native-table Google Sheets provider: one spreadsheet as the database, native tables as query roots, several tables per sheet.
 
 ```ts
-import { GoogleSheetsProvider, FakeSheetsTransport } from '@linq.ts/google-sheets'
+import { GoogleSheetsStore, FakeSheetsTransport } from '@linq.ts/google-sheets'
 
 // Applications own auth and inject an authenticated transport.
 // Tests use the fake; production wraps the Google client (see below).
 const transport = new FakeSheetsTransport('spreadsheet-id', [
   { tableId: 'tbl_users', tableName: 'Users', columns: [{ name: 'id', type: 'NUMBER' }, { name: 'name', type: 'TEXT' }], rows: [[1, 'Ada']] },
 ])
-const provider = new GoogleSheetsProvider({ spreadsheetId: 'spreadsheet-id', keys: [{ tableName: 'Users', keys: ['id'] }] }, transport)
+const provider = new GoogleSheetsStore({ spreadsheetId: 'spreadsheet-id', keys: [{ tableName: 'Users', keys: ['id'] }] }, transport)
 
 // Deferred reads reuse the memory pipeline (partial predicates, joins, aggregates)
 const rows = await provider.from<User>('Users').where({ active: true }).orderBy((u) => u.age).toArray()
@@ -46,14 +46,14 @@ credential-free and loads no GIS script:
 
 ```ts
 import { createFetchSheetsTransport, requestGoogleAccessToken } from '@linq.ts/google-sheets/auth-browser'
-import { GoogleSheetsProvider } from '@linq.ts/google-sheets'
+import { GoogleSheetsStore } from '@linq.ts/google-sheets'
 
 const token = await requestGoogleAccessToken({
 	clientId: import.meta.env.VITE_GOOGLE_CLIENT_ID,
 	// scopes defaults to ['https://www.googleapis.com/auth/spreadsheets'] only
 })
 const transport = createFetchSheetsTransport(() => token)
-const provider = new GoogleSheetsProvider({ spreadsheetId, keys: [{ tableName: 'Users', keys: ['id'] }] }, transport)
+const provider = new GoogleSheetsStore({ spreadsheetId, keys: [{ tableName: 'Users', keys: ['id'] }] }, transport)
 ```
 
 - Scope is spreadsheets-only (`https://www.googleapis.com/auth/spreadsheets`); request no broader scope.

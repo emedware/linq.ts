@@ -75,20 +75,21 @@ export const searchIndex: SearchEntry[] = [
 		label: 'CUD engines',
 		group: 'Writes',
 		keywords:
-			'cud engines direct directCrud writable insert update delete upsert mergeFrom provider entities lib db read-only',
+			'cud writes tables transactions store table native verbs insert update delete upsert mergeFrom entities lib db read-only',
 	},
 	{
 		href: '/cud-engines/direct',
-		label: 'direct engine',
+		label: 'table writes',
 		group: 'Writes',
 		keywords:
-			'direct directCrud MemCrudProvider insert insertGet update updateGet delete deleteGet upsert mergeFrom match patch allowFullTable expected one',
+			'table writes mem store native verbs insert insertGet update updateGet delete deleteGet upsert mergeFrom match patch allowFullTable expected one',
 	},
 	{
 		href: '/knex/provider',
 		label: 'Provider setup',
 		group: 'Knex SQL',
-		keywords: 'knex provider setup sqlite postgres table from range repeat empty KnexQueryProvider',
+		keywords:
+			'knex provider setup sqlite postgres table from range repeat empty KnexStore store transaction',
 	},
 	{
 		href: '/knex/sql-lowering',
@@ -116,7 +117,7 @@ export const searchIndex: SearchEntry[] = [
 		label: 'Provider setup',
 		group: 'IndexedDB',
 		keywords:
-			'indexeddb idb provider setup browser store from keyPath schema onupgradeneeded version fake-indexeddb IndexedDbProvider',
+			'indexeddb idb provider setup browser store from keyPath schema onupgradeneeded version fake-indexeddb IndexedDbStore',
 	},
 	{
 		href: '/idb/queries',

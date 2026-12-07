@@ -1,5 +1,5 @@
 import { expect } from 'chai'
-import { MemCrudProvider } from '../src/mem'
+import { MemStore } from '../src/mem'
 
 interface Row {
 	id: number
@@ -13,7 +13,7 @@ interface Agg {
 }
 
 function setup() {
-	const cud = MemCrudProvider.instance
+	const cud = MemStore.instance
 	const rows: Row[] = [
 		{ id: 1, name: 'a', gifts: 1 },
 		{ id: 2, name: 'b', gifts: 2 },
@@ -22,7 +22,7 @@ function setup() {
 	return { cud, rows, t }
 }
 
-function srcRows(cud: MemCrudProvider, rows: Agg[]) {
+function srcRows(cud: MemStore, rows: Agg[]) {
 	return cud.from(rows)
 }
 
@@ -144,7 +144,7 @@ describe('mem mergeFrom', () => {
 		describe('mem mergeFrom atomicity + sets + transactions', () => {
 			it('throwing actions leave backing collections unchanged', async () => {
 				for (const backing of ['array', 'set'] as const) {
-					const cud = MemCrudProvider.instance
+					const cud = MemStore.instance
 					const base: Row[] = [
 						{ id: 1, name: 'a', gifts: 1 },
 						{ id: 2, name: 'b', gifts: 2 },
@@ -173,7 +173,7 @@ describe('mem mergeFrom', () => {
 			})
 
 			it('set targets merge with the same semantics', async () => {
-				const cud = MemCrudProvider.instance
+				const cud = MemStore.instance
 				const rows = new Set<Row>([
 					{ id: 1, name: 'a', gifts: 1 },
 					{ id: 2, name: 'b', gifts: 2 },
@@ -195,7 +195,7 @@ describe('mem mergeFrom', () => {
 			})
 
 			it('transactions: stage, commit, rollback, staged sources, self-source', async () => {
-				const cud = MemCrudProvider.instance
+				const cud = MemStore.instance
 				const rows: Row[] = [
 					{ id: 1, name: 'a', gifts: 1 },
 					{ id: 2, name: 'b', gifts: 2 },

@@ -50,13 +50,13 @@ const names = await from(users)
 	'quickstart-sql': {
 		lang: 'ts',
 		code: `import knex from 'knex'
-import { KnexQueryProvider } from '@linq.ts/knex'
+import { KnexStore } from '@linq.ts/knex'
 
 const db = knex({ client: 'sqlite3', connection: { filename: ':memory:' } })
-const dbq = new KnexQueryProvider(db)
+const store = new KnexStore(db)
 
 // same shape, compiled to parameterized SQL
-const rows = await dbq
+const rows = await store
 	.from<User>('users')
 	.where((u) => u.age > 25)
 	.select((u) => ({ name: u.name, age: u.age }))
@@ -87,7 +87,7 @@ const page = await users
 	},
 	'quickstart-deferred': {
 		lang: 'ts',
-		code: `const q = dbq.from<User>('users').where((u) => u.age > 25).take(10)
+		code: `const q = store.from<User>('users').where((u) => u.age > 25).take(10)
 q.toSQL() // { sql, bindings } -- no query executed
 await q.toArray() // executes
 for await (const row of q) { /* cursor streaming, no full buffering */ }`,
@@ -149,7 +149,7 @@ const admins = users.syncSource
 	'core-filter-sql': {
 		lang: 'ts',
 		code: `// same calls, parameterized SQL — composition runs zero queries
-const q = dbq
+const q = store
 	.from<User>('users')
 	.where({ department: 'IT', age: 30 })
 	.take(10)
@@ -157,16 +157,16 @@ q.toSQL() // select * from \`users\` where ... — no query executed
 await q.toArray() // executes
 
 // structured values (objects/arrays) reject explicitly at composition
-dbq.from<User>('users').where({ tags: ['a'] } as never) // throws
+store.from<User>('users').where({ tags: ['a'] } as never) // throws
 
 // all() treats SQL NULL as a counterexample, like local matching
-await dbq.from<Staff>('staff').all({ managerId: 1 }) // false when a NULL row exists`,
+await store.from<Staff>('staff').all({ managerId: 1 }) // false when a NULL row exists`,
 	},
 	'core-filter-idb': {
 		lang: 'ts',
 		code: `// same calls in the browser; equality on the keyPath (or an
 // index field) lowers to IDBKeyRange, the rest filters client-side
-const rows = await provider
+const rows = await store
 	.from<User>('users')
 	.where({ id: 3 })
 	.toArray()
@@ -260,12 +260,11 @@ const totalAge = users.sum((u) => u.age)`,
 	},
 	'direct-setup': {
 		lang: 'ts',
-		code: `import { MemCrudProvider } from '@linq.ts/core'
-import { directCrud } from '@linq.ts/core/direct'
+		code: `import { mem } from '@linq.ts/core'
 
-// mount the engine on the provider — reads are untouched, writable roots gain methods
-const provider = directCrud(MemCrudProvider.instance)
-const staff = provider.from(users) // users: User[] (or Set<User>)`,
+// mem is the shared memory store — every from() root is a table
+// (queryable + native write verbs), no composition step
+const staff = mem.from(users) // users: User[] (or Set<User>)`,
 	},
 	'direct-insert': {
 		lang: 'ts',
@@ -308,15 +307,14 @@ await provider.transaction({ users, audit }, async ({ users, audit }) => {
 	},
 	'direct-transaction-knex': {
 		lang: 'ts',
-		code: `import { directCrud } from '@linq.ts/core/direct'
-import { KnexCrudProvider } from '@linq.ts/knex'
+		code: `import { KnexStore } from '@linq.ts/knex'
 
-const dbq = directCrud(new KnexCrudProvider(db))
-const users = dbq.table<User>('users')
-const audit = dbq.table<Audit>('audit')
+const store = new KnexStore(db)
+const users = store.table<User>('users')
+const audit = store.table<Audit>('audit')
 
-// same shape as memory — writable table() roots work as named targets
-await dbq.transaction({ users, audit }, async ({ users, audit }) => {
+// same shape as memory — table() roots work as named targets
+await store.transaction({ users, audit }, async ({ users, audit }) => {
 	await users.insert([{ name: 'Bo', age: 41 }])
 	await audit.insert([{ event: 'hire' }])
 })`,
@@ -324,14 +322,14 @@ await dbq.transaction({ users, audit }, async ({ users, audit }) => {
 	'knex-provider': {
 		lang: 'ts',
 		code: `import knex from 'knex'
-import { KnexQueryProvider } from '@linq.ts/knex'
+import { KnexStore } from '@linq.ts/knex'
 
 const db = knex({ client: 'sqlite3', connection: { filename: ':memory:' } })
-const provider = new KnexQueryProvider(db)
+const store = new KnexStore(db)
 
 // lib/db.ts: compose once, share everywhere (pick the CUD engine there too)
-// db.ts: export const dbq = directCrud(new KnexQueryProvider(db))
-const rows = await provider
+// lib/db.ts: export const store = new KnexStore(db)
+const rows = await store
 	.from<User>('users')
 	.where((u) => u.age > 25)
 	.orderBy((u) => u.age)
@@ -347,7 +345,7 @@ q.toQueryPlan() // [ { sql, bindings } ] -- single statement today`,
 	},
 	'knex-stream': {
 		lang: 'ts',
-		code: `const q = dbq.from<User>('users').where((u) => u.age > 25).orderBy((u) => u.age)
+		code: `const q = store.from<User>('users').where((u) => u.age > 25).orderBy((u) => u.age)
 
 // cursor streaming: never buffers the full set
 for await (const row of q) { /* ... */ }`,
@@ -423,11 +421,9 @@ const rows = await lq\`
 	'lq-writes-syntax': {
 		lang: 'ts',
 		code: `import lq, { writeOptions } from '@linq.ts/lq'
-import { directCrud } from '@linq.ts/core/direct'
-import { MemCrudProvider } from '@linq.ts/core'
+import { mem } from '@linq.ts/core'
 
-const dbq = directCrud(MemCrudProvider.instance)
-const users = dbq.from(userRows)
+const users = mem.from(userRows)
 
 // update ... where ... select { patch }: one execution, affected count
 const renamed = await lq\`
@@ -559,9 +555,9 @@ pnpm check:grammars`,
 	},
 	'idb-provider': {
 		lang: 'ts',
-		code: `import { IndexedDbProvider } from '@linq.ts/idb'
+		code: `import { IndexedDbStore } from '@linq.ts/idb'
 
-const provider = new IndexedDbProvider({
+const provider = new IndexedDbStore({
 	dbName: 'app-db',
 	version: 1,
 	stores: {
@@ -577,7 +573,7 @@ const users = provider.store<User>('users')`,
 	'idb-query': {
 		lang: 'ts',
 		code: `// same LINQ surface as in-memory: deferred until the terminal
-const rows = await provider
+const rows = await store
 	.from<User>('users')
 	.where((u) => u.age > 25)
 	.orderBy((u) => u.age)
@@ -634,9 +630,9 @@ await provider.executeReturning(users, {
 		lang: 'ts',
 		code: `// 1. Sheets UI: headers in row 1, Format > Convert to table, name it Users
 // 2. spreadsheetId from the URL; share with a service account or use OAuth
-import { GoogleSheetsProvider } from '@linq.ts/google-sheets'
+import { GoogleSheetsStore } from '@linq.ts/google-sheets'
 
-const provider = new GoogleSheetsProvider(
+const provider = new GoogleSheetsStore(
 	{ spreadsheetId: '1Bxi...', keys: [{ tableName: 'Users', keys: ['id'] }] },
 	transport // your authenticated SheetsTransport (googleapis/fetch wrapper)
 )
@@ -645,9 +641,9 @@ const rows = await provider.from<User>('Users').where({ active: true }).toArray(
 	},
 	'sheets-provider': {
 		lang: 'ts',
-		code: `import { GoogleSheetsProvider } from '@linq.ts/google-sheets'
+		code: `import { GoogleSheetsStore } from '@linq.ts/google-sheets'
 
-const provider = new GoogleSheetsProvider(
+const provider = new GoogleSheetsStore(
 	{ spreadsheetId, keys: [{ tableName: 'Users', keys: ['id'] }] },
 	transport // injected: owns OAuth/service-account auth + token refresh
 )
@@ -669,11 +665,8 @@ for await (const u of provider.from<User>('Users').take(5)) { /* ... */ }`,
 	},
 	'sheets-write': {
 		lang: 'ts',
-		code: `import { directCrud } from '@linq.ts/core/direct'
-
-await provider.prepareTable('Users') // explicit, repeatable, preserves foreign metadata
-const db = directCrud(provider)
-await db.table<User>('Users').insert([{ id: 3, name: 'Cy' }])
+		code: `await provider.prepareTable('Users') // explicit, repeatable, preserves foreign metadata
+await provider.table<User>('Users').insert([{ id: 3, name: 'Cy' }])
 await provider.execute(provider.table<User>('Users'), {
 	kind: 'update', match: { id: 1 }, patch: { name: 'Ada' },
 })
@@ -692,14 +685,14 @@ await provider.executeReturning(provider.table<User>('Users'), {
 		lang: 'ts',
 		code: `// Browser login: GIS token client + fetch transport (core stays credential-free)
 import { createFetchSheetsTransport, requestGoogleAccessToken } from '@linq.ts/google-sheets/auth-browser'
-import { GoogleSheetsProvider } from '@linq.ts/google-sheets'
+import { GoogleSheetsStore } from '@linq.ts/google-sheets'
 
 const token = await requestGoogleAccessToken({
 	clientId: import.meta.env.VITE_GOOGLE_CLIENT_ID, // authorized origin http://localhost:5174
 	// scopes defaults to spreadsheets-only; tokens live in memory only
 })
 const transport = createFetchSheetsTransport(() => token)
-const provider = new GoogleSheetsProvider({ spreadsheetId, keys: [{ tableName: 'Users', keys: ['id'] }] }, transport)`,
+const provider = new GoogleSheetsStore({ spreadsheetId, keys: [{ tableName: 'Users', keys: ['id'] }] }, transport)`,
 	},
 	'sheets-fixture': {
 		lang: 'bash',

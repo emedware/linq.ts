@@ -1,45 +1,45 @@
 {
-	"name": "@linq.ts/core",
-	"version": "0.1.0",
-	"type": "module",
-	"packageManager": "pnpm@10.7.1",
-	"exports": {
-		".": {
-			"types": "./dist/index.d.ts",
-			"import": "./dist/index.js",
-			"require": "./dist/index.cjs"
-		},
-		"./provide": {
-			"types": "./dist/provide.d.ts",
-			"import": "./dist/provide.js",
-			"require": "./dist/provide.cjs"
-		},
-		"./direct": {
-			"types": "./dist/direct.d.ts",
-			"import": "./dist/direct.js",
-			"require": "./dist/direct.cjs"
-		}
-	},
-	"sideEffects": false,
-	"scripts": {
-		"dev": "tsdown --watch",
-		"build": "tsdown",
-		"test": "mocha",
-		"test:watch": "mocha watch"
-	},
-	"types": "./dist/index.d.ts",
-	"devDependencies": {
-		"@types/chai": "^5.2.3",
-		"@types/mocha": "^10.0.10",
-		"@types/node": "^26.6.11",
-		"chai": "^6.3.0",
-		"mocha": "^12.0.3",
-		"ts-node": "^10.9.2",
-		"tsdown": "^0.23.8",
-		"tsx": "^4.23.15",
-		"typescript": "^5.9.3"
-	},
-	"dependencies": {
-		"acorn": "^8.11.0"
-	}
+  "name": "@linq.ts/core",
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@10.7.1",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./provide": {
+      "types": "./dist/provide.d.ts",
+      "import": "./dist/provide.js",
+      "require": "./dist/provide.cjs"
+    },
+    "./sync": {
+      "types": "./dist/sync.d.ts",
+      "import": "./dist/sync.js",
+      "require": "./dist/sync.cjs"
+    }
+  },
+  "sideEffects": false,
+  "scripts": {
+    "dev": "tsdown --watch",
+    "build": "tsdown",
+    "test": "mocha",
+    "test:watch": "mocha watch"
+  },
+  "types": "./dist/index.d.ts",
+  "devDependencies": {
+    "@types/chai": "^5.2.3",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^26.6.11",
+    "chai": "^6.3.0",
+    "mocha": "^12.0.3",
+    "ts-node": "^10.9.2",
+    "tsdown": "^0.23.8",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "acorn": "^8.11.0"
+  }
 }

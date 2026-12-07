@@ -14,7 +14,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <h1 class="text-4xl font-bold mt-2">Provider setup</h1>
 <p class="py-4 opacity-80">
-	<code>IndexedDbProvider</code> is the browser-first provider: the same <code>QuerySource</code> surface as in-memory and Knex, over one IndexedDB object store per root. <code>from(storeName)</code> starts a read-only root — use it for everything that only reads. <code>store(name)</code> starts a writable root carrying the store handle; derived views stay read-only even on a writable provider. Stores and indexes can only be created in <code>onupgradeneeded</code>, so the schema is declared up front on the provider — bump <code>version</code> when adding stores or indexes.
+	<code>IndexedDbStore</code> is the browser-first provider: the same <code>QuerySource</code> surface as in-memory and Knex, over one IndexedDB object store per root. <code>from(storeName)</code> and <code>store(name)</code> both start table roots — queryable plus native write verbs with no composition step; derived views stay verb-free. Stores and indexes can only be created in <code>onupgradeneeded</code>, so the schema is declared up front on the store — bump <code>version</code> when adding stores or indexes. Transactions live on the store itself: <code>store.transaction({ users }, async ({ users }) => …)</code>.
 </p>
 
 <Code snippet={codeHtml['idb-provider']} />

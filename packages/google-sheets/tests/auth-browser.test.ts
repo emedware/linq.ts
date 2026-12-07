@@ -1,7 +1,7 @@
 // Fetch-transport contract: Bearer auth, AUTH/QUOTA mapping, token safety.
 import { expect } from 'chai'
 import { createFetchSheetsTransport } from '../src/auth-browser'
-import { GoogleSheetsProvider } from '../src/provider'
+import { GoogleSheetsStore } from '../src/provider'
 
 function jsonResponse(body: unknown, status = 200): Response {
 	return new Response(JSON.stringify(body), {
@@ -168,7 +168,7 @@ describe('fetch sheets transport (browser entry)', () => {
 			throw new Error(`Unexpected request: ${url}`)
 		}) as typeof fetch
 		const transport = createFetchSheetsTransport(() => 't', { fetchFn })
-		const provider = new GoogleSheetsProvider(
+		const provider = new GoogleSheetsStore(
 			{ spreadsheetId: 'ss1', keys: [{ tableName: 'Users', keys: ['id'] }] },
 			transport
 		)
@@ -229,7 +229,7 @@ describe('fetch sheets transport (browser entry)', () => {
 		const meta = await transport.getSpreadsheetMetadata('ss1')
 		expect(meta.tables[0].columns.map((c) => c.columnName)).to.deep.equal(['id'])
 		// UNSPECIFIED column, numeric string cell -> decoded as number via provider
-		const provider = new GoogleSheetsProvider(
+		const provider = new GoogleSheetsStore(
 			{ spreadsheetId: 'ss1', keys: [{ tableName: 'Users', keys: ['id'] }] },
 			transport
 		)
@@ -324,7 +324,7 @@ describe('fetch sheets transport (browser entry)', () => {
 			fetchFn,
 			backoffBaseMs: 1,
 		})
-		const provider = new GoogleSheetsProvider(
+		const provider = new GoogleSheetsStore(
 			{ spreadsheetId: 'ss1', keys: [{ tableName: 'Users', keys: ['id'] }] },
 			transport
 		)
@@ -341,7 +341,7 @@ describe('fetch sheets transport (browser entry)', () => {
 			fetchFn,
 			backoffBaseMs: 1,
 		})
-		const provider = new GoogleSheetsProvider({ spreadsheetId: 'ss1' }, transport)
+		const provider = new GoogleSheetsStore({ spreadsheetId: 'ss1' }, transport)
 		try {
 			await provider.from('Users').toArray()
 			expect.fail('expected AUTH')

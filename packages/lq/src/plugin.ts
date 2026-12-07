@@ -12,7 +12,7 @@
  * Never imported by the runtime entry (`index.ts`) — enforced by the
  * import-boundary test.
  */
-import { WRITE_TARGET_BINDING } from '@linq.ts/core'
+import { type AExecutor, type AStore, ATable, MemStore } from '@linq.ts/core'
 import {
 	analyzeStructure,
 	analyzeWriteStructure,
@@ -174,29 +174,23 @@ function validateBody(body: string): void {
 	desugar(marked, stubs).run()
 }
 
-/** Stub write-target binding so validation mirrors runtime checks without executing. */
-function stubWriteTarget(): unknown {
-	const owner = {}
-	const binding = {
-		handle: {},
-		owner,
-		execute: () => Promise.resolve(0),
-		executeReturning: () => Promise.resolve([]),
-		supportsReturning: () => true,
+/** Stub table so validation mirrors runtime checks without executing. */
+class StubTable extends ATable<object, unknown> {
+	readonly handle = {}
+	readonly owner: AExecutor<unknown>
+	constructor(private readonly stubStore: unknown) {
+		super()
+		this.owner = stubStore as AExecutor<unknown>
 	}
-	return new Proxy(
-		{},
-		{
-			get(t, p) {
-				if (p === WRITE_TARGET_BINDING) return binding
-				return Reflect.get(t as object, p)
-			},
-			has(t, p) {
-				if (p === WRITE_TARGET_BINDING) return true
-				return Reflect.has(t as object, p)
-			},
-		}
-	)
+	get store(): AStore<unknown> {
+		return this.stubStore as AStore<unknown>
+	}
+	protected querySource(): never {
+		throw new Error('stub')
+	}
+}
+function stubWriteTarget(): unknown {
+	return new StubTable(MemStore.instance)
 }
 
 function validateWriteBody(marked: string, count: number): void {

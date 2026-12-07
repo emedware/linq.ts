@@ -8,7 +8,7 @@ Provides atomic direct CRUD operations over named query roots with automatic tra
 
 ### Requirement: Named target callback
 
-A capable direct provider SHALL expose `transaction(targets, callback)`, accepting a record of writable roots and passing a corresponding record of transaction-bound roots to the callback. Keys and entry types SHALL be preserved. Each bound root SHALL expose direct writes and transaction-scoped queries. The callback SHALL receive only the named roots.
+A capable store SHALL expose `transaction(targets, callback)` directly, accepting a record of tables and passing a corresponding record of transaction-bound roots to the callback. Keys and entry types SHALL be preserved. Each bound root SHALL expose direct writes and transaction-scoped queries. The callback SHALL receive only the named roots.
 
 #### Scenario: Two named targets
 - **WHEN** a caller supplies `{ users, audit }`
@@ -32,15 +32,15 @@ The transaction call SHALL await a synchronous or asynchronous callback result, 
 
 ### Requirement: Scope validation and capability
 
-The transaction method SHALL be exposed only for providers supporting declared-target transactions and scoped reads. All supplied targets SHALL be validated as writable and owned by the composed provider before invoking the callback. Invalid targets SHALL reject without mutations or callback execution. Existing manual transaction APIs SHALL remain supported.
+The transaction method SHALL be exposed on every `AStore` store supporting declared-target scoped transactions; no composed-view probe SHALL gate it. All supplied targets SHALL be validated as store-created tables owned by the store before invoking the callback. Transaction-bound roots SHALL reject as targets (no nesting), as SHALL foreign or derived roots. Invalid targets SHALL reject without mutations or callback execution. Existing manual transaction APIs SHALL remain supported.
 
 #### Scenario: Foreign target
-- **WHEN** the target record includes a root from another provider
+- **WHEN** the target record includes a root from another store
 - **THEN** the call rejects before callback execution and any opened transaction is cleaned up.
 
 #### Scenario: Unsupported executor
-- **WHEN** directCrud wraps a write executor lacking the scoped transaction capability
-- **THEN** its direct view exposes no transaction method in its runtime or static API.
+- **WHEN** a store lacks the scoped transaction capability
+- **THEN** its `transaction` rejects (or is absent) with an explicit error rather than exposing a view without it.
 
 ### Requirement: Bound root lifetime and source scope
 

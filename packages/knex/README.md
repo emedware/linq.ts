@@ -4,15 +4,15 @@ SQL provider for `linq.ts`: the same `QuerySource` shape as in-memory, lowered t
 single parameterized statement per terminal (identifiers → `??`, values → `?` — never
 interpolated). Includes deferred inspection (`toSQL()` / `toQueryPlan()`), cursor
 streaming, the `executedQueries` statement-budget tests, and a SQL-backed CUD
-executor (`KnexCrudProvider` + `KnexTransaction`, database-side `mergeFrom` on
+executor (`KnexStore` + `KnexTransaction`, database-side `mergeFrom` on
 PostgreSQL 15+, one-statement `deleteFrom` on every dialect).
 
 ```ts
 import knex from 'knex'
-import { KnexQueryProvider } from '@linq.ts/knex'
+import { KnexStore } from '@linq.ts/knex'
 
 const db = knex({ client: 'sqlite3', connection: { filename: ':memory:' } })
-const provider = new KnexQueryProvider(db)
+const provider = new KnexStore(db)
 
 const rows = await provider
   .from<User>('users')
@@ -54,7 +54,7 @@ await trx.commit() // or await trx.rollback()
 
 | File | What it does |
 |---|---|
-| `src/index.ts` | `KnexQueryProvider` (`from(tableName)` roots, DB-side `range` / `repeat` / `empty` via recursive CTE), `KnexQuerySource` (full `QuerySource` over one `Knex.QueryBuilder`), `KnexClientRowsQuerySource` (post-client-side-set-op rows). CUD: `KnexCrudProvider` (`table(name)` writable roots + `TransactionalCUD`), `KnexCrudSource` (table handle; derived views are plain reads), `KnexTransaction` (parent owner, transaction connection, commit/rollback). |
+| `src/index.ts` | `KnexStore` (`from(tableName)` roots, DB-side `range` / `repeat` / `empty` via recursive CTE), `KnexQuerySource` (full `QuerySource` over one `Knex.QueryBuilder`), `KnexClientRowsQuerySource` (post-client-side-set-op rows). Writes: `KnexTable` (`table(name)` writable roots), `KnexTransaction` (parent owner, transaction connection, commit/rollback, scoped `query`). |
 | `src/engine.ts` | `DbValue` IR → parameterized SQL: `toKnexExpr` (total translation), `toKnexWhere` / `toKnexSelect` / `toKnexOrderChain` / `toKnexJoin` / `toKnexGroupBy` / `toKnexGroupJoin` / `toKnexSetOp`, `postProcessKnexQuery` (boolean-marker + `_values` decoding), `KnexQueryState`. |
 
 Boolean columns travel as `CASE WHEN <cond> THEN <true-marker> ELSE <false-marker> END`

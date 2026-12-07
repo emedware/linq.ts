@@ -6,33 +6,25 @@ Provides in-memory queries and writes over arrays and sets, with staged transact
 
 ## Requirements
 
-### Requirement: Engine / provider separation
-
-Providers (`mem`, `knex`, ...) SHALL NOT import engines (`direct`, ...), and engines SHALL NOT import providers. Both sides SHALL only share the `cud.ts` / `query.ts` contracts. Composition (`directCrud(provider)`, future `efLight(provider)`) SHALL happen in userland. The shared `MemCrudProvider.instance` SHALL be the plain provider; a `DirectWrites` mixin SHALL only appear on roots of a userland-composed view.
-
-#### Scenario: Plain roots stay engine-free
-- **WHEN** calling `MemCrudProvider.instance.from(rows)` or free `from(rows)`
-- **THEN** the root exposes no `DirectWrites` methods (`'update' in root` is false); only `directCrud(provider).from(rows)` does.
-
 ### Requirement: Direct write mixin
 
-`directCrud(provider)` SHALL return a stable (identity-memoized) provider view whose writable `from()` roots additionally expose `DirectWrites<Entry>` (`insert` / `update` / `delete` / `upsert` / `mergeFrom`, each with a `*Get` variant), delegating to the provider's `execute` / `executeReturning` with the root as target. Read-only roots SHALL be returned unwrapped. Userland composition that must stay assignable to a concrete provider class SHALL declare an explicit `interface DirectX extends X { from(...) }` at the composition site (`Omit` drops protected `ACud` members); neither provider nor engine ships such a coupling.
+`from()` roots SHALL expose `DirectWrites<Entry>` (`insert` / `update` / `delete` / `upsert` / `mergeFrom`, each with a `*Get` variant) as native class members, delegating to the owning store's `execute` / `executeReturning` with the root as target. Derived views SHALL be returned without verbs. Providers SHALL implement this via `ATable`, not via `overProto` views or binding tokens.
 
 #### Scenario: Direct methods delegate
-- **WHEN** calling `table.update(match, patch)` on a wrapped writable root
-- **THEN** the underlying executor receives `execute(target, { kind: 'update', match, patch })` with the same target identity.
+- **WHEN** calling `table.update(match, patch)` on a table root
+- **THEN** the owning store receives `execute(target, { kind: 'update', match, patch })` with the same target identity.
 
 #### Scenario: Read-only roots stay plain
-- **WHEN** `from()` returns a derived view or a primitive/generator root
-- **THEN** the root exposes no `DirectWrites` methods (`'update' in root` is false).
+- **WHEN** `from()` returns a derived view
+- **THEN** the view exposes no `DirectWrites` methods (`'update' in view` is false).
 
 ### Requirement: Writable memory root
 
-The memory provider SHALL expose `MemCrudSource<Entry>` as a root implementing `WriteTarget<Entry, MemHandle>` with `owner` equal to its `CUD<MemHandle>` executor and a handle to the live backing `Entry[] | Set<Entry>`. Derived queries SHALL be ordinary `QuerySource` values. `MemCrudSource` SHALL inherit query behavior from `MemQuerySource`.
+The memory provider SHALL expose `MemTable<Entry>` as a root implementing `WriteTarget<Entry, MemHandle>` with `owner` equal to its `AExecutor<MemHandle>` executor and a handle to the live backing `Entry[] | Set<Entry>`. Derived queries SHALL be ordinary `QuerySource` values. `MemTable` SHALL inherit query behavior from `MemQuerySource`.
 
 #### Scenario: Ownership
 - **WHEN** an executor receives a target owned by another memory executor
-- **THEN** `ACud` rejects the command before changing either backing collection.
+- **THEN** `AExecutor` rejects the command before changing either backing collection.
 
 #### Scenario: Set backing store
 - **WHEN** a writable root wraps a `Set<Entry>` and receives insert, update, and delete commands
@@ -40,7 +32,7 @@ The memory provider SHALL expose `MemCrudSource<Entry>` as a root implementing `
 
 ### Requirement: Memory command execution
 
-`MemCrudProvider` SHALL implement `QueryProvider` and `TransactionalCUD`. It SHALL allow querying primitive entries through `from()` and creating writable roots for object entries through the `from()` object-collection overload. The provider SHALL execute `insert`, `update`, `delete`, and `upsert` commands through `doExecute`. `execute` SHALL return the affected count. `executeReturning` SHALL return independent row snapshots. Insert and update return resulting rows; delete returns removed rows.
+`MemStore` SHALL implement `QueryProvider` and expose `beginTransaction`/`beginScopedTransaction`. It SHALL allow querying primitive entries through `from()` and creating writable roots for object entries through the `from()` object-collection overload. The provider SHALL execute `insert`, `update`, `delete`, and `upsert` commands through `doExecute`. `execute` SHALL return the affected count. `executeReturning` SHALL return independent row snapshots. Insert and update return resulting rows; delete returns removed rows.
 
 #### Scenario: Update from current value
 - **WHEN** `match` is `child => child.age > 10` and `patch` is `child => ({ gifts: child.gifts + 1 })`

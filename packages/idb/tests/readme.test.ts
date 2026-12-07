@@ -1,6 +1,6 @@
 import './setup'
 import { expect } from 'chai'
-import { IndexedDbProvider } from '../src/index'
+import { IndexedDbStore } from '../src/index'
 
 interface SnippetUser {
 	id: number
@@ -10,7 +10,7 @@ interface SnippetUser {
 
 describe('idb: README snippet', () => {
 	it('documented import snippet typechecks and runs', async () => {
-		const provider = new IndexedDbProvider({
+		const provider = new IndexedDbStore({
 			dbName: `readme-${Date.now()}`,
 			version: 1,
 			stores: { users: { keyPath: 'id', indexes: [{ name: 'by-age', keyPath: 'age' }] } },

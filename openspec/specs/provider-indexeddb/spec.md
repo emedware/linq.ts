@@ -69,7 +69,7 @@ The system SHALL support `count/longCount/sum/avg/min/max/minBy/maxBy/any/all/co
 
 ### Requirement: Store writes via readwrite transactions
 
-The system SHALL provide CUD writes (`insert/update/patch/delete`) against the same object store through `readwrite` transactions, returning affected counts/rows with the same outcomes as `MemCrudProvider` for single-store operations, and SHALL reject cross-store atomic transactions with an explicit error.
+The system SHALL provide CUD writes (`insert/update/patch/delete`) against the same object store through `readwrite` transactions, returning affected counts/rows with the same outcomes as `MemStore` for single-store operations, and SHALL reject cross-store atomic transactions with an explicit error.
 
 #### Scenario: Insert then query round-trip
 

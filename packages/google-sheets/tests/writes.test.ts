@@ -1,6 +1,6 @@
 import { expect } from 'chai'
 import type { SheetsError } from '../src/errors'
-import { GoogleSheetsProvider } from '../src/provider'
+import { GoogleSheetsStore } from '../src/provider'
 import { FakeSheetsTransport } from './fake-transport'
 
 function users() {
@@ -19,7 +19,7 @@ function users() {
 			],
 		},
 	])
-	const provider = new GoogleSheetsProvider(
+	const provider = new GoogleSheetsStore(
 		{ spreadsheetId: 'ss1', keys: [{ tableName: 'Users', keys: ['id'] }] },
 		t
 	)
@@ -57,7 +57,7 @@ describe('sheets table-local writes', () => {
 				rows: [['pad'], [1], [2]],
 			},
 		])
-		const provider = new GoogleSheetsProvider(
+		const provider = new GoogleSheetsStore(
 			{ spreadsheetId: 'ss1', keys: [{ tableName: 'Users', keys: ['id'] }] },
 			seed
 		)
@@ -122,7 +122,7 @@ describe('sheets table-local writes', () => {
 				formulas: [[0, 1, '=A1*2']],
 			},
 		])
-		const provider = new GoogleSheetsProvider(
+		const provider = new GoogleSheetsStore(
 			{ spreadsheetId: 'ss1', keys: [{ tableName: 'Users', keys: ['id'] }] },
 			t
 		)
@@ -146,7 +146,7 @@ describe('sheets table-local writes', () => {
 				rows: [['HR']],
 			},
 		])
-		const provider = new GoogleSheetsProvider(
+		const provider = new GoogleSheetsStore(
 			{ spreadsheetId: 'ss1', keys: [{ tableName: 'Users', keys: ['id'] }] },
 			t
 		)

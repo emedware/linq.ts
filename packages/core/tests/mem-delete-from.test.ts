@@ -1,5 +1,5 @@
 import { expect } from 'chai'
-import { MemCrudProvider } from '../src/mem'
+import { MemStore } from '../src/mem'
 
 describe('mem deleteFrom', () => {
 	function rows() {
@@ -11,7 +11,7 @@ describe('mem deleteFrom', () => {
 	}
 
 	it('removes only join hits; returning reports pre-images', async () => {
-		const cud = MemCrudProvider.instance
+		const cud = MemStore.instance
 		const backing = rows()
 		const t = cud.from(backing)
 		const n = await cud.execute(t, {
@@ -34,7 +34,7 @@ describe('mem deleteFrom', () => {
 	})
 
 	it('duplicates either way are idempotent, never rejected', async () => {
-		const cud = MemCrudProvider.instance
+		const cud = MemStore.instance
 		// Two source rows hit one target.
 		const backing = rows()
 		const t = cud.from(backing)
@@ -64,7 +64,7 @@ describe('mem deleteFrom', () => {
 	})
 
 	it('set targets, expected, and whole-table guard mirror delete', async () => {
-		const cud = MemCrudProvider.instance
+		const cud = MemStore.instance
 		const set = new Set<{ id: number }>([{ id: 1 }, { id: 2 }, { id: 3 }])
 		const st = cud.from(set)
 		expect(
@@ -113,7 +113,7 @@ describe('mem deleteFrom', () => {
 	})
 
 	it('match failure and write-only sources reject before mutation', async () => {
-		const cud = MemCrudProvider.instance
+		const cud = MemStore.instance
 		const backing = rows()
 		const t = cud.from(backing)
 		try {
@@ -132,7 +132,7 @@ describe('mem deleteFrom', () => {
 	})
 
 	it('transactions stage and roll back deleteFrom like delete', async () => {
-		const cud = MemCrudProvider.instance
+		const cud = MemStore.instance
 		const backing = rows()
 		const t = cud.from(backing)
 		const trx = await cud.beginTransaction()

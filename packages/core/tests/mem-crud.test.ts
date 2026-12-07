@@ -1,6 +1,5 @@
 import { expect } from 'chai'
-import type { CUD } from '../src/cud'
-import { MemCrudProvider, MemCrudSource, type MemHandle } from '../src/mem'
+import { MemStore, MemTable } from '../src/mem'
 import { MemQuerySource } from '../src/mem-linq'
 import type { QuerySource } from '../src/query'
 
@@ -23,7 +22,7 @@ async function throwsWith(fn: () => Promise<unknown>, part: string): Promise<voi
 }
 
 function setup() {
-	const cud = MemCrudProvider.instance
+	const cud = MemStore.instance
 	const rows: Child[] = [
 		{ id: 1, name: 'a', age: 11, gifts: 1, dept: 'HR' },
 		{ id: 2, name: 'b', age: 9, gifts: 2, dept: null },
@@ -35,7 +34,7 @@ function setup() {
 
 describe('mem-crud', () => {
 	it('writes and queries a Set backing store, including staged transactions', async () => {
-		const cud = MemCrudProvider.instance
+		const cud = MemStore.instance
 		const rows = new Set<Child>([{ id: 1, name: 'a', age: 11, gifts: 1 }])
 		const target = cud.from(rows)
 		expect(
@@ -55,7 +54,7 @@ describe('mem-crud', () => {
 	it('root exposes owner/handle; chains are plain query sources', async () => {
 		const { cud, t } = setup()
 		expect(t.owner).to.equal(cud)
-		expect(t.handle).to.equal((t as MemCrudSource<Child>).rows)
+		expect(t.handle).to.equal((t as MemTable<Child>).rows)
 		const chained = t.where((c) => c.age > 10)
 		expect(chained).to.be.instanceOf(MemQuerySource)
 		expect((chained as QuerySource<Child>).owner).to.equal(cud)
@@ -63,9 +62,9 @@ describe('mem-crud', () => {
 	})
 
 	it('rejects cross-owner targets', async () => {
-		const a = MemCrudProvider.instance
-		const foreignOwner = {} as CUD<MemHandle>
-		const tb = new MemCrudSource<Child>([], foreignOwner)
+		const a = MemStore.instance
+		const foreignOwner = {} as MemStore
+		const tb = new MemTable<Child>([], foreignOwner)
 		await throwsWith(
 			() => a.execute(tb, { kind: 'insert', rows: [{ id: 1, name: 'x', age: 1, gifts: 0 }] }),
 			'another CUD executor'

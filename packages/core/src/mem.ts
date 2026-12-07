@@ -1,14 +1,5 @@
-import type {
-	CUD,
-	Match,
-	Patch,
-	ScopedTransaction,
-	ScopedTransactionalCUD,
-	TransactionalCUD,
-	WriteCommand,
-	WriteTarget,
-} from './cud'
-import { ACud, guardScopedQuery } from './cud'
+import type { Match, Patch, Transaction, WriteCommand, WriteTarget } from './cud'
+import { AExecutor, guardScopedQuery } from './cud'
 import {
 	DirectQuerySource,
 	empty,
@@ -17,8 +8,17 @@ import {
 	repeat,
 	setDefaultMemOwner,
 } from './mem-linq'
-import type { IterableRoot, QueryProvider, QuerySource, SyncQuerySource } from './query'
+import type {
+	IndexedPredicate,
+	IterableRoot,
+	Predicate,
+	QueryProvider,
+	QuerySource,
+	SyncQuerySource,
+} from './query'
 import { stableKey } from './query'
+import { AStore } from './store'
+import { ATable } from './table'
 import { assertReadableSource } from './write-only'
 
 /** Clone a row so stored, staged, and returned snapshots never alias each other. */
@@ -445,7 +445,7 @@ export type MemHandle<Entry extends object = object> = Entry[] | Set<Entry>
  * every row is a non-null object. Empty collections count as writable — with
  * no rows the writable vs read-only distinction is unobservable, and the
  * extra runtime capability on a primitive-typed empty root is safe (the type
- * still hides `DirectWrites`). Early-exits on the first primitive row instead
+ * still hides verbs on derived views). Early-exits on the first primitive row instead
  * of copying the collection (`Array.from(...).every(...)` would be O(n) alloc).
  */
 function isObjectCollection(source: unknown): source is MemHandle<object> {
@@ -469,8 +469,8 @@ function runDirect<Target extends object, Source>(
 }
 
 /**
- * Writable memory root: query behavior inherited, writes mutate the live
- * backing collection via the owning `MemCrudProvider`.
+ * Writable memory root: query behavior delegated, writes mutate the live
+ * backing collection via the owning `MemStore`.
  *
  * @example
  * ```ts
@@ -478,60 +478,95 @@ function runDirect<Target extends object, Source>(
  * await provider.execute(target, { kind: 'insert', rows: [{ id: 1 }] })
  * ```
  */
-export class MemCrudSource<Entry extends object>
-	extends MemQuerySource<Entry>
-	implements WriteTarget<Entry, MemHandle>
-{
-	readonly handle: MemHandle<Entry>
-	constructor(rows: MemHandle<Entry>, owner?: CUD<MemHandle>) {
-		super(new DirectQuerySource(rows, [], owner))
-		this.handle = rows
+export class MemTable<Entry extends object> extends ATable<Entry, MemHandle> {
+	constructor(
+		private readonly collection: MemHandle<Entry>,
+		readonly owner: MemStore
+	) {
+		super()
+	}
+	get handle(): MemHandle<Entry> {
+		return this.collection
 	}
 	get rows(): MemHandle<Entry> {
-		return this.handle
+		return this.collection
+	}
+	get store(): MemStore {
+		return this.owner
+	}
+	protected querySource(): QuerySource<Entry> {
+		return MemQuerySource.from(this.collection as unknown as IterableRoot<Entry>, this.owner)
+	}
+	/** Compat: sync pipeline of the backing collection (tests reach sync helpers through it). */
+	get syncSource(): SyncQuerySource<Entry> {
+		return this.sync()
+	}
+	private sync(): SyncQuerySource<Entry> {
+		return new DirectQuerySource(this.collection as unknown as Iterable<Entry>, [], this.owner)
+	}
+	whereIndexed(p: IndexedPredicate<Entry>): QuerySource<Entry> {
+		return this.sync().whereIndexed(p) as unknown as QuerySource<Entry>
+	}
+	selectIndexed<O>(f: (e: Entry, i: number) => O): QuerySource<O> {
+		return this.sync().selectIndexed(f) as unknown as QuerySource<O>
+	}
+	append(e: Entry): QuerySource<Entry> {
+		return this.sync().append(e) as unknown as QuerySource<Entry>
+	}
+	prepend(e: Entry): QuerySource<Entry> {
+		return this.sync().prepend(e) as unknown as QuerySource<Entry>
+	}
+	skipWhile(p: Predicate<Entry>): QuerySource<Entry> {
+		return this.sync().skipWhile(p) as unknown as QuerySource<Entry>
+	}
+	takeWhile(p: Predicate<Entry>): QuerySource<Entry> {
+		return this.sync().takeWhile(p) as unknown as QuerySource<Entry>
+	}
+	skipLast(n: number): QuerySource<Entry> {
+		return this.sync().skipLast(n) as unknown as QuerySource<Entry>
+	}
+	takeLast(n: number): QuerySource<Entry> {
+		return this.sync().takeLast(n) as unknown as QuerySource<Entry>
+	}
+	chunk(size: number): QuerySource<Entry[]> {
+		return this.sync().chunk(size) as unknown as QuerySource<Entry[]>
+	}
+	zip<O, R>(o: SyncQuerySource<O> | IterableRoot<O>, f: (a: Entry, b: O) => R): QuerySource<R> {
+		return this.sync().zip(o, f) as unknown as QuerySource<R>
+	}
+	selectMany<O>(f: (e: Entry) => SyncQuerySource<O> | O[] | Iterable<O>): QuerySource<O> {
+		return this.sync().selectMany(f) as unknown as QuerySource<O>
 	}
 }
-
 /**
  * In-memory write executor. `owner` is itself; `from(rows)` wraps a live
- * array/`Set` in a `MemCrudSource` without copying.
+ * array/`Set` in a `MemTable` without copying.
  *
  * @example
  * ```ts
- * const provider = MemCrudProvider.instance
- * const target = provider.from(rows)
- * await provider.execute(target, { kind: 'update', match: { id: 1 }, patch: { age: 26 } })
+ * const store = MemStore.instance
+ * const target = mem.from(rows)
+ * await mem.execute(target, { kind: 'update', match: { id: 1 }, patch: { age: 26 } })
  * ```
  */
-export class MemCrudProvider
-	extends ACud<MemHandle>
-	implements QueryProvider, TransactionalCUD<MemHandle>, ScopedTransactionalCUD<MemHandle>
-{
+export class MemStore extends AStore<MemHandle> implements QueryProvider {
 	private constructor() {
 		super()
 	}
-	private static shared: MemCrudProvider | undefined
-	/** Plain shared in-memory provider (no engine mixed in). */
-	static get instance(): MemCrudProvider {
-		MemCrudProvider.shared ??= new MemCrudProvider()
-		// Lazy-bind provenance for free `from()`/`range()`/`repeat()`/`empty()`
-		// roots: no provider construction at module load, so read-only
-		// consumers (`mem-linq` alone) never pay for the provider either.
-		setDefaultMemOwner(MemCrudProvider.shared)
-		return MemCrudProvider.shared
+	private static shared: MemStore | undefined
+	/** Plain shared in-memory store: every root is a table, no composition step. */
+	static get instance(): MemStore {
+		MemStore.shared ??= new MemStore()
+		setDefaultMemOwner(MemStore.shared)
+		return MemStore.shared
 	}
-	from<Entry extends object>(source: MemHandle<Entry>): MemCrudSource<Entry>
+	from<Entry extends object>(source: MemHandle<Entry>): MemTable<Entry>
 	from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry>
 	from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry> {
-		// Owner follows the receiver so the composed direct view (`from`
-		// applied with the view as `this`, see direct-crud) binds writable
-		// roots to the view identity that `transaction()` validates. Direct
-		// calls keep provider ownership.
-		const owner = (this as unknown as { owner?: CUD<MemHandle> }).owner ?? this
 		if (isObjectCollection(source)) {
-			return new MemCrudSource(source as MemHandle<object>, owner) as unknown as QuerySource<Entry>
+			return new MemTable(source as MemHandle<object>, this) as unknown as QuerySource<Entry>
 		}
-		return MemQuerySource.from(source, owner)
+		return MemQuerySource.from(source, this.owner)
 	}
 	range(start: number, count: number): QuerySource<number> {
 		return range(start, count, this.owner)
@@ -542,7 +577,7 @@ export class MemCrudProvider
 	empty<Entry>(): QuerySource<Entry> {
 		return empty<Entry>(this.owner)
 	}
-	get owner(): CUD<MemHandle> {
+	get owner(): AExecutor<MemHandle> {
 		return this
 	}
 	beginTransaction(): Promise<MemTransaction> {
@@ -552,58 +587,49 @@ export class MemCrudProvider
 	 * Start a transaction scoped to the declared writable targets.
 	 *
 	 * Validates every target before opening staged state: non-object targets
-	 * and roots owned by another executor reject with no mutation. Accepts
-	 * composed-view roots: the direct engine invokes this with a shadow
-	 * receiver carrying the composed view owner (see direct-crud
-	 * `runDirectTransaction`), so validation reads the receiver's owner when
-	 * present and falls back to the raw provider.
+	 * and roots owned by another executor reject with no mutation.
 	 */
 	beginScopedTransaction(
 		targets: readonly WriteTarget<object, MemHandle>[]
 	): Promise<MemTransaction> {
-		const recv = this as unknown as { owner?: CUD<MemHandle> }
-		// Shadow receivers (direct engine) are fresh objects with the composed
-		// owner as own property — real instances have no own `owner` (getter).
-		const isShadowReceiver = Object.hasOwn(recv as object, 'owner')
-		const owner = isShadowReceiver ? (recv.owner ?? this.owner) : this.owner
 		for (const target of targets) {
 			if (target == null || typeof target !== 'object' || !('handle' in target)) {
 				throw new Error('Transaction target must be a writable root with a handle.')
 			}
-			if ((target as WriteTarget<object, MemHandle>).owner !== owner) {
+			if ((target as WriteTarget<object, MemHandle>).owner !== this.owner) {
 				throw new Error('Write target belongs to another CUD executor.')
 			}
 		}
-		const rawParent = isShadowReceiver
-			? (Object.getPrototypeOf(this) as MemCrudProvider)
-			: (this as unknown as MemCrudProvider)
-		return Promise.resolve(new MemTransaction(rawParent, owner))
+		return Promise.resolve(new MemTransaction(this, this.owner))
 	}
 	protected async doExecute<Target extends object, Source>(
-		target: WriteTarget<Target, MemHandle>,
-		command: WriteCommand<Target, Source>,
-		result: 'count'
+		t: WriteTarget<Target, MemHandle>,
+		c: WriteCommand<Target, Source>,
+		r: 'count'
 	): Promise<number>
 	protected async doExecute<Target extends object, Source>(
-		target: WriteTarget<Target, MemHandle>,
-		command: WriteCommand<Target, Source>,
-		result: 'rows'
+		t: WriteTarget<Target, MemHandle>,
+		c: WriteCommand<Target, Source>,
+		r: 'rows'
 	): Promise<readonly Target[]>
 	protected async doExecute<Target extends object, Source>(
 		target: WriteTarget<Target, MemHandle>,
 		command: WriteCommand<Target, Source>,
 		result: 'count' | 'rows'
 	): Promise<number | readonly Target[]> {
-		const rows = await runDirect(target.handle as Target[] | Set<Target>, command)
+		const rows = await runDirect(
+			(target as ATable<Target, MemHandle>).handle as Target[] | Set<Target>,
+			command
+		)
 		return result === 'count' ? rows.length : rows
 	}
 }
 
-/** Use the shared provider for mutable object collections and query other iterables. */
-export function from<Entry extends object>(source: MemHandle<Entry>): MemCrudSource<Entry>
+/** Use the shared store for mutable object collections and query other iterables. */
+export function from<Entry extends object>(source: MemHandle<Entry>): MemTable<Entry>
 export function from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry>
 export function from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry> {
-	return MemCrudProvider.instance.from(source)
+	return MemStore.instance.from(source)
 }
 
 /**
@@ -619,21 +645,21 @@ export function from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry> {
  * await tx.commit() // or await tx.rollback()
  * ```
  */
-export class MemTransaction extends ACud<MemHandle> implements ScopedTransaction<MemHandle> {
+export class MemTransaction extends AExecutor<MemHandle> implements Transaction<MemHandle> {
 	private readonly staged = new Map<MemHandle, MemHandle>()
 	private settled = false
 	/**
 	 * @param parent - raw provider holding staged state
-	 * @param ownerOverride - composed-view owner for validation/reads when
-	 * created via declared-target `beginScopedTransaction`
+	 * @param ownerOverride - executor identity for validation/reads when
+	 * created via `beginScopedTransaction(targets)`
 	 */
 	constructor(
-		private readonly parent: MemCrudProvider,
-		private readonly ownerOverride?: CUD<MemHandle>
+		private readonly parent: MemStore,
+		private readonly ownerOverride?: AExecutor<MemHandle>
 	) {
 		super()
 	}
-	get owner(): CUD<MemHandle> {
+	get owner(): AExecutor<MemHandle> {
 		return this.ownerOverride ?? this.parent.owner
 	}
 	/** Whether commit/rollback already ran (drives scoped-query guards). */
@@ -648,8 +674,6 @@ export class MemTransaction extends ACud<MemHandle> implements ScopedTransaction
 	 * staged copy, so writes through one name are visible through the other.
 	 * Independent concurrent transactions keep their own staged state — no
 	 * stronger isolation or conflict detection beyond per-transaction staging.
-	 * Accepts composed-view roots: ownership compares against the receiver's
-	 * owner (direct engine queries through the transaction owner).
 	 *
 	 * @param target - writable root declared for this transaction
 	 * @returns guarded `QuerySource` over the staged copy (live rows untouched until `commit()`)
@@ -718,3 +742,6 @@ export class MemTransaction extends ACud<MemHandle> implements ScopedTransaction
 		this.settled = true
 	}
 }
+
+/** Memory singleton: `mem` is the store; `from` is sugar over it (see `./` entry). */
+export const mem: MemStore = MemStore.instance

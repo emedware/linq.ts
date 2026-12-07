@@ -1,24 +1,21 @@
-// End-user surface: in-memory query roots plus the writable `MemCrudProvider`.
+// End-user surface: in-memory store plus query roots.
 //
-// `from(...)` here is the mem overload — writable for object collections,
-// read-only otherwise — so `export from(...) { return MemProvider.from(...) }`
-// holds by construction. Ships the plain provider only; compose with an engine
-// in userland (`directCrud(MemCrudProvider.instance)` from `./direct`) for
-// `insert/update/...` methods on roots.
-// Also re-exports the `QuerySource` shapes end-users program against, so this
-// entry replaces `./query` for consumers.
+// `from(...)` here is the mem overload — every object-collection root is a
+// table (queryable + native write verbs), read-only otherwise. `mem` is the
+// shared memory store; `from` is sugar over it. Also re-exports the
+// `QuerySource` shapes end-users program against, so this entry replaces
+// `./query` for consumers.
 
+export * from './bound-table'
 export type {
+	AExecutor,
 	CUD,
 	Match,
 	Patch,
 	Transaction,
-	TransactionalCUD,
 	WriteCommand,
 	WriteTarget,
-	WriteTargetBinding,
 } from './cud'
-export { getWriteBinding, requireWriteBinding, WRITE_TARGET_BINDING } from './cud'
 export * from './mem'
 export { DirectQuerySource, empty, MemQuerySource, range, repeat } from './mem-linq'
 export {
@@ -56,6 +53,8 @@ export {
 	throwOutOfRange,
 	validateIndexArg,
 } from './query'
+export * from './store'
+export * from './table'
 export type {
 	PendingWriteOptions,
 	WriteCommandOptions,

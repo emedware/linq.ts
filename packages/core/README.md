@@ -22,15 +22,15 @@ const first = from(users).first((u) => u.name === 'Alice')
 |---|---|
 | `src/query.ts` | `QuerySource` (async terminals) / `SyncQuerySource` (sync, in-memory-only extras) shape, `IterableRoot` guard, `stableKey` value-equality, `Ordering` / `compareBy`, `*OrDefaultImpl` helpers, error helpers. |
 | `src/mem-linq.ts` | In-memory roots: `from()` / `range()` / `repeat()` / `empty()`, `DirectQuerySource`, `MemQuerySource`. Deferred: ops append to a pipeline, terminals pull. One-shot generators stream once (C# parity, no memoization). |
-| `src/mem.ts` | Writable memory roots: `MemCrudSource` (live `Entry[] \| Set<Entry>`), `MemCrudProvider`, staged `MemTransaction` (commit swaps copies in place). |
-| `src/cud.ts` | Write commands: `insert` / `update` / `delete` / `deleteFrom` / `upsert` / `mergeFrom`, `Match` / `Patch`, `CUD` / `Transaction` / `TransactionalCUD`, `ACud` base + `assertWriteAllowed`. |
+| `src/mem.ts` | Writable memory roots: `MemTable` (live `Entry[] \| Set<Entry>`), `MemStore`, staged `MemTransaction` (commit swaps copies in place). |
+| `src/cud.ts` | Write commands: `insert` / `update` / `delete` / `deleteFrom` / `upsert` / `mergeFrom`, `Match` / `Patch`, `AExecutor` / `Transaction` (deprecated `CUD` alias) + `assertWriteAllowed`. |
 | `src/write-only.ts` | Deferred write commands: `WriteOnlyQuerySource` (single execution, count/rows result modes, `await`-as-count, snapshot detachment via `cloneSnapshot`), read-source guards (`isWriteOnlySource` / `assertReadableSource` / `WRITE_ONLY_SOURCE` marker). |
 | `src/direct-crud.ts` | `cud-engine` mixin: `directCrud(provider)` wraps `from()` roots with `DirectWrites` (`insert/update/delete/deleteFrom/upsert/mergeFrom` + `*Get`), `DirectProvider` view type. |
-| `src/utils.ts` | `mapObject`, `cached1` (identity memo), `overProto` (proxy mixin keeping `this` bound). |
+| `src/utils.ts` | `mapObject`. |
 | `src/parse.ts` + `src/nodes.ts` + `src/lx-types.ts` | Lambda → IR: `where(u => …)` / `select` / `join` / `groupBy` compile via `acorn` to `DbValue` (`DbVariable` columns, `DbAtom` literals, `DbOperator` ops). Full operator catalog in `src/operations.ts`. |
-| `src/index.ts` | **End-user entry** (`@linq.ts/core`): mem access (`from()` mem overload — writable for object collections, `MemCrudProvider`, read-only roots) + `QuerySource` shapes + CUD command *types*. Ships the plain provider only; compose with `./direct` in userland for root methods. No `parse`/`acorn`. |
+| `src/index.ts` | **End-user entry** (`@linq.ts/core`): mem access (`from()` mem overload — writable for object collections, `MemStore`, read-only roots) + `QuerySource` shapes + write command *types*. Ships the plain provider only; compose with `./direct` in userland for root methods. No `parse`/`acorn`. |
 | `src/provide.ts` | **Provider entry** (`@linq.ts/core/provide`): everything a library (knex, EF-light) needs — shapes, parsing (`parse`/`acorn`), engines, mem. Import path for providers. |
-| `src/direct.ts` | **Cud-engine entry** (`@linq.ts/core/direct`): one engine today — `directCrud` + `DirectWrites` + `DirectProvider` + CUD command types. Future engines (entity-framework-light) add `./<engine>` siblings. Engines import no provider; compose in userland: `directCrud(provider)`. |
+| `src/direct.ts` | **Write-engine entry** (`@linq.ts/core/direct`): one engine today — `directCrud` + `DirectWrites` + `DirectProvider` + write command types. Future engines (entity-framework-light) add `./<engine>` siblings. Engines import no provider; compose in userland: `directCrud(provider)`. |
 
 ## Sync vs async
 
@@ -51,7 +51,7 @@ const first = from(users).first((u) => u.name === 'Alice')
 ## Writes (CUD)
 
 ```ts
-// target is a writable root: MemCrudProvider.from(rows), Knex table wrapper, ...
+// target is a writable root: MemStore.from(rows), Knex table wrapper, ...
 await provider.execute(target, { kind: 'insert', rows: [{ id: 5, name: 'Eve' }] })
 await provider.execute(target, { kind: 'update', match: { department: 'HR' }, patch: { age: 26 } })
 await provider.execute(target, { kind: 'delete', match: (u) => u.age < 18 })
@@ -126,7 +126,7 @@ non-execution regression (assert the write-specific error + zero executions).
 ```ts
 import { directCrud } from '@linq.ts/core/direct'
 
-const db = directCrud(MemCrudProvider.instance)
+const db = directCrud(MemStore.instance)
 const users = db.from(userRows)
 const audit = db.from(auditRows)
 
@@ -139,11 +139,11 @@ await db.transaction({ users, audit }, async ({ users, audit }) => {
 // a throw rolls everything back, escaped roots reject after settlement
 ```
 
-Knex: `const dbq = directCrud(new KnexCrudProvider(db)); const users = dbq.table<User>('users')`
+Knex: `const dbq = directCrud(new KnexStore(db)); const users = dbq.table<User>('users')`
 — same `transaction({ users, audit }, …)` shape, reads and writes on one connection.
 IndexedDB: `const dbq = directCrud(provider); const users = dbq.store<User>('users')`.
 `transaction()` exists only when the provider supports declared-target scoped
-transactions (`ScopedTransactionalCUD`: memory, Knex); IndexedDB exposes no transaction method.
+transactions (`beginScopedTransaction`: memory, Knex); IndexedDB exposes scoped reads via `query(target)` on its transaction.
 
 ## Direct write-target dispatch (LQ CUD)
 

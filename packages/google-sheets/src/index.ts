@@ -8,8 +8,8 @@ export type { SheetsErrorCode, SheetsRetryability } from './errors'
 export { cellAddress, mapTransportError, SheetsError, withReadBackoff } from './errors'
 export type { PreparedTableInfo } from './provider'
 export {
-	GoogleSheetsProvider,
 	GoogleSheetsQuerySource,
+	GoogleSheetsStore,
 	GoogleSheetsTable,
 	GoogleSheetsTransaction,
 } from './provider'

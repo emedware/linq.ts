@@ -1,31 +1,13 @@
 import {
 	assertReadableSource,
-	type CUD,
 	type Match,
 	type Patch,
 	type WriteCommand,
 	type WriteTarget,
 } from '@linq.ts/core/provide'
 import { closeDatabase, openDatabase, requestToPromise, txPromise } from './idb'
-import { IndexedDbQuerySource } from './source'
 import type { IndexedDbConfig, IndexedDbStoreDecl } from './types'
 
-export class IndexedDbCrudTarget<Entry extends object>
-	extends IndexedDbQuerySource<Entry>
-	implements WriteTarget<Entry, string>
-{
-	readonly handle: string
-	constructor(
-		config: IndexedDbConfig,
-		storeName: string,
-		ops: import('./ops').IdbOp[] = [],
-		owner?: CUD<string>,
-		diagnostics?: import('./types').IndexedDbDiagnostics
-	) {
-		super(config, storeName, ops, owner ?? {}, diagnostics)
-		this.handle = storeName
-	}
-}
 function cloneRow<Entry extends object>(row: Entry): Entry {
 	const sc = (globalThis as { structuredClone?: <T>(v: T) => T }).structuredClone
 	if (typeof sc === 'function') return sc(row)
@@ -85,7 +67,7 @@ async function readAll(
 }
 export async function runIdbCommand<Target extends object, Source>(
 	config: IndexedDbConfig,
-	target: WriteTarget<Target, string>,
+	target: Pick<WriteTarget<Target, string>, 'handle'>,
 	command: WriteCommand<Target, Source>,
 	result: 'count' | 'rows'
 ): Promise<number | readonly Target[]> {

@@ -17,7 +17,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 	Operation-first CUD through the same lazy tag: <code>update u in ${'{'}target{'}'} where … select {'{'} patch {'}'}</code>,
 	<code>delete u in ${'{'}target{'}'} where …</code>, and <code>insert in ${'{'}target{'}'} select {'{'} record {'}'}</code>
 	(or source-driven <code>insert in ${'{'}target{'}'} from s in ${'{'}source{'}'} where … select {'{'} record {'}'}</code>).
-	Targets are direct-engine writable roots (<code>directCrud(provider).from(…)/table(…)/store(…)</code>);
+	Targets are table roots (<code>mem.from(…)</code>, <code>store.table(…)</code>, <code>store.store(…)</code>) — every root is a table with native verbs, no composition step;
 	transaction-bound roots dispatch through the live transaction. Every write builds a deferred
 	<code>WriteOnlyQuerySource</code>: <code>count()</code>/<code>await</code> share one count-mode execution,
 	<code>toArray()</code> selects rows mode (full snapshots where the provider supports returning),

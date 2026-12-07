@@ -1,5 +1,5 @@
 import knex, { type Knex } from 'knex'
-import { KnexQueryProvider } from '../src/index'
+import { KnexStore } from '../src/index'
 
 export interface User {
 	id: number
@@ -31,7 +31,7 @@ export function clearQueries(): void {
 }
 
 let db: Knex
-export let provider: KnexQueryProvider
+export let provider: KnexStore
 export function getDb(): Knex {
 	return db
 }
@@ -95,7 +95,7 @@ before(async () => {
 		{ name: 'David', age: 28, department: 'IT', salary: 65000, managerId: 2 },
 	])
 
-	provider = new KnexQueryProvider(db)
+	provider = new KnexStore(db)
 })
 
 after(async () => {

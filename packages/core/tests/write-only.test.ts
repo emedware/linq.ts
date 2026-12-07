@@ -489,17 +489,17 @@ describe('write-only source guards (2.1 core)', () => {
 	})
 
 	it('mergeFrom source rejects write-only commands before mutation', async () => {
-		const { MemCrudProvider } = await import('../src/mem')
-		const target = MemCrudProvider.instance.from([{ n: 1 }])
+		const { MemStore } = await import('../src/mem')
+		const target = MemStore.instance.from([{ n: 1 }])
 		const cmd = writeCmd([{ n: 2 }])
 		let err: unknown = null
 		try {
-			await MemCrudProvider.instance.execute(target, {
+			await MemStore.instance.execute(target, {
 				kind: 'mergeFrom',
 				source: cmd as unknown as never,
 				match: (t, s) => t.n === s.n,
 				whenMatched: () => ({}),
-				whenNotMatched: (s) => ({ ...s }),
+				whenNotMatched: (s: { n: number }) => ({ ...s }),
 			})
 		} catch (e) {
 			err = e

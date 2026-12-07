@@ -1,5 +1,4 @@
-import { from, MemCrudProvider, writeOptions } from '@linq.ts/core'
-import { directCrud } from '@linq.ts/core/direct'
+import { from, mem, writeOptions } from '@linq.ts/core'
 import { expect } from 'chai'
 import lq from '../src/index'
 
@@ -120,9 +119,7 @@ describe('lq core (Array)', () => {
 
 	describe('lq CUD runtime integration (4.5)', () => {
 		it('memory: update executes once; count/toArray/await share; rollback restores', async () => {
-			const { MemCrudProvider } = await import('@linq.ts/core')
-			const { directCrud } = await import('@linq.ts/core/direct')
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const users = [
 				{ id: 1, name: 'A', age: 20 },
 				{ id: 2, name: 'B', age: 30 },
@@ -145,9 +142,7 @@ describe('lq core (Array)', () => {
 		})
 
 		it('memory: returning conflict propagates; new command retries', async () => {
-			const { MemCrudProvider } = await import('@linq.ts/core')
-			const { directCrud } = await import('@linq.ts/core/direct')
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const users = [{ id: 1, age: 20 }]
 			const t = dbq.from(users)
 			const bad = lq`update u in ${t} where u.id === ${999} select { age: 1 }`
@@ -167,9 +162,7 @@ describe('lq core (Array)', () => {
 		})
 
 		it('memory: scoped transaction target rolls back with LQ writes', async () => {
-			const { MemCrudProvider } = await import('@linq.ts/core')
-			const { directCrud } = await import('@linq.ts/core/direct')
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const users = [{ id: 1, v: 0 }]
 			try {
 				await dbq.transaction({ users: dbq.from(users) }, async ({ users: tx }) => {
@@ -185,9 +178,7 @@ describe('lq core (Array)', () => {
 		})
 
 		it('memory: unsupported read methods on a write result reject', async () => {
-			const { MemCrudProvider } = await import('@linq.ts/core')
-			const { directCrud } = await import('@linq.ts/core/direct')
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const t = dbq.from([{ id: 1, age: 1 }])
 			const w = lq`delete u in ${t} where u.id === ${1}` as unknown as {
 				where(): unknown
@@ -208,7 +199,7 @@ describe('lq core (Array)', () => {
 
 	describe('lq CUD (4.1 grammar)', () => {
 		function memDb(rows: { id: number; age: number }[]) {
-			return directCrud(MemCrudProvider.instance).from(rows)
+			return mem.from(rows)
 		}
 
 		it('update/delete/insert heads parse with clause indexes', async () => {
@@ -248,7 +239,7 @@ describe('lq core (Array)', () => {
 
 		it('write keywords as properties stay expressions', async () => {
 			const rows = [{ id: 1, update: 5, delete: false }]
-			const t = directCrud(MemCrudProvider.instance).from(rows)
+			const t = mem.from(rows)
 			const cmd = lq`update u in ${t} where u.delete === ${false} select { update: u.update }`
 			expect(await cmd.count()).to.equal(1)
 		})
@@ -260,7 +251,7 @@ describe('lq core (Array)', () => {
 				{ id: 1, name: 'A', age: 20 },
 				{ id: 2, name: 'B', age: 30 },
 			]
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const t = dbq.from(rows)
 			const before = JSON.stringify(rows)
 			const cmd = lq`update u in ${t} where u.id === ${2} select { age: u.age + 1 }`
@@ -273,7 +264,7 @@ describe('lq core (Array)', () => {
 		})
 
 		it('update toArray returns post-images; delete returns pre-images', async () => {
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const rows = [{ id: 1, age: 20 }]
 			const t = dbq.from(rows)
 			const updated = await lq`update u in ${t} where u.id === ${1} select { age: 21 }`.toArray()
@@ -287,14 +278,14 @@ describe('lq core (Array)', () => {
 
 		it('no mutations happen during tag construction', async () => {
 			const rows = [{ id: 1, age: 20 }]
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const t = dbq.from(rows)
 			lq`delete u in ${t} where u.id === ${1}`
 			expect(rows).to.deep.equal([{ id: 1, age: 20 }])
 		})
 
 		it('predicate-free update keeps full-table safety; writeOptions opts in', async () => {
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const rows = [{ id: 1, age: 1 }]
 			const t = dbq.from(rows)
 			let err: unknown = null
@@ -317,7 +308,7 @@ describe('lq core (Array)', () => {
 	describe('lq CUD insert (4.3)', () => {
 		it('constant insert evaluates the object once at execution', async () => {
 			const rows: { id: number; n: number }[] = []
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const t = dbq.from(rows)
 			const builds = 0
 			const target = { marker: 0 }
@@ -329,7 +320,7 @@ describe('lq core (Array)', () => {
 		})
 
 		it('source-driven insert reads/projects once; failure leaves target untouched', async () => {
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const src = [
 				{ id: 9, name: 'N', active: true },
 				{ id: 10, name: 'M', active: false },
@@ -345,7 +336,7 @@ describe('lq core (Array)', () => {
 		})
 
 		it('rejects write-only insertion sources before evaluation', async () => {
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const target = [{ id: 1 }]
 			const t = dbq.from(target)
 			const inner = lq`delete u in ${t} where u.id === ${1}`
@@ -362,7 +353,7 @@ describe('lq core (Array)', () => {
 
 	describe('lq CUD source-driven update/delete (add-lq-source-driven-writes)', () => {
 		it('update from another table touches only key-matched targets', async () => {
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const users = [
 				{ id: 1, name: 'Alice' },
 				{ id: 2, name: 'Bob' },
@@ -385,7 +376,7 @@ describe('lq core (Array)', () => {
 		})
 
 		it('delete from another table removes exactly the join hits', async () => {
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const users = [
 				{ id: 1, name: 'A' },
 				{ id: 2, name: 'B' },
@@ -398,7 +389,7 @@ describe('lq core (Array)', () => {
 		})
 
 		it('update toArray reports post-images and delete toArray reports pre-images', async () => {
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const u1 = [
 				{ id: 1, name: 'A' },
 				{ id: 2, name: 'B' },
@@ -419,7 +410,7 @@ describe('lq core (Array)', () => {
 		})
 
 		it('projection failure leaves the target untouched', async () => {
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const users = [{ id: 1, name: 'A' }]
 			const t = dbq.from(users)
 			const bad = [{ id: 1, boom: true }]
@@ -434,7 +425,7 @@ describe('lq core (Array)', () => {
 		})
 
 		it('predicate-free source-driven writes require allowFullTable', async () => {
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const users = [{ id: 1, name: 'A' }]
 			const t = dbq.from(users)
 			const staged = [{ id: 1, name: 'B' }]
@@ -453,7 +444,7 @@ describe('lq core (Array)', () => {
 		})
 
 		it('grammar errors name the clause and unknown range variable', async () => {
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const t = dbq.from([{ id: 1 }])
 			const staged = [{ id: 1 }]
 			const cases: Array<{ label: string; run: () => Promise<unknown>; part: RegExp }> = [
@@ -503,7 +494,7 @@ describe('lq core (Array)', () => {
 	describe('lq common return alias (4.4)', () => {
 		it('all templates share one content-independent signature', async () => {
 			const rows = [{ id: 1, age: 20 }]
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const t = dbq.from(rows)
 			const read = lq<{ id: number }>`from u in ${rows} select { id: u.id }`
 			const write = lq`update u in ${t} where u.id === ${1} select { age: 21 }`
@@ -514,7 +505,7 @@ describe('lq core (Array)', () => {
 
 		it('count/toArray stay callable; await is conservative (query object or number)', async () => {
 			const rows = [{ id: 1, age: 20 }]
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const t = dbq.from(rows)
 			const q = lq`from u in ${rows} select u`
 			expect(typeof q.toArray).to.equal('function')
@@ -535,7 +526,7 @@ describe('lq core (Array)', () => {
 
 		it('write construction defers execution until a terminal runs', async () => {
 			const rows = [{ id: 1, age: 20 }]
-			const dbq = directCrud(MemCrudProvider.instance)
+			const dbq = mem
 			const t = dbq.from(rows)
 			const w = lq`update u in ${t} where u.id === ${1} select { age: 22 }`
 			const snapshot = JSON.stringify(rows)

@@ -1,12 +1,12 @@
 import { expect } from 'chai'
 import { mapTransportError, type SheetsError, withReadBackoff } from '../src/errors'
-import { GoogleSheetsProvider } from '../src/provider'
+import { GoogleSheetsStore } from '../src/provider'
 import { FakeSheetsTransport } from './fake-transport'
 
 describe('sheets transport contracts', () => {
 	it('no credential coupling: provider config carries no secrets', () => {
 		const t = new FakeSheetsTransport('ss1', [])
-		const provider = new GoogleSheetsProvider({ spreadsheetId: 'ss1' }, t)
+		const provider = new GoogleSheetsStore({ spreadsheetId: 'ss1' }, t)
 		expect(JSON.stringify(provider)).to.not.match(/secret|token|password/i)
 	})
 	it('maps quota/auth/network with retryability', () => {
@@ -58,7 +58,7 @@ describe('sheets transport contracts', () => {
 				},
 			}
 		)
-		const provider = new GoogleSheetsProvider(
+		const provider = new GoogleSheetsStore(
 			{ spreadsheetId: 'ss1', keys: [{ tableName: 'Users', keys: ['id'] }] },
 			t
 		)
@@ -76,7 +76,7 @@ describe('sheets transport contracts', () => {
 		const t = new FakeSheetsTransport('ss1', [
 			{ tableId: 'u', tableName: 'Users', columns: [{ name: 'id', type: 'NUMBER' }], rows: [[1]] },
 		])
-		const provider = new GoogleSheetsProvider(
+		const provider = new GoogleSheetsStore(
 			{ spreadsheetId: 'ss1', keys: [{ tableName: 'Users', keys: ['id'] }] },
 			t
 		)
@@ -96,7 +96,7 @@ describe('sheets transport contracts', () => {
 				rows: [[1], [1]],
 			},
 		])
-		const provider = new GoogleSheetsProvider(
+		const provider = new GoogleSheetsStore(
 			{ spreadsheetId: 'ss1', keys: [{ tableName: 'Users', keys: ['id'] }] },
 			t
 		)
@@ -106,7 +106,7 @@ describe('sheets transport contracts', () => {
 		} catch (e) {
 			expect((e as SheetsError).code).to.equal('DUPLICATE_KEY')
 		}
-		const nokeys = new GoogleSheetsProvider({ spreadsheetId: 'ss1' }, t)
+		const nokeys = new GoogleSheetsStore({ spreadsheetId: 'ss1' }, t)
 		try {
 			await nokeys.prepareTable('Users')
 			expect.fail('no keys')
