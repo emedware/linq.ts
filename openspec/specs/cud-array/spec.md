@@ -20,7 +20,7 @@ Provides in-memory queries and writes over arrays and sets, with staged transact
 
 ### Requirement: Writable memory root
 
-The memory provider SHALL expose `MemTable<Entry>` as a root implementing `WriteTarget<Entry, MemHandle>` with `owner` equal to its `AExecutor<MemHandle>` executor and a handle to the live backing `Entry[] | Set<Entry>`. Derived queries SHALL be ordinary `QuerySource` values. `MemTable` SHALL inherit query behavior from `MemQuerySource`.
+The memory provider SHALL expose `MemTable<Entry>` as a root implementing `WriteTarget<Entry, MemHandle>` with `owner` equal to its `AExecutor<MemHandle>` executor and a handle to the live backing `Entry[] | Set<Entry>`. Derived queries SHALL be ordinary `Queryable` values. `MemTable` SHALL inherit query behavior from `MemQueryable`.
 
 #### Scenario: Ownership
 - **WHEN** an executor receives a target owned by another memory executor
@@ -65,7 +65,7 @@ Predicate and patch callbacks SHALL receive row snapshots so mutation of a callb
 
 ### Requirement: Source-driven merge command
 
-The CUD contract SHALL accept a `mergeFrom` command with a query source, a target-to-source match, and at least one of `whenMatched` or `whenNotMatched`. The action functions SHALL be typed to their respective target and source entries.
+The CUD contract SHALL accept a `mergeFrom` command with a queryable, a target-to-source match, and at least one of `whenMatched` or `whenNotMatched`. The action functions SHALL be typed to their respective target and source entries.
 
 #### Scenario: Update only
 - **WHEN** only `whenMatched` is supplied and a source row matches one target row
@@ -113,11 +113,11 @@ The memory provider SHALL inspect the source owner and evaluate an enumerable me
 
 ### Requirement: Query source owner
 
-Every query source SHALL expose an owner identity. Derived views SHALL retain the owner of the provider executing their query, including views without a writable handle. Only writable targets SHALL require a write handle.
+Every queryable SHALL expose an owner identity. Derived views SHALL retain the owner of the provider executing their query, including views without a writable handle. Only writable targets SHALL require a write handle.
 
 #### Scenario: Derived view
 - **WHEN** a provider creates a query root and the caller filters, projects, or groups it
-- **THEN** each derived query source exposes that provider's owner and can exist without a write handle.
+- **THEN** each derived queryable exposes that provider's owner and can exist without a write handle.
 
 #### Scenario: Writable root
 - **WHEN** a provider creates a writable root
@@ -128,7 +128,7 @@ Every query source SHALL expose an owner identity. Derived views SHALL retain th
 A provider executing a source-driven write SHALL inspect the source query's owner before execution. It SHALL accept a source it can execute or materialize and reject an unsupported source before changing the target.
 
 #### Scenario: Memory merge from another provider
-- **WHEN** a memory merge receives a query source owned by another provider and that query can be enumerated
+- **WHEN** a memory merge receives a queryable owned by another provider and that query can be enumerated
 - **THEN** the memory provider materializes the source once and applies the merge.
 
 #### Scenario: Unsupported source

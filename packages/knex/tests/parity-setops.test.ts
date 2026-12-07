@@ -1,4 +1,4 @@
-import { DirectQuerySource, from as fromArray } from '@linq.ts/core'
+import { DirectQueryable, from as fromArray } from '@linq.ts/core'
 import { expect } from 'chai'
 import { arrayStaff, arrayUsers, sortRows } from './parity-fixture'
 import { clearQueries, executedQueries, provider, type SalaryUser, type User } from './provider'
@@ -97,7 +97,7 @@ describe('query-language-parity: set operations', () => {
 	})
 	it('memory-only sequence ops are not part of the SQL surface', async () => {
 		// skipWhile/takeWhile/skipLast/takeLast/
-		// chunk/zip/append/prepend/selectMany live on SyncQuerySource
+		// chunk/zip/append/prepend/selectMany live on SyncQueryable
 		// (in-memory only) — Knex has no stubs for them, only real SQL errors
 		// where a relational equivalent exists (ofType guard, computed keys).
 		const q = provider.from<User>('users') as unknown as Record<string, unknown>
@@ -114,10 +114,10 @@ describe('query-language-parity: set operations', () => {
 		]) {
 			expect(q[op], op).to.equal(undefined)
 		}
-		// `reverse` stays on QuerySource: ordered reversal flips the ORDER BY
+		// `reverse` stays on Queryable: ordered reversal flips the ORDER BY
 		// chain, it is not a positional op.
 		expect(typeof q.reverse).to.equal('function')
-		const local = new DirectQuerySource(arrayUsers, [])
+		const local = new DirectQueryable(arrayUsers, [])
 			.orderBy((u) => u.age)
 			.skipWhile((u) => u.age < 30)
 			.toArray()

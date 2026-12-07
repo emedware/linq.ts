@@ -1,6 +1,6 @@
 import { from as fromArray } from '@linq.ts/core'
 import { expect } from 'chai'
-import type { KnexQuerySource } from '../src/index'
+import type { KnexQueryable } from '../src/index'
 import { arrayUsers, sortRows } from './parity-fixture'
 import { clearQueries, type Department, executedQueries, provider, type User } from './provider'
 
@@ -42,7 +42,7 @@ describe('query-language-parity: composable subqueries', () => {
 		const inner = provider
 			.from<User>('users')
 			.orderBy((u) => u.age)
-			.take(2) as unknown as KnexQuerySource<User>
+			.take(2) as unknown as KnexQueryable<User>
 		const remote = await (provider.from<User>('users').join as unknown as AnyJoin)(
 			inner,
 			(u) => u.department,

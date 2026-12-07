@@ -1,6 +1,6 @@
 # @linq.ts/knex (private)
 
-SQL provider for `linq.ts`: the same `QuerySource` shape as in-memory, lowered to a
+SQL provider for `linq.ts`: the same `Queryable` shape as in-memory, lowered to a
 single parameterized statement per terminal (identifiers → `??`, values → `?` — never
 interpolated). Includes deferred inspection (`toSQL()` / `toQueryPlan()`), cursor
 streaming, the `executedQueries` statement-budget tests, and a SQL-backed CUD
@@ -54,7 +54,7 @@ await trx.commit() // or await trx.rollback()
 
 | File | What it does |
 |---|---|
-| `src/index.ts` | `KnexStore` (`from(tableName)` roots, DB-side `range` / `repeat` / `empty` via recursive CTE), `KnexQuerySource` (full `QuerySource` over one `Knex.QueryBuilder`), `KnexClientRowsQuerySource` (post-client-side-set-op rows). Writes: `KnexTable` (`table(name)` writable roots), `KnexTransaction` (parent owner, transaction connection, commit/rollback, scoped `query`). |
+| `src/index.ts` | `KnexStore` (`from(tableName)` roots, DB-side `range` / `repeat` / `empty` via recursive CTE), `KnexQueryable` (full `Queryable` over one `Knex.QueryBuilder`), `KnexClientRowsQueryable` (post-client-side-set-op rows). Writes: `KnexTable` (`table(name)` writable roots), `KnexTransaction` (parent owner, transaction connection, commit/rollback, scoped `query`). |
 | `src/engine.ts` | `DbValue` IR → parameterized SQL: `toKnexExpr` (total translation), `toKnexWhere` / `toKnexSelect` / `toKnexOrderChain` / `toKnexJoin` / `toKnexGroupBy` / `toKnexGroupJoin` / `toKnexSetOp`, `postProcessKnexQuery` (boolean-marker + `_values` decoding), `KnexQueryState`. |
 
 Boolean columns travel as `CASE WHEN <cond> THEN <true-marker> ELSE <false-marker> END`
@@ -73,7 +73,7 @@ Boolean columns travel as `CASE WHEN <cond> THEN <true-marker> ELSE <false-marke
   bare `… union … order by`). Mixed Knex↔rows materialize client-side (`fromRowsClient`).
   `unionBy` keeps first-per-key via `ROW_NUMBER() OVER (PARTITION BY key)`;
   `intersectBy`/`exceptBy` use `WHERE [NOT] IN (<inner keys subquery>)` — plain-column keys only.
-* **Joins** — `join(innerTable | KnexQuerySource, outerKey, innerKey, result, mode)` with
+* **Joins** — `join(innerTable | KnexQueryable, outerKey, innerKey, result, mode)` with
   `__outer.*` / `__inner.*` scope-qualified columns, aliased inners (`__jN`) and composed
   inners embedded as `(<subquery SQL>) as __sqN`. `groupJoin` is one statement:
   `LEFT JOIN … GROUP BY outer-key`, outers via `MIN()`, `g` aggregates via

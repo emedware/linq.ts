@@ -1,7 +1,7 @@
 /**
  * `@linq.ts/lq` — C#-parity query-comprehension DSL as a tagged template.
  *
- * `lq` is a default-export tag returning a lazy `QuerySource` (no new
+ * `lq` is a default-export tag returning a lazy `Queryable` (no new
  * execution path: the template desugars to existing `where`/`select`/
  * `orderBy`/`join`/`groupBy` calls and inherits both providers unchanged).
  *
@@ -9,7 +9,7 @@
  * node-only code (`plugin.ts`). The build plugin lives in `./plugin` and
  * the editor grammars in `./grammars`.
  */
-import type { QuerySource, WriteOnlyQuerySource } from '@linq.ts/core'
+import type { Queryable, WriteOnlyQueryable } from '@linq.ts/core'
 import { desugar } from './desugar'
 import { parseLqBody } from './parser'
 
@@ -55,7 +55,7 @@ export function validateLqTemplate(strings: TemplateStringsArray, valuesLength: 
  * Common LQ result across read and write templates (task 4.4).
  *
  * One fixed content-independent signature: read templates lower to lazy
- * ordinary query sources, write templates to lazy write-only command
+ * ordinary queryables, write templates to lazy write-only command
  * sources. Query methods (`count`/`toArray`/…) stay universally callable;
  * TypeScript's `Awaited` conservatively expresses a query object or numeric
  * write result. The tag NEVER promises `PromiseLike`, never infers the
@@ -64,7 +64,7 @@ export function validateLqTemplate(strings: TemplateStringsArray, valuesLength: 
  * routes a fresh write source through `Promise.resolve`/async assimilation
  * (that would execute it eagerly); only the consumer's own `await` does.
  */
-export type LqResult<Output> = QuerySource<Output> | WriteOnlyQuerySource<Output>
+export type LqResult<Output> = Queryable<Output> | WriteOnlyQueryable<Output>
 
 function lqTag<Output = unknown>(
 	strings: TemplateStringsArray,

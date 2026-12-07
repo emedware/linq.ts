@@ -407,7 +407,7 @@ describe('knex-crud', () => {
 						source: foreign.from([{ id: 1 }]),
 						match: (target, source) => target.id === (source as { id: number }).id,
 					}),
-				'compatible Knex query source'
+				'compatible Knex queryable'
 			)
 			await expectChildren(before)
 			// Untranslatable match rejects before mutation.

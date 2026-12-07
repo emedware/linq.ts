@@ -184,7 +184,7 @@ describe('lq core (Array)', () => {
 				where(): unknown
 				longCount(): Promise<number>
 			}
-			expect(() => w.where()).to.throw(/not supported on a write-only command/)
+			expect(() => w.where()).to.throw(/not supported on a write-only queryable/)
 			let err: unknown = null
 			try {
 				await w.longCount()
@@ -192,7 +192,7 @@ describe('lq core (Array)', () => {
 				err = e
 			}
 			expect(String((err as Error)?.message ?? err)).to.match(
-				/not supported on a write-only command/
+				/not supported on a write-only queryable/
 			)
 		})
 	})
@@ -346,7 +346,7 @@ describe('lq core (Array)', () => {
 			} catch (e) {
 				err = e
 			}
-			expect(String((err as Error)?.message ?? err)).to.match(/write-only command/)
+			expect(String((err as Error)?.message ?? err)).to.match(/write-only queryable/)
 			expect(target).to.deep.equal([{ id: 1 }])
 		})
 	})

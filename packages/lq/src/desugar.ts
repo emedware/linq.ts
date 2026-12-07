@@ -1,5 +1,5 @@
 /**
- * Desugar a parsed `lq` template to existing `QuerySource` method calls.
+ * Desugar a parsed `lq` template to existing `Queryable` method calls.
  *
  * Design (per design.md):
  *  - fragment reuse via lambda wrapping: each `Expr` becomes
@@ -18,15 +18,15 @@
 
 import {
 	type ATable,
-	assertReadableSource,
+	assertReadableQueryable,
 	from as coreFrom,
 	isTable,
-	isWriteOnlySource,
+	isWriteOnlyQueryable,
 	type PendingWriteOptions,
-	type QuerySource,
-	type QuerySource as QuerySourceShape,
+	type Queryable,
+	type Queryable as QueryableShape,
 	type WriteCommandOptions,
-	WriteOnlyQuerySource,
+	WriteOnlyQueryable,
 } from '@linq.ts/core'
 import {
 	parseBinaryObject,
@@ -305,7 +305,7 @@ function visibleSelectVars(
 }
 
 export interface DesugarPlan<Output> {
-	run(): QuerySource<Output>
+	run(): Queryable<Output>
 	clauseCount: number
 }
 
@@ -411,10 +411,10 @@ function checkWriteSelectObject(
 	}
 }
 
-/** Eager head error when the target is a write-only command source. */
+/** Eager head error when the target is a write-only queryable. */
 function failWriteTargetIsCommand(op: string, targetIdx: number): never {
 	throw new Error(
-		`lq ${op}: write target \${${targetIdx}} is a write-only command source — ` +
+		`lq ${op}: write target \${${targetIdx}} is a write-only queryable — ` +
 			`pass a writable engine root (directCrud(provider).from(...)/table(...)/store(...)) instead.`
 	)
 }
@@ -763,7 +763,7 @@ function validateWriteClauses(
 }
 
 /**
- * Lower a validated write template to a deferred `WriteOnlyQuerySource`.
+ * Lower a validated write template to a deferred `WriteOnlyQueryable`.
  * Construction captures placeholder values once and performs no reads or
  * writes; result modes bind at consumption. The binding re-resolves at
  * execution so transaction ownership is always authoritative.
@@ -814,7 +814,8 @@ function desugarWrite<Output>(body: string, values: unknown[]): DesugarPlan<Outp
 		run() {
 			const targetValue = values[planSpec.targetIdx]
 			const sourceValue = planSpec.sourceIdx >= 0 ? values[planSpec.sourceIdx] : undefined
-			if (isWriteOnlySource(targetValue)) failWriteTargetIsCommand(planSpec.op, planSpec.targetIdx)
+			if (isWriteOnlyQueryable(targetValue))
+				failWriteTargetIsCommand(planSpec.op, planSpec.targetIdx)
 			if (!isTable(targetValue))
 				failWriteTargetNoBinding(planSpec.op, planSpec.targetIdx, targetValue)
 			const pending: PendingWriteOptions = { options: null }
@@ -836,7 +837,7 @@ function scopeVarsOf(spec: { rangeVar: string | null; sourceVar: string | null }
  * Takes NUL-marked fragments (`wheres`, `selectFrag`) plus the placeholder
  * `values` array, validates target/source kinds identically to the runtime
  * tag (write-only rejection, binding requirement, readable-source checks at
- * execution), and returns a lazy single-execution `WriteOnlyQuerySource`.
+ * execution), and returns a lazy single-execution `WriteOnlyQueryable`.
  * Target/source expressions are evaluated once by the caller before invoking
  * this helper; fragment lambdas are built at execution from the marked texts.
  */
@@ -853,8 +854,8 @@ export function constructLqWrite<Output>(args: {
 	wheres: string[]
 	selectFrag: string | null
 	values: unknown[]
-}): WriteOnlyQuerySource<Output> {
-	if (isWriteOnlySource(args.targetValue)) failWriteTargetIsCommand(args.op, args.targetIndex)
+}): WriteOnlyQueryable<Output> {
+	if (isWriteOnlyQueryable(args.targetValue)) failWriteTargetIsCommand(args.op, args.targetIndex)
 	if (!isTable(args.targetValue))
 		failWriteTargetNoBinding(args.op, args.targetIndex, args.targetValue)
 	const planSpec: WritePlanSpec = {
@@ -1070,10 +1071,10 @@ function buildLqMergeWhere(
 
 /**
  * Adapt a source-driven `update`/`delete` source value to the one-shot
- * `QuerySource` the `mergeFrom`/`deleteFrom` commands consume: a single
- * source read per execution. Query sources pass through (their `toArray`
+ * `Queryable` the `mergeFrom`/`deleteFrom` commands consume: a single
+ * source read per execution. Queryables pass through (their `toArray`
  * is called once at dispatch); plain iterables (arrays/sets) get a
- * one-shot memory `QuerySource` so `mergeFrom`/`deleteFrom` treat them
+ * one-shot memory `Queryable` so `mergeFrom`/`deleteFrom` treat them
  * like any other source without a second execution.
  */
 function toMergeSource<Source>(
@@ -1081,21 +1082,21 @@ function toMergeSource<Source>(
 	op: string,
 	sourceIdx: number,
 	sourceVar: string | null
-): QuerySource<Source> {
-	assertReadableSource(sourceValue, `${op} source`)
-	if (sourceValue != null && typeof (sourceValue as QuerySource<Source>).toArray === 'function') {
-		return sourceValue as QuerySource<Source>
+): Queryable<Source> {
+	assertReadableQueryable(sourceValue, `${op} source`)
+	if (sourceValue != null && typeof (sourceValue as Queryable<Source>).toArray === 'function') {
+		return sourceValue as Queryable<Source>
 	}
 	if (
 		sourceValue != null &&
 		typeof (sourceValue as Iterable<Source>)[Symbol.iterator] === 'function' &&
 		typeof sourceValue !== 'string'
 	) {
-		return coreFrom([...(sourceValue as Iterable<Source>)]) as unknown as QuerySource<Source>
+		return coreFrom([...(sourceValue as Iterable<Source>)]) as unknown as Queryable<Source>
 	}
 	void sourceVar
 	throw new Error(
-		`lq ${op}: source \${${sourceIdx}} must be Entry[] | SubQuerySource | QuerySource (got ${describeLqValue(sourceValue)})`
+		`lq ${op}: source \${${sourceIdx}} must be Entry[] | SubQueryable | Queryable (got ${describeLqValue(sourceValue)})`
 	)
 }
 
@@ -1106,7 +1107,7 @@ async function runSourceDrivenUpdate(
 	sourceValue: unknown,
 	options: WriteCommandOptions,
 	writeValues: unknown[]
-): Promise<{ kind: 'mergeFrom'; source: QuerySource<never>; command: Record<string, unknown> }> {
+): Promise<{ kind: 'mergeFrom'; source: Queryable<never>; command: Record<string, unknown> }> {
 	void targetValue
 	void plan
 	const targetVar = plan.rangeVar as string
@@ -1141,7 +1142,7 @@ async function runSourceDrivenDelete(
 	plan: WritePlanSpec,
 	sourceValue: unknown,
 	writeValues: unknown[]
-): Promise<{ kind: 'deleteFrom'; source: QuerySource<never>; command: Record<string, unknown> }> {
+): Promise<{ kind: 'deleteFrom'; source: Queryable<never>; command: Record<string, unknown> }> {
 	const targetVar = plan.rangeVar as string
 	const sourceVar = plan.sourceVar as string
 	const match = buildLqMergeMatch(
@@ -1185,16 +1186,16 @@ async function readLqInsertSource(
 	sourceIdx: number,
 	values: unknown[]
 ): Promise<Record<string, unknown>[]> {
-	assertReadableSource(sourceValue, 'insert source')
+	assertReadableQueryable(sourceValue, 'insert source')
 	// Insertion sources mirror `from()` roots: plain iterables (arrays/sets)
-	// plus query sources with `toArray`. Provider `from()` roots are query
+	// plus queryables with `toArray`. Provider `from()` roots are query
 	// sources, so they flow through the same path.
 	let rows: unknown[]
 	if (
 		sourceValue != null &&
-		typeof (sourceValue as QuerySourceShape<unknown>).toArray === 'function'
+		typeof (sourceValue as QueryableShape<unknown>).toArray === 'function'
 	) {
-		rows = (await (sourceValue as QuerySourceShape<unknown>).toArray()) as unknown[]
+		rows = (await (sourceValue as QueryableShape<unknown>).toArray()) as unknown[]
 	} else if (
 		sourceValue != null &&
 		typeof (sourceValue as Iterable<unknown>)[Symbol.iterator] === 'function' &&
@@ -1203,7 +1204,7 @@ async function readLqInsertSource(
 		rows = [...(sourceValue as Iterable<unknown>)]
 	} else {
 		throw new Error(
-			`lq ${op}: insertion source \${${sourceIdx}} must be Entry[] | SubQuerySource | QuerySource (got ${describeLqValue(sourceValue)})`
+			`lq ${op}: insertion source \${${sourceIdx}} must be Entry[] | SubQueryable | Queryable (got ${describeLqValue(sourceValue)})`
 		)
 	}
 	const inlinedSelect = inlinePlaceholders(selectFrag, values, 1, 'select')
@@ -1246,7 +1247,7 @@ function buildWriteSource<Output>(
 	sourceValue: unknown,
 	pending: PendingWriteOptions,
 	writeValues: unknown[]
-): WriteOnlyQuerySource<Output> {
+): WriteOnlyQueryable<Output> {
 	const isSourceDrivenWrite =
 		(plan.sourceVar !== null && plan.sourceIdx >= 0) || plan.targetKey !== null
 	const runCount = async (): Promise<number> => {
@@ -1256,7 +1257,7 @@ function buildWriteSource<Output>(
 			// Preflight BEFORE any lambda validation or source read: binding
 			// + readability checks and the predicate-free full-table guard
 			// reject without mutation, matching single-target semantics.
-			assertReadableSource(sourceValue, `${plan.op} source`)
+			assertReadableQueryable(sourceValue, `${plan.op} source`)
 			if (plan.wheres.length === 0 && options.allowFullTable !== true)
 				throw new Error(
 					'Empty match selects the whole table: pass { allowFullTable: true } to confirm.'
@@ -1312,7 +1313,7 @@ function buildWriteSource<Output>(
 			)
 		}
 		if (isSourceDrivenWrite && (plan.op === 'update' || plan.op === 'delete')) {
-			assertReadableSource(sourceValue, `${plan.op} source`)
+			assertReadableQueryable(sourceValue, `${plan.op} source`)
 			if (plan.wheres.length === 0 && options.allowFullTable !== true)
 				throw new Error(
 					'Empty match selects the whole table: pass { allowFullTable: true } to confirm.'
@@ -1372,7 +1373,7 @@ function buildWriteSource<Output>(
 			rows: records,
 		} as never) as unknown as Promise<readonly Output[]>
 	}
-	return new WriteOnlyQuerySource<Output>(
+	return new WriteOnlyQueryable<Output>(
 		{ runCount, runRows },
 		{ owner: {}, pendingWriteOptions: pending }
 	)
@@ -1862,7 +1863,7 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
 		run() {
 			const baseOp = ops.find((o) => o.type === 'base') as unknown as { srcIdx: number } | undefined
 			const base = baseOp ? values[baseOp.srcIdx] : undefined
-			return executeOps(base, ops, values, lets) as QuerySource<Output>
+			return executeOps(base, ops, values, lets) as Queryable<Output>
 		},
 	}
 }
@@ -2589,14 +2590,14 @@ function executeOps(
 			scope = [op.rangeVar as string]
 			if (Array.isArray(v)) {
 				current = fromRows(v)
-			} else if (isQuerySource(v)) {
+			} else if (isQueryable(v)) {
 				current = v
 			} else {
 				fail(
 					clauseIndex,
 					'from',
 					text,
-					`source \${${srcIdx}} must be Entry[] | SubQuerySource | QuerySource (got ${describeValue(v)})`
+					`source \${${srcIdx}} must be Entry[] | SubQueryable | Queryable (got ${describeValue(v)})`
 				)
 			}
 			continue
@@ -3101,7 +3102,7 @@ function describeValue(v: unknown): string {
 	return typeof v
 }
 
-function isQuerySource(v: unknown): boolean {
+function isQueryable(v: unknown): boolean {
 	if (v === null || typeof v !== 'object') return false
 	const r = v as Record<string, unknown>
 	return (
@@ -3147,7 +3148,7 @@ function callSelectMany(
 	text: string
 ): unknown {
 	try {
-		const sync = (current as { syncSource?: unknown }).syncSource ?? current
+		const sync = (current as { syncQueryable?: unknown }).syncQueryable ?? current
 		return (sync as Record<string, (...a: unknown[]) => unknown>).selectMany(lambda as never)
 	} catch (e) {
 		throw wrapParseError(e, clauseIndex, 'from', text)
@@ -3190,12 +3191,12 @@ function callGroupJoin(
 function normalizeJoinInner(innerVal: unknown, clauseIndex: number, text: string): unknown {
 	if (typeof innerVal === 'string') return innerVal
 	if (Array.isArray(innerVal)) return innerVal
-	if (isQuerySource(innerVal)) return innerVal
+	if (isQueryable(innerVal)) return innerVal
 	fail(
 		clauseIndex,
 		'join',
 		text,
-		`join source must be Entry[] | table-name | QuerySource (got ${describeValue(innerVal)})`
+		`join source must be Entry[] | table-name | Queryable (got ${describeValue(innerVal)})`
 	)
 	throw new Error('unreachable')
 }

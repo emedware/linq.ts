@@ -7,7 +7,7 @@ Arbitrary query composition over subqueries so joins and set ops nest like IQuer
 ## Requirements
 
 ### Requirement: Subquery-backed join inners
-The system SHALL accept any `KnexQuerySource` (filtered, ordered, paged, joined, grouped) as a join inner by embedding its built query as an aliased subquery, qualifying `__outer/__inner` scope at every depth.
+The system SHALL accept any `KnexQueryable` (filtered, ordered, paged, joined, grouped) as a join inner by embedding its built query as an aliased subquery, qualifying `__outer/__inner` scope at every depth.
 
 #### Scenario: Join of filtered inner
 - **WHEN** joining `users` to `orders.where(o => o.total > 100).take(10)` on userId

@@ -1,6 +1,6 @@
 # @linq.ts/idb (private)
 
-Browser-first IndexedDB provider for `linq.ts`: the same `QuerySource` surface as in-memory/Knex, over one object store.
+Browser-first IndexedDB provider for `linq.ts`: the same `Queryable` surface as in-memory/Knex, over one object store.
 
 ```ts
 import 'fake-indexeddb/auto' // Node tests only; browsers ship indexedDB natively

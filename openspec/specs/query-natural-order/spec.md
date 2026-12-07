@@ -7,7 +7,7 @@ Selector-free natural ordering for scalar sequences, mirroring .NET `Order()` / 
 ## Requirements
 
 ### Requirement: Order without selector
-The system SHALL provide `order()` and `orderDescending()` on `QuerySource`/`SubQuerySource` with no arguments, sorting scalar elements by JS natural `<`/`>` order (numbers numeric, strings lexicographic).
+The system SHALL provide `order()` and `orderDescending()` on `Queryable`/`SubQueryable` with no arguments, sorting scalar elements by JS natural `<`/`>` order (numbers numeric, strings lexicographic).
 
 #### Scenario: Scalar sort both directions
 - **WHEN** running `from([3,1,2]).order().toArray()` and `from([1,2,3]).orderDescending().toArray()`

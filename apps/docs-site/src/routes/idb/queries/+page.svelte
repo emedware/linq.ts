@@ -37,7 +37,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <h2 class="text-2xl font-bold mt-8">Ordering & paging</h2>
 <p class="py-2 opacity-80 text-sm">
-	<code>orderBy</code> / <code>thenBy</code> / <code>skip</code> / <code>take</code> apply client-side over the cursor stream — there is no server-side sort. <code>reverse()</code> without a preceding <code>orderBy</code> throws: order explicitly first or materialize with <code>toArray()</code>. Joining by store name is rejected — pass a <code>QuerySource</code>, an iterable, or the rows from another store query first.
+	<code>orderBy</code> / <code>thenBy</code> / <code>skip</code> / <code>take</code> apply client-side over the cursor stream — there is no server-side sort. <code>reverse()</code> without a preceding <code>orderBy</code> throws: order explicitly first or materialize with <code>toArray()</code>. Joining by store name is rejected — pass a <code>Queryable</code>, an iterable, or the rows from another store query first.
 </p>
 
 <h2 class="text-2xl font-bold mt-8">Streaming</h2>

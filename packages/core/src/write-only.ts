@@ -1,23 +1,16 @@
-import type {
-	Await,
-	IterableRoot,
-	JoinKind,
-	Predicate,
-	QuerySource,
-	SyncQuerySource,
-} from './query'
+import type { Await, IterableRoot, JoinKind, Predicate, Queryable, SyncQueryable } from './query'
 
 /**
  * Shared marker identifying deferred write commands. A class carries the
- * marker by defining this property (or symbol key) — the {@link isWriteOnlySource}
- * probe and {@link assertReadableSource} guard consult the marker rather than
+ * marker by defining this property (or symbol key) — the {@link isWriteOnlyQueryable}
+ * probe and {@link assertReadableQueryable} guard consult the marker rather than
  * `instanceof`, so imported/generated bundles and provider wrappers cooperate
  * across module copies.
  *
  * Third-party read sources simply lack the marker and keep existing behavior.
- * Regular `QuerySource` implementations MUST NOT define it.
+ * Regular `Queryable` implementations MUST NOT define it.
  */
-export const WRITE_ONLY_SOURCE = Symbol.for('linq.ts/write-only-source')
+export const WRITE_ONLY_QUERYABLE = Symbol.for('linq.ts/write-only-source')
 
 /** Result mode selected by the first supported terminal on a write source. */
 export type WriteResultMode = 'count' | 'rows'
@@ -114,12 +107,12 @@ export interface WriteExecutor<Entry, Async extends boolean = true> {
  * or at dispatch when the provider reports them unsupported.
  */
 export function writeOptions<Entry>(
-	source: QuerySource<Entry> | WriteOnlyQuerySource<Entry>,
+	source: Queryable<Entry> | WriteOnlyQueryable<Entry>,
 	options: WriteCommandOptions
-): WriteOnlyQuerySource<Entry> {
-	if (!isWriteOnlySource(source) || !(source instanceof WriteOnlyQuerySource)) {
+): WriteOnlyQueryable<Entry> {
+	if (!isWriteOnlyQueryable(source) || !(source instanceof WriteOnlyQueryable)) {
 		throw new Error(
-			`writeOptions() requires a pending write-only command source ` +
+			`writeOptions() requires a pending write-only queryable ` +
 				`(lq update/delete/insert result); read sources and completed shapes are not configurable.`
 		)
 	}
@@ -130,9 +123,9 @@ export function writeOptions<Entry>(
 /**
  * Whether `value` is a deferred write command (marker probe, not `instanceof`).
  */
-export function isWriteOnlySource(value: unknown): boolean {
+export function isWriteOnlyQueryable(value: unknown): boolean {
 	if (value == null || (typeof value !== 'object' && typeof value !== 'function')) return false
-	const marker = (value as Record<PropertyKey, unknown>)[WRITE_ONLY_SOURCE]
+	const marker = (value as Record<PropertyKey, unknown>)[WRITE_ONLY_QUERYABLE]
 	// Direct marker (own or inherited) wins.
 	if (marker === true) return true
 	if (marker !== undefined) return false
@@ -142,17 +135,17 @@ export function isWriteOnlySource(value: unknown): boolean {
 
 /**
  * Reject write-only sources at any read/source ingestion boundary. Runs
- * before structural `QuerySource` detection, iterable probes, automatic
+ * before structural `Queryable` detection, iterable probes, automatic
  * materialization, or empty-source short circuits.
  *
  * @param source - candidate source about to be consumed
  * @param op - operator name used in the thrown message (e.g. `'from'`)
  * @throws when `source` carries the write-only marker (fresh or completed)
  */
-export function assertReadableSource(source: unknown, op: string): void {
-	if (isWriteOnlySource(source)) {
+export function assertReadableQueryable(source: unknown, op: string): void {
+	if (isWriteOnlyQueryable(source)) {
 		throw new Error(
-			`${op}() does not accept a write-only command source: ` +
+			`${op}() does not accept a write-only queryable: ` +
 				`commands execute once via count()/toArray()/await, and their ` +
 				`cached results (if any) cannot feed another query. ` +
 				`Materialize rows explicitly (await cmd.toArray()) and pass the array instead.`
@@ -176,7 +169,7 @@ export function cloneSnapshot<Entry>(row: Entry): Entry {
 }
 
 /**
- * Deferred write command implementing the public {@link QuerySource} surface.
+ * Deferred write command implementing the public {@link Queryable} surface.
  *
  * Lifecycle: `idle` → (`running` + chosen mode) → `completed` | `failed`.
  * One instance executes at most once: the mode and pending promise are
@@ -195,13 +188,13 @@ export function cloneSnapshot<Entry>(row: Entry): Entry {
  * `await cmd`, `Promise.resolve(cmd)`, async returns, and `Promise.all` all
  * share count-mode execution.
  *
- * All other `QuerySource` members throw unsupported-operation errors without
+ * All other `Queryable` members throw unsupported-operation errors without
  * consuming the instance or selecting a mode (see task 1.3).
  */
-export class WriteOnlyQuerySource<Entry> implements QuerySource<Entry> {
-	/** Capability marker (see {@link WRITE_ONLY_SOURCE}). */
-	readonly [WRITE_ONLY_SOURCE] = true as const
-	/** Type-only entry witness shared with query sources. */
+export class WriteOnlyQueryable<Entry> implements Queryable<Entry> {
+	/** Capability marker (see {@link WRITE_ONLY_QUERYABLE}). */
+	readonly [WRITE_ONLY_QUERYABLE] = true as const
+	/** Type-only entry witness shared with queryables. */
 	readonly entry?: Entry
 	/** Opaque provider provenance for the owning root/executor. */
 	readonly owner: object
@@ -260,7 +253,7 @@ export class WriteOnlyQuerySource<Entry> implements QuerySource<Entry> {
 
 	private unsupported(op: string): never {
 		throw new Error(
-			`${op} is not supported on a write-only command source: ` +
+			`${op} is not supported on a write-only queryable: ` +
 				`consume it with count(), toArray(), or await (affected count).`
 		)
 	}
@@ -303,7 +296,7 @@ export class WriteOnlyQuerySource<Entry> implements QuerySource<Entry> {
 		if (mode === 'rows' && this.rowsResult !== null) return Promise.resolve(this.rowsResult)
 		if (mode === 'count' && this.rowsResult !== null) return Promise.resolve(this.rowsResult.length)
 		throw new Error(
-			`toArray() after count() is not supported on a write-only command source: ` +
+			`toArray() after count() is not supported on a write-only queryable: ` +
 				`count mode captures no row snapshots. Consume a new command for rows.`
 		)
 	}
@@ -312,7 +305,7 @@ export class WriteOnlyQuerySource<Entry> implements QuerySource<Entry> {
 		if (this.mode === 'count' && mode === 'rows') {
 			return (this.pending as Promise<number>).then(() => {
 				throw new Error(
-					`toArray() after count() is not supported on a write-only command source: ` +
+					`toArray() after count() is not supported on a write-only queryable: ` +
 						`count mode captures no row snapshots. Consume a new command for rows.`
 				)
 			})
@@ -327,7 +320,7 @@ export class WriteOnlyQuerySource<Entry> implements QuerySource<Entry> {
 	count(predicate?: Predicate<Entry>): Promise<number> {
 		if (predicate !== undefined) {
 			throw new Error(
-				`count(predicate) is not supported on a write-only command source: ` +
+				`count(predicate) is not supported on a write-only queryable: ` +
 					`the command already counted its affected rows; pass no predicate.`
 			)
 		}
@@ -344,7 +337,7 @@ export class WriteOnlyQuerySource<Entry> implements QuerySource<Entry> {
 		return out.then((rows) => {
 			if (typeof rows === 'number') {
 				throw new Error(
-					`toArray() after count() is not supported on a write-only command source: ` +
+					`toArray() after count() is not supported on a write-only queryable: ` +
 						`count mode captures no row snapshots. Consume a new command for rows.`
 				)
 			}
@@ -359,7 +352,7 @@ export class WriteOnlyQuerySource<Entry> implements QuerySource<Entry> {
 	 *
 	 * Intentional thenable (see `noThenProperty` suppression rationale below).
 	 */
-	// biome-ignore lint/suspicious/noThenProperty: WriteOnlyQuerySource is intentionally thenable — await-as-count is the specified result surface (spec: write-only-query-source "Awaitable write-only source").
+	// biome-ignore lint/suspicious/noThenProperty: WriteOnlyQueryable is intentionally thenable — await-as-count is the specified result surface (spec: write-only-query-source "Awaitable write-only queryable").
 	then<TResult1 = number, TResult2 = never>(
 		onfulfilled?: ((value: number) => TResult1 | PromiseLike<TResult1>) | null,
 		onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
@@ -367,11 +360,11 @@ export class WriteOnlyQuerySource<Entry> implements QuerySource<Entry> {
 		return this.count().then(onfulfilled, onrejected)
 	}
 
-	// -- Unsupported QuerySource members: throw without consuming or selecting a mode. --
-	where(_predicate: Predicate<Entry>): QuerySource<Entry> {
+	// -- Unsupported Queryable members: throw without consuming or selecting a mode. --
+	where(_predicate: Predicate<Entry>): Queryable<Entry> {
 		return this.unsupported('where')
 	}
-	select<Output>(_selector: (entry: Entry) => Output): QuerySource<Output> {
+	select<Output>(_selector: (entry: Entry) => Output): Queryable<Output> {
 		return this.unsupported('select')
 	}
 	first(_predicate?: Predicate<Entry>): Promise<Entry> {
@@ -410,103 +403,103 @@ export class WriteOnlyQuerySource<Entry> implements QuerySource<Entry> {
 	contains(_value: Entry): Promise<boolean> {
 		throw this.unsupported('contains')
 	}
-	sequenceEqual(_other: QuerySource<Entry> | IterableRoot<Entry>): Promise<boolean> {
+	sequenceEqual(_other: Queryable<Entry> | IterableRoot<Entry>): Promise<boolean> {
 		throw this.unsupported('sequenceEqual')
 	}
 	unionBy<Key>(
-		_other: QuerySource<Entry> | IterableRoot<Entry>,
+		_other: Queryable<Entry> | IterableRoot<Entry>,
 		_keySelector: (entry: Entry) => Key
-	): QuerySource<Entry> {
+	): Queryable<Entry> {
 		return this.unsupported('unionBy')
 	}
-	intersect(_other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
+	intersect(_other: Queryable<Entry> | IterableRoot<Entry>): Queryable<Entry> {
 		return this.unsupported('intersect')
 	}
 	intersectBy<Key>(
-		_other: QuerySource<Entry> | IterableRoot<Entry>,
+		_other: Queryable<Entry> | IterableRoot<Entry>,
 		_keySelector: (entry: Entry) => Key
-	): QuerySource<Entry> {
+	): Queryable<Entry> {
 		return this.unsupported('intersectBy')
 	}
-	except(_other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
+	except(_other: Queryable<Entry> | IterableRoot<Entry>): Queryable<Entry> {
 		return this.unsupported('except')
 	}
 	exceptBy<Key>(
-		_other: QuerySource<Entry> | IterableRoot<Entry>,
+		_other: Queryable<Entry> | IterableRoot<Entry>,
 		_keySelector: (entry: Entry) => Key
-	): QuerySource<Entry> {
+	): Queryable<Entry> {
 		return this.unsupported('exceptBy')
 	}
-	distinctBy<Key>(_keySelector: (entry: Entry) => Key): QuerySource<Entry> {
+	distinctBy<Key>(_keySelector: (entry: Entry) => Key): Queryable<Entry> {
 		return this.unsupported('distinctBy')
 	}
-	concat(_other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
+	concat(_other: Queryable<Entry> | IterableRoot<Entry>): Queryable<Entry> {
 		return this.unsupported('concat')
 	}
-	union(_other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
+	union(_other: Queryable<Entry> | IterableRoot<Entry>): Queryable<Entry> {
 		return this.unsupported('union')
 	}
 	groupJoin<Inner, Key, Result>(
-		_inner: QuerySource<Inner> | IterableRoot<Inner>,
+		_inner: Queryable<Inner> | IterableRoot<Inner>,
 		_outerKey: (entry: Entry) => Key,
 		_innerKey: (inner: Inner) => Key,
-		_result: (outer: Entry, group: SyncQuerySource<Inner>) => Result
-	): QuerySource<Result> {
+		_result: (outer: Entry, group: SyncQueryable<Inner>) => Result
+	): Queryable<Result> {
 		return this.unsupported('groupJoin')
 	}
-	orderBy(_selector: (entry: Entry) => unknown): QuerySource<Entry> {
+	orderBy(_selector: (entry: Entry) => unknown): Queryable<Entry> {
 		return this.unsupported('orderBy')
 	}
-	orderByDescending(_selector: (entry: Entry) => unknown): QuerySource<Entry> {
+	orderByDescending(_selector: (entry: Entry) => unknown): Queryable<Entry> {
 		return this.unsupported('orderByDescending')
 	}
-	thenBy(_selector: (entry: Entry) => unknown): QuerySource<Entry> {
+	thenBy(_selector: (entry: Entry) => unknown): Queryable<Entry> {
 		return this.unsupported('thenBy')
 	}
-	thenByDescending(_selector: (entry: Entry) => unknown): QuerySource<Entry> {
+	thenByDescending(_selector: (entry: Entry) => unknown): Queryable<Entry> {
 		return this.unsupported('thenByDescending')
 	}
-	skip(_n: number): QuerySource<Entry> {
+	skip(_n: number): Queryable<Entry> {
 		return this.unsupported('skip')
 	}
-	take(_n: number): QuerySource<Entry> {
+	take(_n: number): Queryable<Entry> {
 		return this.unsupported('take')
 	}
-	distinct(): QuerySource<Entry> {
+	distinct(): Queryable<Entry> {
 		return this.unsupported('distinct')
 	}
 	join<Inner, Key, Result>(
-		_inner: QuerySource<Inner> | IterableRoot<Inner>,
+		_inner: Queryable<Inner> | IterableRoot<Inner>,
 		_outerKey: (entry: Entry) => Key,
 		_innerKey: (inner: Inner) => Key,
 		_result: (outer: Entry, inner: Inner | null) => Result,
 		_mode?: JoinKind
-	): QuerySource<Result> {
+	): Queryable<Result> {
 		return this.unsupported('join')
 	}
 	groupBy<Key, Result>(
 		_keySelector: (entry: Entry) => Key,
-		_resultSelector: (key: Key, entries: SyncQuerySource<Entry>) => Result
-	): QuerySource<Result> {
+		_resultSelector: (key: Key, entries: SyncQueryable<Entry>) => Result
+	): Queryable<Result> {
 		return this.unsupported('groupBy')
 	}
 	aggregateBy<Key, Acc>(
 		_keySelector: (entry: Entry) => Key,
 		_seed: Acc,
 		_func: (acc: Acc, entry: Entry) => Acc
-	): QuerySource<{ key: Key; value: Acc }> {
+	): Queryable<{ key: Key; value: Acc }> {
 		return this.unsupported('aggregateBy')
 	}
-	defaultIfEmpty(_dft?: Entry): QuerySource<Entry> {
+	defaultIfEmpty(_dft?: Entry): Queryable<Entry> {
 		return this.unsupported('defaultIfEmpty')
 	}
-	order(): QuerySource<Entry> {
+	order(): Queryable<Entry> {
 		return this.unsupported('order')
 	}
-	orderDescending(): QuerySource<Entry> {
+	orderDescending(): Queryable<Entry> {
 		return this.unsupported('orderDescending')
 	}
-	countBy<Key>(_keySelector: (entry: Entry) => Key): QuerySource<{ key: Key; count: number }> {
+	countBy<Key>(_keySelector: (entry: Entry) => Key): Queryable<{ key: Key; count: number }> {
 		return this.unsupported('countBy')
 	}
 	toDictionary<Key, Element = Entry>(
@@ -527,10 +520,10 @@ export class WriteOnlyQuerySource<Entry> implements QuerySource<Entry> {
 	toList(): Promise<Entry[]> {
 		throw this.unsupported('toList')
 	}
-	cast<Output>(_fn: (entry: Entry) => Output): QuerySource<Output> {
+	cast<Output>(_fn: (entry: Entry) => Output): Queryable<Output> {
 		return this.unsupported('cast')
 	}
-	ofType<Output extends Entry>(_guard: (entry: Entry) => entry is Output): QuerySource<Output> {
+	ofType<Output extends Entry>(_guard: (entry: Entry) => entry is Output): Queryable<Output> {
 		return this.unsupported('ofType')
 	}
 	longCount(_predicate?: Predicate<Entry>): Promise<number> {
@@ -585,17 +578,17 @@ export class WriteOnlyQuerySource<Entry> implements QuerySource<Entry> {
 }
 
 /**
- * Synchronous counterpart of `WriteOnlyQuerySource` implementing the
- * `SyncQuerySource` surface with the same count/rows single-execution
+ * Synchronous counterpart of `WriteOnlyQueryable` implementing the
+ * `SyncQueryable` surface with the same count/rows single-execution
  * state machine (mode selection, single execution, rows-then-count reuse,
  * count-then-rows rejection, failure retention). Only the effect edge
  * differs: terminals run the `WriteExecutor<Entry, false>` synchronously
  * instead of joining a promise. Sync sources are deliberately non-thenable.
  */
-export class SyncWriteOnlyQuerySource<Entry> implements SyncQuerySource<Entry> {
-	/** Capability marker (see {@link WRITE_ONLY_SOURCE}). */
-	readonly [WRITE_ONLY_SOURCE] = true as const
-	/** Type-only entry witness shared with query sources. */
+export class SyncWriteOnlyQueryable<Entry> implements SyncQueryable<Entry> {
+	/** Capability marker (see {@link WRITE_ONLY_QUERYABLE}). */
+	readonly [WRITE_ONLY_QUERYABLE] = true as const
+	/** Type-only entry witness shared with queryables. */
 	readonly entry?: Entry
 	/** Opaque provider provenance for the owning root/executor. */
 	readonly owner: object
@@ -643,7 +636,7 @@ export class SyncWriteOnlyQuerySource<Entry> implements SyncQuerySource<Entry> {
 	}
 	private unsupported(op: string): never {
 		throw new Error(
-			`${op} is not supported on a write-only command source: ` +
+			`${op} is not supported on a write-only queryable: ` +
 				`consume it with count() or toArray() (affected count/rows).`
 		)
 	}
@@ -676,7 +669,7 @@ export class SyncWriteOnlyQuerySource<Entry> implements SyncQuerySource<Entry> {
 		if (mode === 'rows' && this.rowsResult !== null) return this.rowsResult
 		if (mode === 'count' && this.rowsResult !== null) return this.rowsResult.length
 		throw new Error(
-			`toArray() after count() is not supported on a write-only command source: ` +
+			`toArray() after count() is not supported on a write-only queryable: ` +
 				`count mode captures no row snapshots. Consume a new command for rows.`
 		)
 	}
@@ -684,7 +677,7 @@ export class SyncWriteOnlyQuerySource<Entry> implements SyncQuerySource<Entry> {
 	count(predicate?: Predicate<Entry>): number {
 		if (predicate !== undefined) {
 			throw new Error(
-				`count(predicate) is not supported on a write-only command source: ` +
+				`count(predicate) is not supported on a write-only queryable: ` +
 					`the command already counted its affected rows; pass no predicate.`
 			)
 		}
@@ -697,53 +690,53 @@ export class SyncWriteOnlyQuerySource<Entry> implements SyncQuerySource<Entry> {
 		const out = this.dispatch('rows')
 		if (typeof out === 'number') {
 			throw new Error(
-				`toArray() after count() is not supported on a write-only command source: ` +
+				`toArray() after count() is not supported on a write-only queryable: ` +
 					`count mode captures no row snapshots. Consume a new command for rows.`
 			)
 		}
 		// Detach on serve: caller mutation must not corrupt the cache.
 		return (out as readonly Entry[]).map(cloneSnapshot)
 	}
-	// -- Unsupported SyncQuerySource members: throw without consuming or selecting a mode. --
-	where(_predicate: Predicate<Entry>): SyncQuerySource<Entry> {
+	// -- Unsupported SyncQueryable members: throw without consuming or selecting a mode. --
+	where(_predicate: Predicate<Entry>): SyncQueryable<Entry> {
 		return this.unsupported('where')
 	}
-	select<Output>(_selector: (entry: Entry) => Output): SyncQuerySource<Output> {
+	select<Output>(_selector: (entry: Entry) => Output): SyncQueryable<Output> {
 		return this.unsupported('select')
 	}
-	reverse(): SyncQuerySource<Entry> {
+	reverse(): SyncQueryable<Entry> {
 		return this.unsupported('reverse')
 	}
-	append(_entry: Entry): SyncQuerySource<Entry> {
+	append(_entry: Entry): SyncQueryable<Entry> {
 		return this.unsupported('append')
 	}
-	prepend(_entry: Entry): SyncQuerySource<Entry> {
+	prepend(_entry: Entry): SyncQueryable<Entry> {
 		return this.unsupported('prepend')
 	}
-	skipWhile(_predicate: Predicate<Entry>): SyncQuerySource<Entry> {
+	skipWhile(_predicate: Predicate<Entry>): SyncQueryable<Entry> {
 		return this.unsupported('skipWhile')
 	}
-	takeWhile(_predicate: Predicate<Entry>): SyncQuerySource<Entry> {
+	takeWhile(_predicate: Predicate<Entry>): SyncQueryable<Entry> {
 		return this.unsupported('takeWhile')
 	}
-	skipLast(_n: number): SyncQuerySource<Entry> {
+	skipLast(_n: number): SyncQueryable<Entry> {
 		return this.unsupported('skipLast')
 	}
-	takeLast(_n: number): SyncQuerySource<Entry> {
+	takeLast(_n: number): SyncQueryable<Entry> {
 		return this.unsupported('takeLast')
 	}
-	chunk(_size: number): SyncQuerySource<Entry[]> {
+	chunk(_size: number): SyncQueryable<Entry[]> {
 		return this.unsupported('chunk')
 	}
 	zip<Other, Result>(
-		_other: SyncQuerySource<Other> | IterableRoot<Other>,
+		_other: SyncQueryable<Other> | IterableRoot<Other>,
 		_selector: (a: Entry, b: Other) => Result
-	): SyncQuerySource<Result> {
+	): SyncQueryable<Result> {
 		return this.unsupported('zip')
 	}
 	selectMany<Output>(
-		_selector: (entry: Entry) => SyncQuerySource<Output> | Output[] | Iterable<Output>
-	): SyncQuerySource<Output> {
+		_selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
+	): SyncQueryable<Output> {
 		return this.unsupported('selectMany')
 	}
 
@@ -780,103 +773,103 @@ export class SyncWriteOnlyQuerySource<Entry> implements SyncQuerySource<Entry> {
 	contains(_value: Entry): boolean {
 		throw this.unsupported('contains')
 	}
-	sequenceEqual(_other: SyncQuerySource<Entry> | IterableRoot<Entry>): boolean {
+	sequenceEqual(_other: SyncQueryable<Entry> | IterableRoot<Entry>): boolean {
 		throw this.unsupported('sequenceEqual')
 	}
 	unionBy<Key>(
-		_other: SyncQuerySource<Entry> | IterableRoot<Entry>,
+		_other: SyncQueryable<Entry> | IterableRoot<Entry>,
 		_keySelector: (entry: Entry) => Key
-	): SyncQuerySource<Entry> {
+	): SyncQueryable<Entry> {
 		return this.unsupported('unionBy')
 	}
-	intersect(_other: SyncQuerySource<Entry> | IterableRoot<Entry>): SyncQuerySource<Entry> {
+	intersect(_other: SyncQueryable<Entry> | IterableRoot<Entry>): SyncQueryable<Entry> {
 		return this.unsupported('intersect')
 	}
 	intersectBy<Key>(
-		_other: SyncQuerySource<Entry> | IterableRoot<Entry>,
+		_other: SyncQueryable<Entry> | IterableRoot<Entry>,
 		_keySelector: (entry: Entry) => Key
-	): SyncQuerySource<Entry> {
+	): SyncQueryable<Entry> {
 		return this.unsupported('intersectBy')
 	}
-	except(_other: SyncQuerySource<Entry> | IterableRoot<Entry>): SyncQuerySource<Entry> {
+	except(_other: SyncQueryable<Entry> | IterableRoot<Entry>): SyncQueryable<Entry> {
 		return this.unsupported('except')
 	}
 	exceptBy<Key>(
-		_other: SyncQuerySource<Entry> | IterableRoot<Entry>,
+		_other: SyncQueryable<Entry> | IterableRoot<Entry>,
 		_keySelector: (entry: Entry) => Key
-	): SyncQuerySource<Entry> {
+	): SyncQueryable<Entry> {
 		return this.unsupported('exceptBy')
 	}
-	distinctBy<Key>(_keySelector: (entry: Entry) => Key): SyncQuerySource<Entry> {
+	distinctBy<Key>(_keySelector: (entry: Entry) => Key): SyncQueryable<Entry> {
 		return this.unsupported('distinctBy')
 	}
-	concat(_other: SyncQuerySource<Entry> | IterableRoot<Entry>): SyncQuerySource<Entry> {
+	concat(_other: SyncQueryable<Entry> | IterableRoot<Entry>): SyncQueryable<Entry> {
 		return this.unsupported('concat')
 	}
-	union(_other: SyncQuerySource<Entry> | IterableRoot<Entry>): SyncQuerySource<Entry> {
+	union(_other: SyncQueryable<Entry> | IterableRoot<Entry>): SyncQueryable<Entry> {
 		return this.unsupported('union')
 	}
 	groupJoin<Inner, Key, Result>(
-		_inner: SyncQuerySource<Inner> | IterableRoot<Inner>,
+		_inner: SyncQueryable<Inner> | IterableRoot<Inner>,
 		_outerKey: (entry: Entry) => Key,
 		_innerKey: (inner: Inner) => Key,
-		_result: (outer: Entry, group: SyncQuerySource<Inner>) => Result
-	): SyncQuerySource<Result> {
+		_result: (outer: Entry, group: SyncQueryable<Inner>) => Result
+	): SyncQueryable<Result> {
 		return this.unsupported('groupJoin')
 	}
-	orderBy(_selector: (entry: Entry) => unknown): SyncQuerySource<Entry> {
+	orderBy(_selector: (entry: Entry) => unknown): SyncQueryable<Entry> {
 		return this.unsupported('orderBy')
 	}
-	orderByDescending(_selector: (entry: Entry) => unknown): SyncQuerySource<Entry> {
+	orderByDescending(_selector: (entry: Entry) => unknown): SyncQueryable<Entry> {
 		return this.unsupported('orderByDescending')
 	}
-	thenBy(_selector: (entry: Entry) => unknown): SyncQuerySource<Entry> {
+	thenBy(_selector: (entry: Entry) => unknown): SyncQueryable<Entry> {
 		return this.unsupported('thenBy')
 	}
-	thenByDescending(_selector: (entry: Entry) => unknown): SyncQuerySource<Entry> {
+	thenByDescending(_selector: (entry: Entry) => unknown): SyncQueryable<Entry> {
 		return this.unsupported('thenByDescending')
 	}
-	skip(_n: number): SyncQuerySource<Entry> {
+	skip(_n: number): SyncQueryable<Entry> {
 		return this.unsupported('skip')
 	}
-	take(_n: number): SyncQuerySource<Entry> {
+	take(_n: number): SyncQueryable<Entry> {
 		return this.unsupported('take')
 	}
-	distinct(): SyncQuerySource<Entry> {
+	distinct(): SyncQueryable<Entry> {
 		return this.unsupported('distinct')
 	}
 	join<Inner, Key, Result>(
-		_inner: SyncQuerySource<Inner> | IterableRoot<Inner>,
+		_inner: SyncQueryable<Inner> | IterableRoot<Inner>,
 		_outerKey: (entry: Entry) => Key,
 		_innerKey: (inner: Inner) => Key,
 		_result: (outer: Entry, inner: Inner | null) => Result,
 		_mode?: JoinKind
-	): SyncQuerySource<Result> {
+	): SyncQueryable<Result> {
 		return this.unsupported('join')
 	}
 	groupBy<Key, Result>(
 		_keySelector: (entry: Entry) => Key,
-		_resultSelector: (key: Key, entries: SyncQuerySource<Entry>) => Result
-	): SyncQuerySource<Result> {
+		_resultSelector: (key: Key, entries: SyncQueryable<Entry>) => Result
+	): SyncQueryable<Result> {
 		return this.unsupported('groupBy')
 	}
 	aggregateBy<Key, Acc>(
 		_keySelector: (entry: Entry) => Key,
 		_seed: Acc,
 		_func: (acc: Acc, entry: Entry) => Acc
-	): SyncQuerySource<{ key: Key; value: Acc }> {
+	): SyncQueryable<{ key: Key; value: Acc }> {
 		return this.unsupported('aggregateBy')
 	}
-	defaultIfEmpty(_dft?: Entry): SyncQuerySource<Entry> {
+	defaultIfEmpty(_dft?: Entry): SyncQueryable<Entry> {
 		return this.unsupported('defaultIfEmpty')
 	}
-	order(): SyncQuerySource<Entry> {
+	order(): SyncQueryable<Entry> {
 		return this.unsupported('order')
 	}
-	orderDescending(): SyncQuerySource<Entry> {
+	orderDescending(): SyncQueryable<Entry> {
 		return this.unsupported('orderDescending')
 	}
-	countBy<Key>(_keySelector: (entry: Entry) => Key): SyncQuerySource<{ key: Key; count: number }> {
+	countBy<Key>(_keySelector: (entry: Entry) => Key): SyncQueryable<{ key: Key; count: number }> {
 		return this.unsupported('countBy')
 	}
 	toDictionary<Key, Element = Entry>(
@@ -897,10 +890,10 @@ export class SyncWriteOnlyQuerySource<Entry> implements SyncQuerySource<Entry> {
 	toList(): Entry[] {
 		throw this.unsupported('toList')
 	}
-	cast<Output>(_fn: (entry: Entry) => Output): SyncQuerySource<Output> {
+	cast<Output>(_fn: (entry: Entry) => Output): SyncQueryable<Output> {
 		return this.unsupported('cast')
 	}
-	ofType<Output extends Entry>(_guard: (entry: Entry) => entry is Output): SyncQuerySource<Output> {
+	ofType<Output extends Entry>(_guard: (entry: Entry) => entry is Output): SyncQueryable<Output> {
 		return this.unsupported('ofType')
 	}
 	longCount(_predicate?: Predicate<Entry>): number {
@@ -961,12 +954,12 @@ export class SyncWriteOnlyQuerySource<Entry> implements SyncQuerySource<Entry> {
  * `PendingWriteOptions` box with the async helper — no duplicated validation.
  */
 export function writeOptionsSync<Entry>(
-	source: SyncQuerySource<Entry> | SyncWriteOnlyQuerySource<Entry>,
+	source: SyncQueryable<Entry> | SyncWriteOnlyQueryable<Entry>,
 	options: WriteCommandOptions
-): SyncWriteOnlyQuerySource<Entry> {
-	if (!isWriteOnlySource(source) || !(source instanceof SyncWriteOnlyQuerySource)) {
+): SyncWriteOnlyQueryable<Entry> {
+	if (!isWriteOnlyQueryable(source) || !(source instanceof SyncWriteOnlyQueryable)) {
 		throw new Error(
-			`writeOptions() requires a pending write-only command source ` +
+			`writeOptions() requires a pending write-only queryable ` +
 				`(sync update/delete/insert result); read sources and completed shapes are not configurable.`
 		)
 	}

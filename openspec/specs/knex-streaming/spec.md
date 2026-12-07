@@ -7,7 +7,7 @@ Row-by-row remote consumption so large result sets never buffer and early exit c
 ## Requirements
 
 ### Requirement: Async iteration with cursor cancel
-The system SHALL implement `Symbol.asyncIterator` on `KnexQuerySource` streaming rows via the driver cursor; breaking out of `for await` destroys the cursor without fetching the remainder.
+The system SHALL implement `Symbol.asyncIterator` on `KnexQueryable` streaming rows via the driver cursor; breaking out of `for await` destroys the cursor without fetching the remainder.
 
 #### Scenario: Early break fetches one batch
 - **WHEN** iterating `orderBy(age).stream()` and breaking after 2 rows of 10k

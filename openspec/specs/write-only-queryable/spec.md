@@ -1,22 +1,22 @@
-# write-only-query-source Specification
+# write-only-queryable Specification
 
 ## Purpose
 
-Provides a QuerySource-compatible deferred write operation with a single execution lifecycle, explicit result modes, and runtime exclusion from read-source composition.
+Provides a Queryable-compatible deferred write operation with a single execution lifecycle, explicit result modes, and runtime exclusion from read-source composition.
 
 ## Requirements
 
 ### Requirement: Common surface with write-only capabilities
 
-WriteOnlyQuerySource SHALL implement the public QuerySource contract. Only predicate-less count(), toArray(), and then() SHALL trigger execution. Other query methods, including iteration, longCount, predicates passed to count, and composition methods, SHALL reject explicitly without executing the command. Regular QuerySource implementations SHALL NOT be required to implement then or acquire write-result caching.
+WriteOnlyQueryable SHALL implement the public Queryable contract. Only predicate-less count(), toArray(), and then() SHALL trigger execution. Other query methods, including iteration, longCount, predicates passed to count, and composition methods, SHALL reject explicitly without executing the command. Regular Queryable implementations SHALL NOT be required to implement then or acquire write-result caching.
 
 #### Scenario: Unsupported operation
-- **WHEN** a caller invokes where, first, longCount, async iteration, or count(predicate) on a write-only source
+- **WHEN** a caller invokes where, first, longCount, async iteration, or count(predicate) on a write-only queryable
 - **THEN** it rejects as unsupported with no mutation.
 
 ### Requirement: Single execution per instance
 
-A write-only source SHALL start at most one underlying command execution and share its pending promise across concurrent consumers. It SHALL retain successful results or failures. Further consumption SHALL reuse the outcome without retrying. Constructing another source SHALL represent another intentional execution.
+A write-only queryable SHALL start at most one underlying command execution and share its pending promise across concurrent consumers. It SHALL retain successful results or failures. Further consumption SHALL reuse the outcome without retrying. Constructing another source SHALL represent another intentional execution.
 
 #### Scenario: Concurrent consumers
 - **WHEN** two count calls consume one increment command simultaneously
@@ -38,17 +38,17 @@ The first supported terminal SHALL select count or rows execution mode. Rows mod
 - **WHEN** count starts a command and toArray follows
 - **THEN** toArray rejects with a result-mode error and never executes another write or follow-up retrieval.
 
-### Requirement: Awaitable write-only source
+### Requirement: Awaitable write-only queryable
 
-WriteOnlyQuerySource SHALL implement PromiseLike<number> with then delegating to predicate-less count. Promise assimilation SHALL execute the command once and preserve success/failure behavior. Repeated await SHALL reuse the cached outcome. Ordinary queries SHALL remain non-thenable and await SHALL return their existing query object without execution.
+WriteOnlyQueryable SHALL implement PromiseLike<number> with then delegating to predicate-less count. Promise assimilation SHALL execute the command once and preserve success/failure behavior. Repeated await SHALL reuse the cached outcome. Ordinary queries SHALL remain non-thenable and await SHALL return their existing query object without execution.
 
 #### Scenario: Await command
-- **WHEN** a write-only source is awaited twice
+- **WHEN** a write-only queryable is awaited twice
 - **THEN** both awaits produce the affected count and exactly one underlying execution occurs.
 
 ### Requirement: Read-source exclusion
 
-Source-consuming query and CUD operations SHALL reject write-only sources before evaluating them, even when they have cached rows. Guards SHALL cover base sources, joins, set operations, membership/comparison inputs, selectMany results, and source-driven writes across all providers. Explicitly materialized row arrays SHALL remain valid input data. Enforcement SHALL be run-time-only: no static type split SHALL distinguish write-only from readable sources.
+Source-consuming query and CUD operations SHALL reject write-only queryables before evaluating them, even when they have cached rows. Guards SHALL cover base sources, joins, set operations, membership/comparison inputs, selectMany results, and source-driven writes across all providers. Explicitly materialized row arrays SHALL remain valid input data. Enforcement SHALL be run-time-only: no static type split SHALL distinguish write-only from readable sources.
 
 #### Scenario: Completed write used as source
 - **WHEN** a write source that completed toArray is supplied to from, join, or mergeFrom

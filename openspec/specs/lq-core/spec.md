@@ -3,13 +3,13 @@
 ## Purpose
 
 The `lq` tagged-template tag provides C#-parity `from`/`where`/`orderby`/`select`
-query-comprehension syntax as lazy sugar over existing `QuerySource` methods.
+query-comprehension syntax as lazy sugar over existing `Queryable` methods.
 
 ## Requirements
 
 ### Requirement: Tag entry and laziness
 
-The system SHALL provide `lq` as a default export tag with one common QuerySource-compatible static API for read and write templates, without discriminating by template content. Read templates SHALL return lazy ordinary query sources with existing terminal behavior. Write templates SHALL return lazy write-only query sources supporting count/toArray and await-as-count. Ordinary QuerySource implementations SHALL remain non-thenable.
+The system SHALL provide `lq` as a default export tag with one common Queryable-compatible static API for read and write templates, without discriminating by template content. Read templates SHALL return lazy ordinary queryables with existing terminal behavior. Write templates SHALL return lazy write-only queryables supporting count/toArray and await-as-count. Ordinary Queryable implementations SHALL remain non-thenable.
 
 #### Scenario: Basic from-where-select stays lazy
 - **WHEN** running `` lq`from u in ${users} where u.age > 25 select u.name` ``
@@ -20,12 +20,12 @@ The system SHALL provide `lq` as a default export tag with one common QuerySourc
 ### Requirement: Placeholder roles and provider inference
 
 The system SHALL require `in ${src}` sources to be exactly one `${...}` placeholder
-with `src: Entry[] | SubQuerySource<Entry> | QuerySource<Entry>` and a readable runtime capability; write-only sources SHALL reject before consumption. The base chain
-is the given query when a (sub)query source is passed, otherwise an Array query
+with `src: Entry[] | SubQueryable<Entry> | Queryable<Entry>` and a readable runtime capability; write-only queryables SHALL reject before consumption. The base chain
+is the given query when a (sub)queryable is passed, otherwise an Array query
 over the rows. Value placeholders in predicate/projection position SHALL bind as
 parameters (never text-interpolated).
 
-#### Scenario: QuerySource as base
+#### Scenario: Queryable as base
 - **WHEN** running `` lq`from u in ${existingQuery} where u.age > 25 select u` ``
 - **THEN** the template continues the given query's chain with identical semantics.
 
@@ -35,7 +35,7 @@ parameters (never text-interpolated).
   rows match `from(users).where(u => u.age > min)` in both cases.
 
 #### Scenario: Write source rejected as base
-- **WHEN** a write-only query source is supplied as a base source, including after its toArray completed
+- **WHEN** a write-only queryable is supplied as a base source, including after its toArray completed
 - **THEN** the template rejects explicitly without triggering or reusing its mutation result.
 
 ### Requirement: From-where-orderby-select desugaring

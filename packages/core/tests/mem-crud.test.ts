@@ -1,7 +1,7 @@
 import { expect } from 'chai'
 import { MemStore, MemTable } from '../src/mem'
-import { MemQuerySource } from '../src/mem-linq'
-import type { QuerySource } from '../src/query'
+import { MemQueryable } from '../src/mem-linq'
+import type { Queryable } from '../src/query'
 
 interface Child {
 	id: number
@@ -51,13 +51,13 @@ describe('mem-crud', () => {
 		await trx.commit()
 		expect([...rows].map((row) => row.id)).to.deep.equal([1])
 	})
-	it('root exposes owner/handle; chains are plain query sources', async () => {
+	it('root exposes owner/handle; chains are plain queryables', async () => {
 		const { cud, t } = setup()
 		expect(t.owner).to.equal(cud)
 		expect(t.handle).to.equal((t as MemTable<Child>).rows)
 		const chained = t.where((c) => c.age > 10)
-		expect(chained).to.be.instanceOf(MemQuerySource)
-		expect((chained as QuerySource<Child>).owner).to.equal(cud)
+		expect(chained).to.be.instanceOf(MemQueryable)
+		expect((chained as Queryable<Child>).owner).to.equal(cud)
 		expect(await chained.toArray()).to.have.length(2)
 	})
 

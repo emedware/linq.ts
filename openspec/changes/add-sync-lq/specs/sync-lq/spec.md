@@ -20,10 +20,10 @@ The system SHALL parameterize `DesugarPlan`, `LqResult`, `buildWriteSource`, and
 
 ### Requirement: Sync source materialization
 
-Sync write lowering SHALL materialize insertion/merge sources synchronously via `SyncQuerySource.toArray()` or iterable spread, rejecting async `QuerySource` inputs before mutation with the same diagnostics as async.
+Sync write lowering SHALL materialize insertion/merge sources synchronously via `SyncQueryable.toArray()` or iterable spread, rejecting async `Queryable` inputs before mutation with the same diagnostics as async.
 
 #### Scenario: Async source in sync template
-- **WHEN** a sync source-driven insert receives an async `QuerySource`
+- **WHEN** a sync source-driven insert receives an async `Queryable`
 - **THEN** it throws before changing the target.
 
 ### Requirement: Sync LQ entry and compiled emission

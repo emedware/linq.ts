@@ -13,7 +13,7 @@ interface Dept {
 	budget: number
 }
 
-describe('MemQuerySource', () => {
+describe('MemQueryable', () => {
 	const users: User[] = [
 		{ id: 1, name: 'Alice', age: 25, email: 'alice@example.com' },
 		{ id: 2, name: 'Bob', age: 30, email: 'bob@example.com' },

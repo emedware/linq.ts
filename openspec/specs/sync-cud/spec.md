@@ -8,7 +8,7 @@ Provides synchronous in-memory CUD over the generic Async parameter so sync-only
 
 ### Requirement: Sync CUD via generic Async parameter
 
-The system SHALL parameterize CUD execution over `Async extends boolean` following the `QueryShape<Entry, Async, Self>` precedent, so `Async=true` preserves the existing `Promise` behavior and `Async=false` returns plain values with zero behavioral drift in matching, cardinality, or snapshot semantics.
+The system SHALL parameterize CUD execution over `Async extends boolean` following the `QueryableShape<Entry, Async, Self>` precedent, so `Async=true` preserves the existing `Promise` behavior and `Async=false` returns plain values with zero behavioral drift in matching, cardinality, or snapshot semantics.
 
 #### Scenario: Same logic both flavors
 - **WHEN** an update with a partial match and function patch runs in sync and async flavors
@@ -20,7 +20,7 @@ The system SHALL parameterize CUD execution over `Async extends boolean` followi
 
 ### Requirement: Sync writable roots in core/sync
 
-`packages/core/src/sync.ts` SHALL expose writable `from()` overloads: an object-collection `MemHandle` (`Entry[] | Set<Entry>`) yields a sync table with sync verbs, while any other non-string iterable yields a read-only `SyncQuerySource`.
+`packages/core/src/sync.ts` SHALL expose writable `from()` overloads: an object-collection `MemHandle` (`Entry[] | Set<Entry>`) yields a sync table with sync verbs, while any other non-string iterable yields a read-only `SyncQueryable`.
 
 #### Scenario: Sync table from array
 - **WHEN** calling sync `from(rows)` with an object array and `table.update({ id: 1 }, { age: 2 })`
@@ -30,9 +30,9 @@ The system SHALL parameterize CUD execution over `Async extends boolean` followi
 - **WHEN** calling sync `from()` with primitives or a non-object iterable
 - **THEN** the result exposes no write verbs (verb access throws at run time).
 
-### Requirement: Sync write-only sources
+### Requirement: Sync write-only queryables
 
-Sync write commands SHALL return a sync write-only source implementing the `SyncQuerySource` surface: predicate-less `count()` and `toArray()` trigger execution synchronously, `count` serves rows-mode length, `count`-then-`toArray` rejects, and all other members throw unsupported without executing. Sync sources SHALL NOT be thenable.
+Sync write commands SHALL return a sync write-only queryable implementing the `SyncQueryable` surface: predicate-less `count()` and `toArray()` trigger execution synchronously, `count` serves rows-mode length, `count`-then-`toArray` rejects, and all other members throw unsupported without executing. Sync sources SHALL NOT be thenable.
 
 #### Scenario: Sync rows then count
 - **WHEN** `toArray()` starts a sync command returning two rows and `count()` follows
@@ -44,8 +44,8 @@ Sync write commands SHALL return a sync write-only source implementing the `Sync
 
 ### Requirement: Sync source-driven materialization
 
-Sync `mergeFrom`/`deleteFrom` SHALL materialize their source synchronously via `SyncQuerySource.toArray()` or iterable spread, rejecting async `QuerySource` inputs before mutation with the same ownership/readability checks as async.
+Sync `mergeFrom`/`deleteFrom` SHALL materialize their source synchronously via `SyncQueryable.toArray()` or iterable spread, rejecting async `Queryable` inputs before mutation with the same ownership/readability checks as async.
 
 #### Scenario: Async source rejected synchronously
-- **WHEN** a sync merge receives an async `QuerySource`
+- **WHEN** a sync merge receives an async `Queryable`
 - **THEN** it throws before changing the target.

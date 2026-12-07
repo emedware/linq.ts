@@ -1,4 +1,4 @@
-import type { Await, QuerySource, SyncQuerySource } from './query'
+import type { Await, Queryable, SyncQueryable } from './query'
 
 /** Shared handle/owner core for writable roots, flavored by `Async` at the alias level. */
 export interface BaseWriteTarget<Handle = unknown, Async extends boolean = true> {
@@ -11,16 +11,16 @@ export interface BaseWriteTarget<Handle = unknown, Async extends boolean = true>
  * A root the provider can write to. Derived queries remain read-only — only the
  * mutable root returned by a provider's `from()` carries the `handle`.
  *
- * Flavor-selected: `Async=true` (default) extends the async `QuerySource`;
- * `Async=false` extends the sync `SyncQuerySource` with zero behavioral drift.
+ * Flavor-selected: `Async=true` (default) extends the async `Queryable`;
+ * `Async=false` extends the sync `SyncQueryable` with zero behavioral drift.
  */
 export type WriteTarget<
 	Entry extends object,
 	Handle = unknown,
 	Async extends boolean = true,
 > = Async extends true
-	? BaseWriteTarget<Handle, Async> & QuerySource<Entry>
-	: BaseWriteTarget<Handle, Async> & SyncQuerySource<Entry>
+	? BaseWriteTarget<Handle, Async> & Queryable<Entry>
+	: BaseWriteTarget<Handle, Async> & SyncQueryable<Entry>
 
 /**
  * Row selector for `update`/`delete`/`upsert`.
@@ -38,7 +38,7 @@ export type Match<Entry> = Partial<Entry> | ((entry: Entry) => boolean)
 export type Patch<Entry> = Partial<Entry> | ((current: Entry) => Partial<Entry>)
 
 /** Source-driven write sources accept either query flavor; sync runners reject async inputs before mutation. */
-export type WriteCommandSource<Source = any> = QuerySource<Source> | SyncQuerySource<Source>
+export type WriteCommandSource<Source = any> = Queryable<Source> | SyncQueryable<Source>
 
 /** Write command, flavor-agnostic: both sync and async executors accept the same shape. */
 export type WriteCommand<Target extends object, Source = any> =
@@ -176,14 +176,14 @@ export interface Transaction<Handle = unknown> extends AExecutor<Handle> {
 	 * progress.
 	 *
 	 * @param target - writable root declared for this transaction (must share this executor's `owner`)
-	 * @returns `QuerySource` over the staged view (guarded: rejects after settlement)
+	 * @returns `Queryable` over the staged view (guarded: rejects after settlement)
 	 * @throws when the transaction is settled, or the target belongs to another executor
 	 */
-	query<Entry extends object>(target: WriteTarget<Entry, Handle>): QuerySource<Entry>
+	query<Entry extends object>(target: WriteTarget<Entry, Handle>): Queryable<Entry>
 }
 
 /**
- * Combinator method names on `QuerySource` that return another query
+ * Combinator method names on `Queryable` that return another query
  * (deferred). Everything else function-valued is treated as a terminal or
  * inspection and is settlement-guarded.
  */
@@ -234,7 +234,7 @@ function scopedSettledError(): Error {
 	return new Error('Transaction query has settled; scoped reads are no longer available.')
 }
 
-function isScopedQueryLike(value: unknown): value is QuerySource<never> {
+function isScopedQueryLike(value: unknown): value is Queryable<never> {
 	return (
 		value != null &&
 		typeof (value as { toArray?: unknown }).toArray === 'function' &&
@@ -258,9 +258,9 @@ function isScopedQueryLike(value: unknown): value is QuerySource<never> {
  * @returns guarded query sharing the same owner and settlement lifecycle
  */
 export function guardScopedQuery<Entry>(
-	source: QuerySource<Entry>,
+	source: Queryable<Entry>,
 	isSettled: () => boolean
-): QuerySource<Entry> {
+): Queryable<Entry> {
 	const wrap = <T>(inner: T): T => {
 		if (!isScopedQueryLike(inner)) return inner
 		return new Proxy(inner as object, handler) as unknown as T
@@ -269,7 +269,7 @@ export function guardScopedQuery<Entry>(
 		get(target, prop, _receiver) {
 			if (prop === Symbol.asyncIterator) {
 				return () => {
-					const inner = (target as QuerySource<Entry>)[Symbol.asyncIterator]()
+					const inner = (target as Queryable<Entry>)[Symbol.asyncIterator]()
 					const it = inner as AsyncIterator<Entry>
 					return {
 						next: (...args: unknown[]) => {
@@ -301,7 +301,7 @@ export function guardScopedQuery<Entry>(
 					}
 				}
 			}
-			if (prop === 'syncSource') {
+			if (prop === 'syncQueryable') {
 				return wrap(Reflect.get(target, prop, target))
 			}
 			const value = Reflect.get(target, prop, target)

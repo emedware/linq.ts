@@ -112,7 +112,7 @@ describe('mem deleteFrom', () => {
 		).to.equal(3)
 	})
 
-	it('match failure and write-only sources reject before mutation', async () => {
+	it('match failure and write-only queryables reject before mutation', async () => {
 		const cud = MemStore.instance
 		const backing = rows()
 		const t = cud.from(backing)

@@ -1,6 +1,6 @@
 # @linq.ts/core
 
-Provider-neutral LINQ surface: composable `QuerySource` / `SyncQuerySource` queries plus
+Provider-neutral LINQ surface: composable `Queryable` / `SyncQueryable` queries plus
 write commands, with an in-memory provider. SQL providers build on this (see `@linq.ts/knex`).
 
 ```ts
@@ -20,26 +20,26 @@ const first = from(users).first((u) => u.name === 'Alice')
 
 | File | What it does |
 |---|---|
-| `src/query.ts` | `QuerySource` (async terminals) / `SyncQuerySource` (sync, in-memory-only extras) shape, `IterableRoot` guard, `stableKey` value-equality, `Ordering` / `compareBy`, `*OrDefaultImpl` helpers, error helpers. |
-| `src/mem-linq.ts` | In-memory roots: `from()` / `range()` / `repeat()` / `empty()`, `DirectQuerySource`, `MemQuerySource`. Deferred: ops append to a pipeline, terminals pull. One-shot generators stream once (C# parity, no memoization). |
+| `src/query.ts` | `Queryable` (async terminals) / `SyncQueryable` (sync, in-memory-only extras) shape, `IterableRoot` guard, `stableKey` value-equality, `Ordering` / `compareBy`, `*OrDefaultImpl` helpers, error helpers. |
+| `src/mem-linq.ts` | In-memory roots: `from()` / `range()` / `repeat()` / `empty()`, `DirectQueryable`, `MemQueryable`. Deferred: ops append to a pipeline, terminals pull. One-shot generators stream once (C# parity, no memoization). |
 | `src/mem.ts` | Writable memory roots: `MemTable` (live `Entry[] \| Set<Entry>`), `MemStore`, staged `MemTransaction` (commit swaps copies in place). Sync flavor: `SyncMemTable` / `SyncMemStore` (`Async=false` instantiation — same matching/clone/plan/guard logic, sync `mergeFrom`/`deleteFrom` materialization edge rejecting async sources). |
 | `src/cud.ts` | Write commands: `insert` / `update` / `delete` / `deleteFrom` / `upsert` / `mergeFrom`, `Match` / `Patch`, `AExecutor<Handle, Async>` / `Transaction` (deprecated `CUD` alias) + `assertWriteAllowed`. `Await<Async, T>` selects promise vs plain; `WriteTarget<Entry, Handle, Async>` selects the query flavor. |
-| `src/write-only.ts` | Deferred write commands: `WriteOnlyQuerySource` (single execution, count/rows result modes, `await`-as-count, snapshot detachment via `cloneSnapshot`), sync `SyncWriteOnlyQuerySource` (same state machine, sync terminals, non-thenable, `writeOptionsSync`), read-source guards (`isWriteOnlySource` / `assertReadableSource` / `WRITE_ONLY_SOURCE` marker). |
+| `src/write-only.ts` | Deferred write commands: `WriteOnlyQueryable` (single execution, count/rows result modes, `await`-as-count, snapshot detachment via `cloneSnapshot`), sync `SyncWriteOnlyQueryable` (same state machine, sync terminals, non-thenable, `writeOptionsSync`), read-source guards (`isWriteOnlyQueryable` / `assertReadableQueryable` / `WRITE_ONLY_QUERYABLE` marker). |
 | `src/direct-crud.ts` | `cud-engine` mixin: `directCrud(provider)` wraps `from()` roots with `DirectWrites` (`insert/update/delete/deleteFrom/upsert/mergeFrom` + `*Get`), `DirectProvider` view type. |
 | `src/utils.ts` | `mapObject`. |
 | `src/parse.ts` + `src/nodes.ts` + `src/lx-types.ts` | Lambda → IR: `where(u => …)` / `select` / `join` / `groupBy` compile via `acorn` to `DbValue` (`DbVariable` columns, `DbAtom` literals, `DbOperator` ops). Full operator catalog in `src/operations.ts`. |
-| `src/index.ts` | **End-user entry** (`@linq.ts/core`): mem access (`from()` mem overload — writable for object collections, `MemStore`, read-only roots) + `QuerySource` shapes + write command *types*. Ships the plain provider only; compose with `./direct` in userland for root methods. No `parse`/`acorn`. |
+| `src/index.ts` | **End-user entry** (`@linq.ts/core`): mem access (`from()` mem overload — writable for object collections, `MemStore`, read-only roots) + `Queryable` shapes + write command *types*. Ships the plain provider only; compose with `./direct` in userland for root methods. No `parse`/`acorn`. |
 | `src/provide.ts` | **Provider entry** (`@linq.ts/core/provide`): everything a library (knex, EF-light) needs — shapes, parsing (`parse`/`acorn`), engines, mem. Import path for providers. |
 | `src/direct.ts` | **Write-engine entry** (`@linq.ts/core/direct`): one engine today — `directCrud` + `DirectWrites` + `DirectProvider` + write command types. Future engines (entity-framework-light) add `./<engine>` siblings. Engines import no provider; compose in userland: `directCrud(provider)`. |
 
 ## Sync vs async
 
-* `SyncQuerySource` — sync terminals, in-memory only: `reverse`,
+* `SyncQueryable` — sync terminals, in-memory only: `reverse`,
   `append`, `prepend`, `skipWhile`, `takeWhile`, `skipLast`, `takeLast`,
-  `chunk`, `zip`, `selectMany`. Reach it via `syncSource`, or materialize first.
-* `QuerySource` — async terminals (`toArray()`, `first()`, …). `for await` streams
+  `chunk`, `zip`, `selectMany`. Reach it via `syncQueryable`, or materialize first.
+* `Queryable` — async terminals (`toArray()`, `first()`, …). `for await` streams
   row-by-row (cursor on remote providers).
-* `IterableRoot` — any non-string iterable (`Array`, `Set`, generator, `SyncQuerySource`).
+* `IterableRoot` — any non-string iterable (`Array`, `Set`, generator, `SyncQueryable`).
   Strings are rejected (chars vs row ambiguity): `split`/`spread` first.
 
 ## Set semantics
@@ -69,10 +69,10 @@ users.mergeFrom(from([{ id: 3, name: 'c', age: 7 }]), (t, s) => t.id === s.id, {
 `core/sync` `from()` over an object collection (`Entry[] | Set<Entry>`) yields
 a sync table with sync verbs (`insert`/`update`/`delete`/`deleteFrom`/`upsert`/
 `mergeFrom` + `*Get` returning plain counts/snapshots). Any other non-string
-iterable yields a read-only `SyncQuerySource`. Matching, defined-patch,
+iterable yields a read-only `SyncQueryable`. Matching, defined-patch,
 clone, plan, and guard logic is shared with async (no `Sync*` runner copies);
 only `mergeFrom`/`deleteFrom` materialization differs (sync `toArray`,
-rejecting async sources before mutation). `SyncWriteOnlyQuerySource`
+rejecting async sources before mutation). `SyncWriteOnlyQueryable`
 implements the same single-execution count/rows state machine synchronously
 and is deliberately non-thenable. `writeOptionsSync()` configures pending
 sync commands sharing `normalizeWriteOptions`.
@@ -102,33 +102,33 @@ await provider.execute(target, {
 await provider.executeReturning(target, cmd) // same, returns affected snapshots
 ```
 
-`WriteOnlyQuerySource` (from `@linq.ts/core`) is a lazy single-execution command
-source implementing `QuerySource`: predicate-less `count()` selects count mode,
+`WriteOnlyQueryable` (from `@linq.ts/core`) is a lazy single-execution command
+source implementing `Queryable`: predicate-less `count()` selects count mode,
 `toArray()` selects rows mode, and `await` counts. The first terminal starts the
 one underlying execution; concurrent consumers share it, and the outcome
 (success, affected snapshots, or failure) is retained for later consumers on the
 same instance. Rows-mode snapshots are detached per consumer — mutating returned
 rows never corrupts the cache. Count mode captures no snapshots, so `toArray()`
 after `count()` rejects; construct a new instance for another intentional run.
-All other `QuerySource` members (`first`, `where`, iteration, aggregates, …)
-reject without executing. Write-only sources are rejected at every read/source
+All other `Queryable` members (`first`, `where`, iteration, aggregates, …)
+reject without executing. Write-only queryables are rejected at every read/source
 ingestion boundary — materialize `await cmd.toArray()` explicitly to reuse rows.
 
 `update`/`delete` with an empty object `match` (`{}`) select the whole table and throw
 unless you pass `allowFullTable: true`. `expected: 'one'` rejects 0 or 2+ matches.
 Snapshots are cloned (`structuredClone`) so stored / staged / returned rows never alias.
 
-## Write-only sources: read-source guard checklist
+## Write-only queryables: read-source guard checklist
 
-`WriteOnlyQuerySource` instances execute once via `count()`/`toArray()`/`await`
+`WriteOnlyQueryable` instances execute once via `count()`/`toArray()`/`await`
 and must never flow into another query as input data. Every source-consuming
-boundary guards with `assertReadableSource(value, op)` from `@linq.ts/core`
-(or `./write-only` inside core) — marker-probed via `isWriteOnlySource`, never
+boundary guards with `assertReadableQueryable(value, op)` from `@linq.ts/core`
+(or `./write-only` inside core) — marker-probed via `isWriteOnlyQueryable`, never
 `instanceof`, so provider wrappers forward the marker and bundles cooperate.
 
 Guard placement rules:
 
-* **Static inputs at composition time**, before structural `QuerySource`
+* **Static inputs at composition time**, before structural `Queryable`
   detection, iterable probes, or empty-source short circuits: `from()`,
   `join`/`groupJoin` inners, set-op `other` sides (`concat`/`union`/`intersect`/
   `except` + `*By`), `zip`, `sequenceEqual`/`contains` comparisons, and CUD

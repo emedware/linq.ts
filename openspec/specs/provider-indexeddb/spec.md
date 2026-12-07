@@ -8,7 +8,7 @@ Lets browser apps run the same LINQ surface over IndexedDB object stores — def
 
 ### Requirement: Store-rooted deferred queries
 
-The system SHALL provide an IndexedDB provider whose `from<Entry>(storeName)` returns a deferred `QuerySource<Entry>` over that object store, composing `where/select/orderBy/thenBy/skip/take/distinct/join/groupBy/groupJoin/set-ops/aggregates/materializers` without I/O until a terminal executes.
+The system SHALL provide an IndexedDB provider whose `from<Entry>(storeName)` returns a deferred `Queryable<Entry>` over that object store, composing `where/select/orderBy/thenBy/skip/take/distinct/join/groupBy/groupJoin/set-ops/aggregates/materializers` without I/O until a terminal executes.
 
 #### Scenario: Filtered projection over a store
 

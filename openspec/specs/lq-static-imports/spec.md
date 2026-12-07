@@ -11,7 +11,7 @@ code-splitting surprises.
 ### Requirement: Zero dynamic imports in shipped source
 
 The system SHALL contain zero dynamic `import()` expressions in shipped source
-(`packages/*/src`); `stableKey` and `DirectQuerySource` in
+(`packages/*/src`); `stableKey` and `DirectQueryable` in
 `packages/knex/src/index.ts` load via static imports or hoisted helpers, and any
 remaining test-only dynamic import lives on a documented allow-list with its
 cycle justification.

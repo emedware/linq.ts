@@ -73,8 +73,8 @@ describe('partial-object read predicates (memory)', () => {
 		expect(await from(dotted).where({ 'a.b': 1 }).toArray()).to.have.length(1)
 	})
 	it('sync helpers accept partials with prefix semantics', () => {
-		expect(from(users).syncSource.takeWhile({ active: true }).toArray()).to.have.length(1)
-		expect(from(users).syncSource.skipWhile({ active: true }).toArray()).to.have.length(2)
+		expect(from(users).syncQueryable.takeWhile({ active: true }).toArray()).to.have.length(1)
+		expect(from(users).syncQueryable.skipWhile({ active: true }).toArray()).to.have.length(2)
 	})
 	it('rejects invalid runtime predicates', () => {
 		expect(() => (from(users) as unknown as { where(p: unknown): unknown }).where(42)).to.throw(

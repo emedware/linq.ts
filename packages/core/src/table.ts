@@ -13,9 +13,9 @@ import type {
 	IterableRoot,
 	JoinKind,
 	Predicate,
-	QuerySource,
+	Queryable,
 	SameFlavor,
-	SyncQuerySource,
+	SyncQueryable,
 } from './query'
 import type { AStore, TableDeleteOptions, TableMergeActions, TableUpdateOptions } from './store'
 
@@ -27,7 +27,7 @@ import type { AStore, TableDeleteOptions, TableMergeActions, TableUpdateOptions 
  * module copies.
  *
  * Third-party read sources simply lack the brand and keep existing behavior.
- * Regular `QuerySource` implementations MUST NOT define it.
+ * Regular `Queryable` implementations MUST NOT define it.
  */
 export const TABLE_SOURCE = Symbol.for('linq.ts/table-source')
 
@@ -46,11 +46,11 @@ export function isTable(value: unknown): boolean {
 
 /**
  * Generic table base parameterized by `Async extends boolean`, following the
- * `QueryShape<Entry, Async, Self>` precedent. Holds the shared write surface —
+ * `QueryableShape<Entry, Async, Self>` precedent. Holds the shared write surface —
  * brand, handle/owner/store wiring, `executeCommand` dispatch, and all 14
  * write verbs returning `Await<Async, …>` — so sync tables are a generic
  * instantiation, not a copied runner. Read delegation stays per flavor:
- * `ATable` (async `QuerySource`) and sync tables (sync `SyncQuerySource`)
+ * `ATable` (async `Queryable`) and sync tables (sync `SyncQueryable`)
  * each expose their flavor's read surface.
  */
 export abstract class ATableBase<Entry extends object, Handle, Async extends boolean = true>
@@ -156,30 +156,28 @@ export abstract class ATableBase<Entry extends object, Handle, Async extends boo
  * Generic read-delegation base parameterized by `Async extends boolean`.
  *
  * Sits between `ATableBase` (writes) and the flavor leaves. Declares the
- * full shared `QueryShape` surface with flavor-precise signatures —
+ * full shared `QueryableShape` surface with flavor-precise signatures —
  * `Await<Async, …>` terminals, `SameFlavor<Async, …>` combinators — and
  * implements each by delegating to a single flavor-erased `source()` view
  * (one localized `as` per body; `noExplicitAny` is off). Leaves only
- * flavor-specific members to subclasses: `ATable` keeps `querySource()`,
- * `toQuery()`, the async iterator, and the sync-memory-only stubs that the
- * shared surface excludes; `SyncMemTable` keeps `syncSource()`, the
- * `SyncQuerySource` memory-only extras, and the sync iterator.
+ * flavor-specific members to subclasses: `ATable` keeps `queryable()`,
+ * `toQueryable()`, the async iterator, and the sync-memory-only stubs that the
+ * shared surface excludes; `SyncMemTable` keeps `syncQueryable()`, the
+ * `SyncQueryable` memory-only extras, and the sync iterator.
  */
 export abstract class AQueryTable<
 	Entry extends object,
 	Handle,
 	Async extends boolean = true,
 > extends ATableBase<Entry, Handle, Async> {
-	/** Flavor pipeline both leaves provide (`querySource()` async, `syncSource()` sync). */
-	protected abstract querySource(): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry>
+	/** Flavor pipeline both leaves provide (`queryable()` async, `syncQueryable()` sync). */
+	protected abstract queryable(): Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
 	/** Flavor-erased delegation view: one intersection covering both surfaces. */
-	protected source(): QuerySource<Entry> & SyncQuerySource<Entry> {
-		return this.querySource() as QuerySource<Entry> & SyncQuerySource<Entry>
+	protected source(): Queryable<Entry> & SyncQueryable<Entry> {
+		return this.queryable() as Queryable<Entry> & SyncQueryable<Entry>
 	}
-	where(p: Predicate<Entry>): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
-		return this.source().where(p) as Async extends true
-			? QuerySource<Entry>
-			: SyncQuerySource<Entry>
+	where(p: Predicate<Entry>): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
+		return this.source().where(p) as Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
 	}
 	select<O>(s: (e: Entry) => O): SameFlavor<Async, O> {
 		return this.source().select(s) as SameFlavor<Async, O>
@@ -221,122 +219,110 @@ export abstract class AQueryTable<
 		return this.source().contains(v) as Await<Async, boolean>
 	}
 	sequenceEqual(
-		o: (Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry>) | IterableRoot<Entry>
+		o: (Async extends true ? Queryable<Entry> : SyncQueryable<Entry>) | IterableRoot<Entry>
 	): Await<Async, boolean> {
 		return this.source().sequenceEqual(o as never) as Await<Async, boolean>
 	}
 	unionBy<K>(
-		o: (Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry>) | IterableRoot<Entry>,
+		o: (Async extends true ? Queryable<Entry> : SyncQueryable<Entry>) | IterableRoot<Entry>,
 		k: (e: Entry) => K
-	): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
+	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
 		return this.source().unionBy(o as never, k) as Async extends true
-			? QuerySource<Entry>
-			: SyncQuerySource<Entry>
+			? Queryable<Entry>
+			: SyncQueryable<Entry>
 	}
 	intersect(
-		o: (Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry>) | IterableRoot<Entry>
-	): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
+		o: (Async extends true ? Queryable<Entry> : SyncQueryable<Entry>) | IterableRoot<Entry>
+	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
 		return this.source().intersect(o as never) as Async extends true
-			? QuerySource<Entry>
-			: SyncQuerySource<Entry>
+			? Queryable<Entry>
+			: SyncQueryable<Entry>
 	}
 	intersectBy<K>(
-		o: (Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry>) | IterableRoot<Entry>,
+		o: (Async extends true ? Queryable<Entry> : SyncQueryable<Entry>) | IterableRoot<Entry>,
 		k: (e: Entry) => K
-	): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
+	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
 		return this.source().intersectBy(o as never, k) as Async extends true
-			? QuerySource<Entry>
-			: SyncQuerySource<Entry>
+			? Queryable<Entry>
+			: SyncQueryable<Entry>
 	}
 	except(
-		o: (Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry>) | IterableRoot<Entry>
-	): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
+		o: (Async extends true ? Queryable<Entry> : SyncQueryable<Entry>) | IterableRoot<Entry>
+	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
 		return this.source().except(o as never) as Async extends true
-			? QuerySource<Entry>
-			: SyncQuerySource<Entry>
+			? Queryable<Entry>
+			: SyncQueryable<Entry>
 	}
 	exceptBy<K>(
-		o: (Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry>) | IterableRoot<Entry>,
+		o: (Async extends true ? Queryable<Entry> : SyncQueryable<Entry>) | IterableRoot<Entry>,
 		k: (e: Entry) => K
-	): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
+	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
 		return this.source().exceptBy(o as never, k) as Async extends true
-			? QuerySource<Entry>
-			: SyncQuerySource<Entry>
+			? Queryable<Entry>
+			: SyncQueryable<Entry>
 	}
-	distinctBy<K>(
-		k: (e: Entry) => K
-	): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
+	distinctBy<K>(k: (e: Entry) => K): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
 		return this.source().distinctBy(k) as Async extends true
-			? QuerySource<Entry>
-			: SyncQuerySource<Entry>
+			? Queryable<Entry>
+			: SyncQueryable<Entry>
 	}
 	concat(
-		o: (Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry>) | IterableRoot<Entry>
-	): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
+		o: (Async extends true ? Queryable<Entry> : SyncQueryable<Entry>) | IterableRoot<Entry>
+	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
 		return this.source().concat(o as never) as Async extends true
-			? QuerySource<Entry>
-			: SyncQuerySource<Entry>
+			? Queryable<Entry>
+			: SyncQueryable<Entry>
 	}
 	union(
-		o: (Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry>) | IterableRoot<Entry>
-	): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
+		o: (Async extends true ? Queryable<Entry> : SyncQueryable<Entry>) | IterableRoot<Entry>
+	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
 		return this.source().union(o as never) as Async extends true
-			? QuerySource<Entry>
-			: SyncQuerySource<Entry>
+			? Queryable<Entry>
+			: SyncQueryable<Entry>
 	}
 	groupJoin<I, K, R>(
 		i: SameFlavor<Async, I> | IterableRoot<I>,
 		ok: (e: Entry) => K,
 		ik: (x: I) => K,
-		r: (o: Entry, g: SyncQuerySource<I>) => R
+		r: (o: Entry, g: SyncQueryable<I>) => R
 	): SameFlavor<Async, R> {
 		return this.source().groupJoin(i as never, ok, ik, r as never) as SameFlavor<Async, R>
 	}
-	orderBy(
-		s: (e: Entry) => unknown
-	): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
-		return this.source().orderBy(s) as Async extends true
-			? QuerySource<Entry>
-			: SyncQuerySource<Entry>
+	orderBy(s: (e: Entry) => unknown): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
+		return this.source().orderBy(s) as Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
 	}
 	orderByDescending(
 		s: (e: Entry) => unknown
-	): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
+	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
 		return this.source().orderByDescending(s) as Async extends true
-			? QuerySource<Entry>
-			: SyncQuerySource<Entry>
+			? Queryable<Entry>
+			: SyncQueryable<Entry>
 	}
-	thenBy(
-		s: (e: Entry) => unknown
-	): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
-		return this.source().thenBy(s) as Async extends true
-			? QuerySource<Entry>
-			: SyncQuerySource<Entry>
+	thenBy(s: (e: Entry) => unknown): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
+		return this.source().thenBy(s) as Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
 	}
 	thenByDescending(
 		s: (e: Entry) => unknown
-	): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
+	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
 		return this.source().thenByDescending(s) as Async extends true
-			? QuerySource<Entry>
-			: SyncQuerySource<Entry>
+			? Queryable<Entry>
+			: SyncQueryable<Entry>
 	}
-	skip(n: number): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
-		return this.source().skip(n) as Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry>
+	skip(n: number): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
+		return this.source().skip(n) as Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
 	}
-	take(n: number): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
-		return this.source().take(n) as Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry>
+	take(n: number): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
+		return this.source().take(n) as Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
 	}
-	distinct(): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
-		return this.source().distinct() as Async extends true
-			? QuerySource<Entry>
-			: SyncQuerySource<Entry>
+	distinct(): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
+		return this.source().distinct() as Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
 	}
-	reverse(): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
+	reverse(): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
 		return (
-			this.source() as QuerySource<Entry> & {
-				reverse(): QuerySource<Entry> | SyncQuerySource<Entry>
+			this.source() as Queryable<Entry> & {
+				reverse(): Queryable<Entry> | SyncQueryable<Entry>
 			}
-		).reverse() as Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry>
+		).reverse() as Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
 	}
 	join<I, K, R>(
 		i: SameFlavor<Async, I> | IterableRoot<I>,
@@ -349,7 +335,7 @@ export abstract class AQueryTable<
 	}
 	groupBy<K extends LxValue, R>(
 		k: (e: Entry) => K,
-		r: (key: K, es: SyncQuerySource<Entry>) => R
+		r: (key: K, es: SyncQueryable<Entry>) => R
 	): SameFlavor<Async, R> {
 		return this.source().groupBy(k, r as never) as SameFlavor<Async, R>
 	}
@@ -360,18 +346,18 @@ export abstract class AQueryTable<
 	): SameFlavor<Async, { key: K; value: A }> {
 		return this.source().aggregateBy(k, s, f) as SameFlavor<Async, { key: K; value: A }>
 	}
-	defaultIfEmpty(d?: Entry): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
+	defaultIfEmpty(d?: Entry): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
 		return this.source().defaultIfEmpty(d) as Async extends true
-			? QuerySource<Entry>
-			: SyncQuerySource<Entry>
+			? Queryable<Entry>
+			: SyncQueryable<Entry>
 	}
-	order(): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
-		return this.source().order() as Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry>
+	order(): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
+		return this.source().order() as Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
 	}
-	orderDescending(): Async extends true ? QuerySource<Entry> : SyncQuerySource<Entry> {
+	orderDescending(): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
 		return this.source().orderDescending() as Async extends true
-			? QuerySource<Entry>
-			: SyncQuerySource<Entry>
+			? Queryable<Entry>
+			: SyncQueryable<Entry>
 	}
 	countBy<K>(k: (e: Entry) => K): SameFlavor<Async, { key: K; count: number }> {
 		return this.source().countBy(k) as SameFlavor<Async, { key: K; count: number }>
@@ -428,14 +414,14 @@ export abstract class AQueryTable<
 
 export abstract class ATable<Entry extends object, Handle>
 	extends AQueryTable<Entry, Handle, true>
-	implements QuerySource<Entry>
+	implements Queryable<Entry>
 {
 	abstract override readonly store: AStore<Handle>
-	protected abstract querySource(): QuerySource<Entry>
-	toQuery(): QuerySource<Entry> {
-		return this.querySource()
+	protected abstract queryable(): Queryable<Entry>
+	toQueryable(): Queryable<Entry> {
+		return this.queryable()
 	}
 	[Symbol.asyncIterator](): AsyncIterator<Entry, void, void> | AsyncGenerator<Entry, void, void> {
-		return this.querySource()[Symbol.asyncIterator]()
+		return this.queryable()[Symbol.asyncIterator]()
 	}
 }

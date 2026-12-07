@@ -1,12 +1,12 @@
 import {
 	AExecutor,
 	AStore,
-	assertReadableSource,
+	assertReadableQueryable,
 	assertWriteAllowed,
 	type IterableRoot,
-	MemQuerySource,
+	MemQueryable,
+	type Queryable,
 	type QueryProvider,
-	type QuerySource,
 	type Transaction,
 	type WriteCommand,
 	type WriteTarget,
@@ -39,7 +39,7 @@ export class IndexedDbStore extends AStore<string> implements QueryProvider {
 		return this.config
 	}
 	from<Entry extends object>(storeName: string): IndexedDbTable<Entry>
-	from<Entry>(storeName: never): QuerySource<Entry>
+	from<Entry>(storeName: never): Queryable<Entry>
 	from<Entry>(storeName: string): IndexedDbTable<Entry & object> {
 		return this.store<Entry & object>(storeName)
 	}
@@ -50,26 +50,26 @@ export class IndexedDbStore extends AStore<string> implements QueryProvider {
 			)
 		return new IndexedDbTable<Entry>(this, this.config, storeName)
 	}
-	range(start: number, count: number): QuerySource<number> {
+	range(start: number, count: number): Queryable<number> {
 		if (!Number.isInteger(start) || !Number.isInteger(count) || count < 0)
 			throw new Error(
 				`range(start, count) requires integers with count >= 0, got ${start}, ${count}`
 			)
-		return MemQuerySource.from(
+		return MemQueryable.from(
 			{ [Symbol.iterator]: () => rangeGen(start, count) } as IterableRoot<number>,
 			this.owner
 		)
 	}
-	repeat<T>(value: T, count: number): QuerySource<T> {
+	repeat<T>(value: T, count: number): Queryable<T> {
 		if (!Number.isInteger(count) || count < 0)
 			throw new Error(`repeat(value, count) requires count >= 0, got ${count}`)
-		return MemQuerySource.from(
+		return MemQueryable.from(
 			{ [Symbol.iterator]: () => repeatGen(value, count) } as IterableRoot<T>,
 			this.owner
 		)
 	}
-	empty<T>(): QuerySource<T> {
-		return MemQuerySource.from([] as IterableRoot<T>, this.owner)
+	empty<T>(): Queryable<T> {
+		return MemQueryable.from([] as IterableRoot<T>, this.owner)
 	}
 	beginTransaction(): Promise<IndexedDbTransaction> {
 		return Promise.resolve(new IndexedDbTransaction(this, this.config))
@@ -104,7 +104,7 @@ export class IndexedDbStore extends AStore<string> implements QueryProvider {
 	): Promise<number | readonly Target[]> {
 		this.guardTarget(target as import('@linq.ts/core/provide').ATable<Target, string>, command)
 		if (command.kind === 'mergeFrom') {
-			assertReadableSource(command.source, 'mergeFrom')
+			assertReadableQueryable(command.source, 'mergeFrom')
 			throw new Error(
 				'IndexedDB mergeFrom is not supported: multi-store atomic transactions need shared IDBDatabase scope the provider does not coordinate. Stage reads per store and write per-store instead.'
 			)
@@ -119,7 +119,7 @@ export class IndexedDbStore extends AStore<string> implements QueryProvider {
 	): Promise<number> {
 		this.guardTarget(target, command)
 		if (command.kind === 'mergeFrom') {
-			assertReadableSource(command.source, 'mergeFrom')
+			assertReadableQueryable(command.source, 'mergeFrom')
 			throw new Error(
 				'IndexedDB mergeFrom is not supported: multi-store atomic transactions need shared IDBDatabase scope the provider does not coordinate. Stage reads per store and write per-store instead.'
 			)
@@ -147,11 +147,11 @@ export class IndexedDbTransaction extends AExecutor<string> implements Transacti
 	get owner(): AExecutor<string> {
 		return this.parent.owner
 	}
-	query<Entry extends object>(target: WriteTarget<Entry, string>): QuerySource<Entry> {
+	query<Entry extends object>(target: WriteTarget<Entry, string>): Queryable<Entry> {
 		if (this.settled) throw new Error('Transaction has already been committed or rolled back.')
 		if (target.owner !== this.owner)
 			throw new Error('Write target belongs to another CUD executor.')
-		return this.parent.store<Entry>(target.handle).toQuery()
+		return this.parent.store<Entry>(target.handle).toQueryable()
 	}
 	protected doExecute<Target extends object, Source>(
 		t: WriteTarget<Target, string>,
@@ -171,7 +171,7 @@ export class IndexedDbTransaction extends AExecutor<string> implements Transacti
 		if (this.settled)
 			return Promise.reject(new Error('Transaction has already been committed or rolled back.'))
 		if (c.kind === 'mergeFrom') {
-			assertReadableSource(c.source, 'mergeFrom')
+			assertReadableQueryable(c.source, 'mergeFrom')
 			throw new Error(
 				'IndexedDB mergeFrom is not supported: multi-store atomic transactions need shared IDBDatabase scope the provider does not coordinate. Stage reads per store and write per-store instead.'
 			)

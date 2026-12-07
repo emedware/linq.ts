@@ -1,5 +1,5 @@
 import {
-	assertReadableSource,
+	assertReadableQueryable,
 	type Match,
 	type Patch,
 	type WriteCommand,
@@ -224,11 +224,12 @@ async function runUpdate<Target extends object>(
 async function materializeIdbDeleteSource<Target extends object, Source>(
 	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
 ): Promise<Source[]> {
-	assertReadableSource(command.source, 'deleteFrom')
+	assertReadableQueryable(command.source, 'deleteFrom')
 	if (typeof command.match !== 'function') {
 		throw new Error('deleteFrom match must be a (target, source) predicate.')
 	}
-	const sync = (command.source as unknown as { syncSource?: { toArray(): unknown } }).syncSource
+	const sync = (command.source as unknown as { syncQueryable?: { toArray(): unknown } })
+		.syncQueryable
 	try {
 		const raw: unknown =
 			sync !== undefined
@@ -245,7 +246,7 @@ async function materializeIdbDeleteSource<Target extends object, Source>(
 	} catch (e) {
 		if (
 			e instanceof Error &&
-			/deleteFrom source must be enumerable|write-only command|deleteFrom source must be a query source/.test(
+			/deleteFrom source must be enumerable|write-only command|deleteFrom source must be a queryable/.test(
 				e.message
 			)
 		) {

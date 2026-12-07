@@ -39,7 +39,7 @@ pnpm --filter docs-site dev  # docs at http://localhost:5174`,
 		lang: 'ts',
 		code: `import { from } from '@linq.ts/core'
 
-// users is an array (or Set) of rows — from() wraps it in a QuerySource
+// users is an array (or Set) of rows — from() wraps it in a Queryable
 const names = await from(users)
 	.where((u) => u.age > 25)
 	.orderBy((u) => u.age)
@@ -133,11 +133,11 @@ await q.toArray() // still HR rows`,
 	'core-filter-sync': {
 		lang: 'ts',
 		code: `// sync-only helpers (in-memory + grouped inners) take partials too
-const top2 = users.syncSource
+const top2 = users.syncQueryable
 	.takeWhile({ active: true })
 	.toArray()
 
-const rest = users.syncSource
+const rest = users.syncQueryable
 	.skipWhile({ active: true })
 	.toArray()`,
 	},
@@ -518,13 +518,13 @@ try {
 	await retry.count() // new instance = new intentional execution
 }
 
-// write-only sources never feed another query — materialize first
+// write-only queryables never feed another query — materialize first
 const pending = lq\`
 	update u in \${users}
 	where u.id === \${id}
 	select { age: 34 }
 \`
-await pending.count().catch(() => 'write-only source rejects as a read input')
+await pending.count().catch(() => 'write-only queryable rejects as a read input')
 // reuse explicit rows instead:
 const snapshots = await lq\`
 	delete u in \${users}

@@ -10,7 +10,7 @@ provider — including dialects without SQL MERGE.
 
 ### Requirement: Source-driven delete command
 
-The CUD contract SHALL accept a `deleteFrom` command with a query source and a
+The CUD contract SHALL accept a `deleteFrom` command with a queryable and a
 target-to-source match, plus `expected` and `allowFullTable` forwarding like
 `delete`. Providers SHALL reject unsupported sources and whole-table matches
 without opt-in before changing the target.

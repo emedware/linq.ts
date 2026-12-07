@@ -4,19 +4,13 @@ import type {
 	IterableRoot,
 	Match,
 	Patch,
+	Queryable,
 	QueryProvider,
-	QuerySource,
 	Transaction,
 	WriteCommand,
 	WriteTarget,
 } from '@linq.ts/core/provide'
-import {
-	AExecutor,
-	AStore,
-	ATable,
-	assertWriteAllowed,
-	MemQuerySource,
-} from '@linq.ts/core/provide'
+import { AExecutor, AStore, ATable, assertWriteAllowed, MemQueryable } from '@linq.ts/core/provide'
 import type { WriteCtx } from './cud'
 import { buildSparseUpdate, resolveTargets, verifyKeyStillMatches } from './cud'
 import type { DiscoveryCache } from './discovery'
@@ -24,7 +18,7 @@ import { createDiscoveryCache, resolveTable } from './discovery'
 import { mapTransportError, SheetsError } from './errors'
 import { keyString, prepareTable, validateKeys, validateRowKeys } from './keys'
 import type { SourceCtx } from './source'
-import { fetchTableRows, SheetsQuerySource } from './source'
+import { fetchTableRows, SheetsQueryable } from './source'
 import type {
 	GoogleSheetsDiagnostics,
 	GoogleSheetsProviderOptions,
@@ -39,18 +33,18 @@ export interface PreparedTableInfo {
 	reconciled?: number
 }
 
-export class GoogleSheetsQuerySource<Entry> extends SheetsQuerySource<Entry> {}
+export class GoogleSheetsQueryable<Entry> extends SheetsQueryable<Entry> {}
 
-/** ATable over a `SheetsQuerySource` delegate; verbs route to the owning store. */
+/** ATable over a `SheetsQueryable` delegate; verbs route to the owning store. */
 class SheetsTable<Entry extends object> extends ATable<Entry, string> {
-	private readonly query: SheetsQuerySource<Entry>
+	private readonly query: SheetsQueryable<Entry>
 	constructor(
 		readonly owner: AStore<string>,
 		ctx: SourceCtx,
 		private readonly tableNameValue: string
 	) {
 		super()
-		this.query = new SheetsQuerySource<Entry>({ ...ctx, owner: this.owner }, tableNameValue)
+		this.query = new SheetsQueryable<Entry>({ ...ctx, owner: this.owner }, tableNameValue)
 	}
 	get handle(): string {
 		return this.tableNameValue
@@ -58,7 +52,7 @@ class SheetsTable<Entry extends object> extends ATable<Entry, string> {
 	get store(): AStore<string> {
 		return this.owner
 	}
-	protected querySource(): QuerySource<Entry> {
+	protected queryable(): Queryable<Entry> {
 		return this.query
 	}
 }
@@ -98,14 +92,14 @@ export class GoogleSheetsStore extends AStore<string> implements QueryProvider {
 			dateCodec: this.opts.dateCodec,
 		}
 	}
-	from<Entry>(tableName: string): GoogleSheetsQuerySource<Entry> {
+	from<Entry>(tableName: string): GoogleSheetsQueryable<Entry> {
 		if (typeof tableName !== 'string' || tableName.length === 0)
 			throw new SheetsError(
 				'TABLE_NOT_FOUND',
 				'from(tableName) requires a native table name string.',
 				{ operation: 'from' }
 			)
-		return new GoogleSheetsQuerySource<Entry>(this.ctx(), tableName)
+		return new GoogleSheetsQueryable<Entry>(this.ctx(), tableName)
 	}
 	table<Entry extends object>(tableName: string): GoogleSheetsTable<Entry> {
 		if (typeof tableName !== 'string' || tableName.length === 0)
@@ -114,7 +108,7 @@ export class GoogleSheetsStore extends AStore<string> implements QueryProvider {
 			})
 		return new GoogleSheetsTable<Entry>(this, this.ctx(), tableName)
 	}
-	range(start: number, count: number): QuerySource<number> {
+	range(start: number, count: number): Queryable<number> {
 		if (!Number.isInteger(start) || !Number.isInteger(count) || count < 0)
 			throw new Error(
 				`range(start, count) requires integers with count >= 0, got ${start}, ${count}`
@@ -122,18 +116,18 @@ export class GoogleSheetsStore extends AStore<string> implements QueryProvider {
 		function* gen(): Generator<number> {
 			for (let i = 0; i < count; i++) yield start + i
 		}
-		return MemQuerySource.from(gen() as unknown as IterableRoot<number>, this.owner)
+		return MemQueryable.from(gen() as unknown as IterableRoot<number>, this.owner)
 	}
-	repeat<T>(value: T, count: number): QuerySource<T> {
+	repeat<T>(value: T, count: number): Queryable<T> {
 		if (!Number.isInteger(count) || count < 0)
 			throw new Error(`repeat(value, count) requires count >= 0, got ${count}`)
 		function* gen(): Generator<T> {
 			for (let i = 0; i < count; i++) yield value
 		}
-		return MemQuerySource.from(gen() as unknown as IterableRoot<T>, this.owner)
+		return MemQueryable.from(gen() as unknown as IterableRoot<T>, this.owner)
 	}
-	empty<T>(): QuerySource<T> {
-		return MemQuerySource.from([] as unknown as IterableRoot<T>, this.owner)
+	empty<T>(): Queryable<T> {
+		return MemQueryable.from([] as unknown as IterableRoot<T>, this.owner)
 	}
 	async prepareTable(tableName: string): Promise<PreparedTableInfo> {
 		await resolveTable({
@@ -539,7 +533,7 @@ export class GoogleSheetsTransaction extends AExecutor<string> implements Transa
 	get owner(): AExecutor<string> {
 		return this.parent.owner
 	}
-	query<Entry extends object>(_target: WriteTarget<Entry, string>): QuerySource<Entry> {
+	query<Entry extends object>(_target: WriteTarget<Entry, string>): Queryable<Entry> {
 		throw new SheetsError(
 			'UNSUPPORTED_TRANSACTION',
 			'Scoped reads are unavailable: transactions are unsupported.',

@@ -1,18 +1,18 @@
 import {
-	assertReadableSource,
+	assertReadableQueryable,
 	buildDictionary,
 	buildHashSet,
 	buildLookup,
 	compareBy,
 	type DbValue,
-	DirectQuerySource,
+	DirectQueryable,
 	elementAtOrDefaultImpl,
 	firstOrDefaultImpl,
 	type IterableRoot,
 	type JoinKind,
 	type LxValue,
 	lastOrDefaultImpl,
-	MemQuerySource,
+	MemQueryable,
 	normalizeOptionalPredicate,
 	normalizeRequiredPredicate,
 	type Predicate,
@@ -20,8 +20,8 @@ import {
 	parsePredicate,
 	parseScalarLambda,
 	partialToDbValue,
-	type QuerySource,
-	type SyncQuerySource,
+	type Queryable,
+	type SyncQueryable,
 	singleOrDefaultImpl,
 	stableKey,
 	throwEmpty,
@@ -42,7 +42,7 @@ import { buildIDBKeyRange, countLeaves, describePlan, extractKeyRange } from './
 import { type IdbOp, isShapeOp, materializeOther } from './ops'
 import type { IndexedDbConfig, IndexedDbDiagnostics, IndexedDbStoreDecl } from './types'
 
-export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
+export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 	readonly owner: object
 	constructor(
 		private readonly config: IndexedDbConfig,
@@ -67,8 +67,8 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 			)
 		return decl
 	}
-	private cloneWith(op: IdbOp): IndexedDbQuerySource<Entry> {
-		return new IndexedDbQuerySource<Entry>(
+	private cloneWith(op: IdbOp): IndexedDbQueryable<Entry> {
+		return new IndexedDbQueryable<Entry>(
 			this.config,
 			this.storeName,
 			[...this.ops, op],
@@ -76,8 +76,8 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 			this.diagnostics
 		)
 	}
-	private cloneAs<Output>(ops: IdbOp[]): IndexedDbQuerySource<Output> {
-		return new IndexedDbQuerySource<Output>(
+	private cloneAs<Output>(ops: IdbOp[]): IndexedDbQueryable<Output> {
+		return new IndexedDbQueryable<Output>(
 			this.config,
 			this.storeName,
 			ops,
@@ -85,7 +85,7 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 			this.diagnostics
 		)
 	}
-	where(predicate: Predicate<Entry>): QuerySource<Entry> {
+	where(predicate: Predicate<Entry>): Queryable<Entry> {
 		if (typeof predicate === 'function') {
 			const parsed = parsePredicate(predicate)
 			return this.cloneWith({
@@ -105,7 +105,7 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 		}
 		throw new Error('where predicate must be a function or a partial object')
 	}
-	select<Output>(selector: (entry: Entry) => Output): QuerySource<Output> {
+	select<Output>(selector: (entry: Entry) => Output): Queryable<Output> {
 		try {
 			const parsed = parseObject(selector as (entry: Entry) => Record<string, unknown>)
 			const run = (row: never): unknown => evalDbValue(parsed as never, row)
@@ -267,10 +267,7 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 				})
 			)
 		}
-		let sync: SyncQuerySource<unknown> = new DirectQuerySource<unknown>(
-			rows as Iterable<unknown>,
-			[]
-		)
+		let sync: SyncQueryable<unknown> = new DirectQueryable<unknown>(rows as Iterable<unknown>, [])
 		// Wheres before the first shape change were already applied as the
 		// residual above; wheres after a shape change (select/join/groupBy/…)
 		// address the new shape and are applied here, in order, via their
@@ -282,7 +279,7 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 					if (!(leading as Set<object>).has(op as object)) {
 						sync = sync.where(
 							op.run as unknown as (row: unknown) => boolean
-						) as SyncQuerySource<unknown>
+						) as SyncQueryable<unknown>
 					}
 					break
 				case 'select':
@@ -291,7 +288,7 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 					sync = sync.select(op.run as (row: unknown) => unknown)
 					break
 				case 'ofType':
-					sync = sync.where(op.run as (row: unknown) => boolean) as SyncQuerySource<unknown>
+					sync = sync.where(op.run as (row: unknown) => boolean) as SyncQueryable<unknown>
 					break
 				case 'order':
 					sync = applyOrders(sync, op.orders)
@@ -344,7 +341,7 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 						op.innerKey as (row: unknown) => never,
 						op.result as (o: unknown, i: unknown) => never,
 						op.mode
-					) as SyncQuerySource<unknown>
+					) as SyncQueryable<unknown>
 					break
 				}
 				case 'groupJoin': {
@@ -353,8 +350,8 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 						inner as IterableRoot<unknown>,
 						op.outerKey as (row: unknown) => never,
 						op.innerKey as (row: unknown) => never,
-						op.result as (o: unknown, g: SyncQuerySource<unknown>) => never
-					) as SyncQuerySource<unknown>
+						op.result as (o: unknown, g: SyncQueryable<unknown>) => never
+					) as SyncQueryable<unknown>
 					break
 				}
 				case 'groupBy': {
@@ -362,12 +359,12 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 						sync as unknown as {
 							groupBy(
 								k: (r: unknown) => unknown,
-								r: (k: unknown, g: SyncQuerySource<unknown>) => unknown
-							): SyncQuerySource<unknown>
+								r: (k: unknown, g: SyncQueryable<unknown>) => unknown
+							): SyncQueryable<unknown>
 						}
 					).groupBy(
 						op.key as (row: unknown) => unknown,
-						op.result as (k: unknown, g: SyncQuerySource<unknown>) => unknown
+						op.result as (k: unknown, g: SyncQueryable<unknown>) => unknown
 					)
 					break
 				}
@@ -378,7 +375,7 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 								k: (r: unknown) => unknown,
 								s: unknown,
 								f: (a: unknown, r: unknown) => unknown
-							): SyncQuerySource<unknown>
+							): SyncQueryable<unknown>
 						}
 					).aggregateBy(
 						op.key as (row: unknown) => unknown,
@@ -390,7 +387,7 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 				case 'countBy': {
 					sync = sync.countBy(
 						op.key as (row: unknown) => never
-					) as unknown as SyncQuerySource<unknown>
+					) as unknown as SyncQueryable<unknown>
 					break
 				}
 			}
@@ -407,7 +404,7 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 	private filtered(
 		predicate: Predicate<Entry> | null | undefined,
 		op: string
-	): IndexedDbQuerySource<Entry> {
+	): IndexedDbQueryable<Entry> {
 		const filter = normalizeOptionalPredicate(predicate, op)
 		if (!filter) return this
 		// Normalize the ORIGINAL predicate to IR (functions compile via
@@ -475,26 +472,26 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 		const k = stableKey(value)
 		return (await this.executePipeline()).some((r) => stableKey(r) === k)
 	}
-	async sequenceEqual(other: QuerySource<Entry> | IterableRoot<Entry>): Promise<boolean> {
-		assertReadableSource(other, 'sequenceEqual')
+	async sequenceEqual(other: Queryable<Entry> | IterableRoot<Entry>): Promise<boolean> {
+		assertReadableQueryable(other, 'sequenceEqual')
 		const a = await this.executePipeline()
 		const b = await materializeOther(other)
 		if (a.length !== b.length) return false
 		return a.every((v, i) => stableKey(v) === stableKey(b[i]))
 	}
-	concat(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
-		assertReadableSource(other, 'concat')
+	concat(other: Queryable<Entry> | IterableRoot<Entry>): Queryable<Entry> {
+		assertReadableQueryable(other, 'concat')
 		return this.cloneWith({ kind: 'concat', rows: () => materializeOther(other) })
 	}
-	union(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
-		assertReadableSource(other, 'union')
+	union(other: Queryable<Entry> | IterableRoot<Entry>): Queryable<Entry> {
+		assertReadableQueryable(other, 'union')
 		return this.cloneWith({ kind: 'set', op: 'union', rows: () => materializeOther(other) })
 	}
 	unionBy<Key>(
-		other: QuerySource<Entry> | IterableRoot<Entry>,
+		other: Queryable<Entry> | IterableRoot<Entry>,
 		keySelector: (entry: Entry) => Key
-	): QuerySource<Entry> {
-		assertReadableSource(other, 'unionBy')
+	): Queryable<Entry> {
+		assertReadableQueryable(other, 'unionBy')
 		return this.cloneWith({
 			kind: 'setBy',
 			op: 'union',
@@ -502,15 +499,15 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 			key: keySelector as (row: never) => unknown,
 		})
 	}
-	intersect(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
-		assertReadableSource(other, 'intersect')
+	intersect(other: Queryable<Entry> | IterableRoot<Entry>): Queryable<Entry> {
+		assertReadableQueryable(other, 'intersect')
 		return this.cloneWith({ kind: 'set', op: 'intersect', rows: () => materializeOther(other) })
 	}
 	intersectBy<Key>(
-		other: QuerySource<Entry> | IterableRoot<Entry>,
+		other: Queryable<Entry> | IterableRoot<Entry>,
 		keySelector: (entry: Entry) => Key
-	): QuerySource<Entry> {
-		assertReadableSource(other, 'intersectBy')
+	): Queryable<Entry> {
+		assertReadableQueryable(other, 'intersectBy')
 		return this.cloneWith({
 			kind: 'setBy',
 			op: 'intersect',
@@ -518,15 +515,15 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 			key: keySelector as (row: never) => unknown,
 		})
 	}
-	except(other: QuerySource<Entry> | IterableRoot<Entry>): QuerySource<Entry> {
-		assertReadableSource(other, 'except')
+	except(other: Queryable<Entry> | IterableRoot<Entry>): Queryable<Entry> {
+		assertReadableQueryable(other, 'except')
 		return this.cloneWith({ kind: 'set', op: 'except', rows: () => materializeOther(other) })
 	}
 	exceptBy<Key>(
-		other: QuerySource<Entry> | IterableRoot<Entry>,
+		other: Queryable<Entry> | IterableRoot<Entry>,
 		keySelector: (entry: Entry) => Key
-	): QuerySource<Entry> {
-		assertReadableSource(other, 'exceptBy')
+	): Queryable<Entry> {
+		assertReadableQueryable(other, 'exceptBy')
 		return this.cloneWith({
 			kind: 'setBy',
 			op: 'except',
@@ -534,10 +531,10 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 			key: keySelector as (row: never) => unknown,
 		})
 	}
-	distinctBy<Key>(keySelector: (entry: Entry) => Key): QuerySource<Entry> {
+	distinctBy<Key>(keySelector: (entry: Entry) => Key): Queryable<Entry> {
 		return this.cloneWith({ kind: 'distinctBy', run: keySelector as (row: never) => unknown })
 	}
-	reverse(): QuerySource<Entry> {
+	reverse(): Queryable<Entry> {
 		if (!this.ops.some((o) => o.kind === 'order'))
 			throw new Error(
 				'reverse() without ordering is not supported on IndexedDB: add orderBy() first or materialize with toArray() first'
@@ -545,12 +542,12 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 		return this.cloneWith({ kind: 'reverse' })
 	}
 	groupJoin<Inner, Key, Result>(
-		inner: QuerySource<Inner> | IterableRoot<Inner>,
+		inner: Queryable<Inner> | IterableRoot<Inner>,
 		outerKey: (entry: Entry) => Key,
 		innerKey: (inner: Inner) => Key,
-		result: (outer: Entry, group: SyncQuerySource<Inner>) => Result
-	): QuerySource<Result> {
-		assertReadableSource(inner, 'groupJoin')
+		result: (outer: Entry, group: SyncQueryable<Inner>) => Result
+	): Queryable<Result> {
+		assertReadableQueryable(inner, 'groupJoin')
 		return this.cloneAs<Result>([
 			...this.ops,
 			{
@@ -558,26 +555,26 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 				inner: () => materializeOther(inner),
 				outerKey: outerKey as (row: never) => unknown,
 				innerKey: innerKey as unknown as (row: unknown) => unknown,
-				result: result as unknown as (o: never, g: SyncQuerySource<unknown>) => unknown,
+				result: result as unknown as (o: never, g: SyncQueryable<unknown>) => unknown,
 			},
 		])
 	}
-	orderBy(selector: (entry: Entry) => unknown): QuerySource<Entry> {
+	orderBy(selector: (entry: Entry) => unknown): Queryable<Entry> {
 		return this.cloneWith({
 			kind: 'order',
 			orders: [{ run: selector as (row: never) => unknown, direction: 'asc' }],
 		})
 	}
-	orderByDescending(selector: (entry: Entry) => unknown): QuerySource<Entry> {
+	orderByDescending(selector: (entry: Entry) => unknown): Queryable<Entry> {
 		return this.cloneWith({
 			kind: 'order',
 			orders: [{ run: selector as (row: never) => unknown, direction: 'desc' }],
 		})
 	}
-	thenBy(selector: (entry: Entry) => unknown): QuerySource<Entry> {
+	thenBy(selector: (entry: Entry) => unknown): Queryable<Entry> {
 		const last = this.ops[this.ops.length - 1]
 		if (last?.kind === 'order')
-			return new IndexedDbQuerySource<Entry>(
+			return new IndexedDbQueryable<Entry>(
 				this.config,
 				this.storeName,
 				[
@@ -598,10 +595,10 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 			orders: [{ run: selector as (row: never) => unknown, direction: 'asc' }],
 		})
 	}
-	thenByDescending(selector: (entry: Entry) => unknown): QuerySource<Entry> {
+	thenByDescending(selector: (entry: Entry) => unknown): Queryable<Entry> {
 		const last = this.ops[this.ops.length - 1]
 		if (last?.kind === 'order')
-			return new IndexedDbQuerySource<Entry>(
+			return new IndexedDbQueryable<Entry>(
 				this.config,
 				this.storeName,
 				[
@@ -622,29 +619,29 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 			orders: [{ run: selector as (row: never) => unknown, direction: 'desc' }],
 		})
 	}
-	skip(n: number): QuerySource<Entry> {
+	skip(n: number): Queryable<Entry> {
 		validateIndexArg('skip', n)
 		return this.cloneWith({ kind: 'skip', n })
 	}
-	take(n: number): QuerySource<Entry> {
+	take(n: number): Queryable<Entry> {
 		validateIndexArg('take', n)
 		const prev = [...this.ops].reverse().find((o) => o.kind === 'take') as { n: number } | undefined
 		return this.cloneWith({ kind: 'take', n: prev ? Math.min(prev.n, n) : n })
 	}
-	distinct(): QuerySource<Entry> {
+	distinct(): Queryable<Entry> {
 		return this.cloneWith({ kind: 'distinct' })
 	}
 	join<Inner, Key, Result>(
-		inner: QuerySource<Inner> | IterableRoot<Inner> | string,
+		inner: Queryable<Inner> | IterableRoot<Inner> | string,
 		outerKey: (entry: Entry) => Key,
 		innerKey: (inner: Inner) => Key,
 		result: (outer: Entry, inner: Inner | null) => Result,
 		mode: JoinKind = 'inner'
-	): QuerySource<Result> {
-		assertReadableSource(inner, 'join')
+	): Queryable<Result> {
+		assertReadableQueryable(inner, 'join')
 		if (typeof inner === 'string')
 			throw new Error(
-				'IndexedDB join by store name is not supported: pass a QuerySource, an Iterable, or the rows from another store query first'
+				'IndexedDB join by store name is not supported: pass a Queryable, an Iterable, or the rows from another store query first'
 			)
 		return this.cloneAs<Result>([
 			...this.ops,
@@ -660,14 +657,14 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 	}
 	groupBy<Key extends LxValue, Result>(
 		keySelector: (entry: Entry) => Key,
-		resultSelector: (key: Key, entries: SyncQuerySource<Entry>) => Result
-	): QuerySource<Result> {
+		resultSelector: (key: Key, entries: SyncQueryable<Entry>) => Result
+	): Queryable<Result> {
 		return this.cloneAs<Result>([
 			...this.ops,
 			{
 				kind: 'groupBy',
 				key: keySelector as (row: never) => unknown,
-				result: resultSelector as unknown as (k: never, g: SyncQuerySource<never>) => unknown,
+				result: resultSelector as unknown as (k: never, g: SyncQueryable<never>) => unknown,
 			},
 		])
 	}
@@ -675,7 +672,7 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 		keySelector: (entry: Entry) => Key,
 		seed: Acc,
 		func: (acc: Acc, entry: Entry) => Acc
-	): QuerySource<{ key: Key; value: Acc }> {
+	): Queryable<{ key: Key; value: Acc }> {
 		return this.cloneAs<{ key: Key; value: Acc }>([
 			...this.ops,
 			{
@@ -686,22 +683,22 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 			},
 		])
 	}
-	defaultIfEmpty(dft?: Entry): QuerySource<Entry> {
+	defaultIfEmpty(dft?: Entry): Queryable<Entry> {
 		return this.cloneWith({ kind: 'defaultIfEmpty', dft, hasDefault: dft !== undefined })
 	}
-	order(): QuerySource<Entry> {
+	order(): Queryable<Entry> {
 		return this.cloneWith({
 			kind: 'order',
 			orders: [{ run: ((x: never) => x) as (row: never) => unknown, direction: 'asc' }],
 		})
 	}
-	orderDescending(): QuerySource<Entry> {
+	orderDescending(): Queryable<Entry> {
 		return this.cloneWith({
 			kind: 'order',
 			orders: [{ run: ((x: never) => x) as (row: never) => unknown, direction: 'desc' }],
 		})
 	}
-	countBy<Key>(keySelector: (entry: Entry) => Key): QuerySource<{ key: Key; count: number }> {
+	countBy<Key>(keySelector: (entry: Entry) => Key): Queryable<{ key: Key; count: number }> {
 		return this.cloneAs<{ key: Key; count: number }>([
 			...this.ops,
 			{ kind: 'countBy', key: keySelector as (row: never) => unknown },
@@ -729,10 +726,10 @@ export class IndexedDbQuerySource<Entry> implements QuerySource<Entry> {
 	toList(): Promise<Entry[]> {
 		return this.toArray()
 	}
-	cast<Output>(fn: (entry: Entry) => Output): QuerySource<Output> {
+	cast<Output>(fn: (entry: Entry) => Output): Queryable<Output> {
 		return this.cloneAs<Output>([...this.ops, { kind: 'cast', run: fn as (row: never) => unknown }])
 	}
-	ofType<Output extends Entry>(guard: (entry: Entry) => entry is Output): QuerySource<Output> {
+	ofType<Output extends Entry>(guard: (entry: Entry) => entry is Output): Queryable<Output> {
 		return this.cloneAs<Output>([
 			...this.ops,
 			{ kind: 'ofType', run: guard as (row: never) => boolean },
@@ -860,9 +857,9 @@ function compareValues2(a: unknown, b: unknown): number {
 	return 0
 }
 function applyOrders(
-	sync: SyncQuerySource<unknown>,
+	sync: SyncQueryable<unknown>,
 	orders: { run: (row: never) => unknown; direction: 'asc' | 'desc' }[]
-): SyncQuerySource<unknown> {
+): SyncQueryable<unknown> {
 	const first = orders[0]
 	let out =
 		first.direction === 'asc'
@@ -870,12 +867,12 @@ function applyOrders(
 			: sync.orderByDescending(first.run as (row: unknown) => unknown)
 	// thenBy chains on the same order stage
 	void compareBy
-	void MemQuerySource
+	void MemQueryable
 	void idbFactory
 	for (const o of orders.slice(1)) {
 		const cur = out as unknown as {
-			thenBy(s: (r: unknown) => unknown): SyncQuerySource<unknown>
-			thenByDescending(s: (r: unknown) => unknown): SyncQuerySource<unknown>
+			thenBy(s: (r: unknown) => unknown): SyncQueryable<unknown>
+			thenByDescending(s: (r: unknown) => unknown): SyncQueryable<unknown>
 		}
 		out =
 			o.direction === 'asc'

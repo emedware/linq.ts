@@ -1,5 +1,5 @@
 import { expect } from 'chai'
-import type { KnexQuerySource } from '../src/index'
+import type { KnexQueryable } from '../src/index'
 import { clearQueries, executedQueries, provider, type User } from './provider'
 
 /** Statement budgets per operator: how many statements a composed query may emit. */
@@ -25,7 +25,7 @@ describe('query-language-parity: deferred diagnostics', () => {
 			.from<User>('users')
 			.orderBy((u) => u.age)
 			.skip(1)
-			.take(2) as unknown as KnexQuerySource<User>
+			.take(2) as unknown as KnexQueryable<User>
 		const plan = q.toSQL()
 		expect(plan.sql.toLowerCase()).to.contain('limit')
 		expect(plan.sql.toLowerCase()).to.contain('offset')
@@ -37,7 +37,7 @@ describe('query-language-parity: deferred diagnostics', () => {
 	it('toQueryPlan() returns the single-statement list without executing', () => {
 		const q = provider
 			.from<User>('users')
-			.where((u) => u.age > 30) as unknown as KnexQuerySource<User>
+			.where((u) => u.age > 30) as unknown as KnexQueryable<User>
 		const plan = q.toQueryPlan()
 		expect(plan).to.have.length(1)
 		expect(plan[0].sql.toLowerCase()).to.contain('where')

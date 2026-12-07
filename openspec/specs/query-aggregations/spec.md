@@ -37,7 +37,7 @@ The system SHALL provide `average(selector?)` as an alias of `avg(selector?)`; `
 - **THEN** Array and Knex aggregate the window rows only (Knex via subquery when skip/take set), returning `30` and `1` for the 2-user fixture.
 
 ### Requirement: CountBy grouped-count shortcut
-The system SHALL provide `countBy(keySelector)` returning `QuerySource<{ key: Key; count: number }>` with one row per distinct key, equivalent to `groupBy(k,(k,g)=>({key:k,count:g.count()}))`.
+The system SHALL provide `countBy(keySelector)` returning `Queryable<{ key: Key; count: number }>` with one row per distinct key, equivalent to `groupBy(k,(k,g)=>({key:k,count:g.count()}))`.
 
 #### Scenario: Department headcount
 - **WHEN** running `from(users).countBy(u => u.department)` over HR,HR,Eng

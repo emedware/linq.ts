@@ -1,4 +1,4 @@
-import { range as coreRange, DirectQuerySource, from as fromArray } from '@linq.ts/core'
+import { range as coreRange, DirectQueryable, from as fromArray } from '@linq.ts/core'
 import { expect } from 'chai'
 import { arrayStaff, arrayUsers } from './parity-fixture'
 import { clearQueries, executedQueries, provider, type SalaryUser, type User } from './provider'
@@ -36,7 +36,7 @@ describe('query-language-parity: selectMany/groupJoin/generation/aggregates', ()
 		expect(q.selectMany, 'selectMany').to.equal(undefined)
 		const nested = [{ tags: ['a', 'b'] }, { tags: ['c'] }]
 		expect(
-			new DirectQuerySource(nested, []).selectMany((x: { tags: string[] }) => x.tags).toArray()
+			new DirectQueryable(nested, []).selectMany((x: { tags: string[] }) => x.tags).toArray()
 		).to.deep.equal(['a', 'b', 'c'])
 	})
 	it('groupJoin unmatched outers appear with n===0 on Array; Knex rejects explicitly', async () => {

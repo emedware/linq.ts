@@ -19,10 +19,10 @@ import { codeHtml } from '#lib/snippets.gen.js'
 	(or source-driven <code>insert in ${'{'}target{'}'} from s in ${'{'}source{'}'} where … select {'{'} record {'}'}</code>).
 	Targets are table roots (<code>mem.from(…)</code>, <code>store.table(…)</code>, <code>store.store(…)</code>) — every root is a table with native verbs, no composition step;
 	transaction-bound roots dispatch through the live transaction. Every write builds a deferred
-	<code>WriteOnlyQuerySource</code>: <code>count()</code>/<code>await</code> share one count-mode execution,
+	<code>WriteOnlyQueryable</code>: <code>count()</code>/<code>await</code> share one count-mode execution,
 	<code>toArray()</code> selects rows mode (full snapshots where the provider supports returning),
 	and the outcome (or failure) is retained for later consumers on the same instance.
-	All other query methods reject without executing, and write-only sources never feed another query.
+	All other query methods reject without executing, and write-only queryables never feed another query.
 </p>
 
 <h2 class="text-2xl font-bold mt-6">Syntax and dispatch</h2>

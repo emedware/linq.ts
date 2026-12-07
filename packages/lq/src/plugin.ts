@@ -185,7 +185,7 @@ class StubTable extends ATable<object, unknown> {
 	get store(): AStore<unknown> {
 		return this.stubStore as AStore<unknown>
 	}
-	protected querySource(): never {
+	protected queryable(): never {
 		throw new Error('stub')
 	}
 }

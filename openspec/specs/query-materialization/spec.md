@@ -25,7 +25,7 @@ The system SHALL provide `first()` returning the first row of the composed query
 - **THEN** results are the David row and `null` respectively on both providers; Knex uses a single `LIMIT 1` statement for the empty case.
 
 ### Requirement: DefaultIfEmpty fallback
-The system SHALL provide `defaultIfEmpty(dft?)` returning a `QuerySource<Entry>` / `SubQuerySource<Entry>` that yields the source rows unchanged when non-empty, otherwise yields `[dft]` if provided or `[]` when omitted.
+The system SHALL provide `defaultIfEmpty(dft?)` returning a `Queryable<Entry>` / `SubQueryable<Entry>` that yields the source rows unchanged when non-empty, otherwise yields `[dft]` if provided or `[]` when omitted.
 
 #### Scenario: Non-empty passes through
 - **WHEN** running `from([1,2]).defaultIfEmpty(99).toArray()`

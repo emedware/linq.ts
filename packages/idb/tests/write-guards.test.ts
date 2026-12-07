@@ -1,15 +1,15 @@
-import { WriteOnlyQuerySource } from '@linq.ts/core'
+import { WriteOnlyQueryable } from '@linq.ts/core'
 import { expect } from 'chai'
 import { makeProvider, seed, type User } from './helpers'
 
 function writeCmd(rows: User[] = []) {
-	return new WriteOnlyQuerySource<User>({
+	return new WriteOnlyQueryable<User>({
 		runCount: async () => rows.length,
 		runRows: async () => rows,
 	})
 }
 
-describe('idb write-only source guards (2.3)', () => {
+describe('idb write-only queryable guards (2.3)', () => {
 	it('join/groupJoin reject write-only inners at composition', async () => {
 		const provider = makeProvider()
 		await seed(provider)
@@ -22,7 +22,7 @@ describe('idb write-only source guards (2.3)', () => {
 				(i: User) => i.id,
 				(o) => o
 			)
-		).to.throw(/write-only command/)
+		).to.throw(/write-only queryable/)
 		expect(() =>
 			q.groupJoin(
 				cmd as never,
@@ -30,7 +30,7 @@ describe('idb write-only source guards (2.3)', () => {
 				(i: User) => i.id,
 				(o) => o
 			)
-		).to.throw(/write-only command/)
+		).to.throw(/write-only queryable/)
 	})
 
 	it('set operations reject write-only others at composition', async () => {
@@ -39,10 +39,10 @@ describe('idb write-only source guards (2.3)', () => {
 		const q = provider.from<User>('users')
 		const cmd = writeCmd()
 		for (const op of ['concat', 'union', 'intersect', 'except'] as const) {
-			expect(() => q[op](cmd as never), op).to.throw(/write-only command/)
+			expect(() => q[op](cmd as never), op).to.throw(/write-only queryable/)
 		}
 		for (const op of ['unionBy', 'intersectBy', 'exceptBy'] as const) {
-			expect(() => q[op](cmd as never, (u) => u.id), op).to.throw(/write-only command/)
+			expect(() => q[op](cmd as never, (u) => u.id), op).to.throw(/write-only queryable/)
 		}
 	})
 
@@ -50,7 +50,7 @@ describe('idb write-only source guards (2.3)', () => {
 		const provider = makeProvider()
 		await seed(provider)
 		let runs = 0
-		const cmd = new WriteOnlyQuerySource<User>({
+		const cmd = new WriteOnlyQueryable<User>({
 			runCount: async () => {
 				runs++
 				return 1
@@ -66,7 +66,7 @@ describe('idb write-only source guards (2.3)', () => {
 		} catch (e) {
 			err = e
 		}
-		expect((err as Error).message).to.match(/write-only command/)
+		expect((err as Error).message).to.match(/write-only queryable/)
 		expect(runs).to.equal(0)
 	})
 
@@ -76,7 +76,7 @@ describe('idb write-only source guards (2.3)', () => {
 		// before any toArray execution.
 		const { materializeOther } = await import('../src/ops')
 		let runs = 0
-		const cmd = new WriteOnlyQuerySource<User>({
+		const cmd = new WriteOnlyQueryable<User>({
 			runCount: async () => {
 				runs++
 				return 1
@@ -92,16 +92,16 @@ describe('idb write-only source guards (2.3)', () => {
 		} catch (e) {
 			err = e
 		}
-		expect((err as Error).message).to.match(/write-only command/)
+		expect((err as Error).message).to.match(/write-only queryable/)
 		expect(runs).to.equal(0)
 	})
 
-	it('mergeFrom CUD rejects a write-only source before mutation', async () => {
+	it('mergeFrom CUD rejects a write-only queryable before mutation', async () => {
 		const provider = makeProvider()
 		await seed(provider)
 		const target = provider.store<User>('users')
 		let runs = 0
-		const cmd = new WriteOnlyQuerySource<User>({
+		const cmd = new WriteOnlyQueryable<User>({
 			runCount: async () => {
 				runs++
 				return 1
@@ -124,7 +124,7 @@ describe('idb write-only source guards (2.3)', () => {
 			err = e
 		}
 		// idb rejects mergeFrom outright, but the write-specific guard fires first.
-		expect((err as Error).message).to.match(/write-only command/)
+		expect((err as Error).message).to.match(/write-only queryable/)
 		expect(runs).to.equal(0)
 	})
 

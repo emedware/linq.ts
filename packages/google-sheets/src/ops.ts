@@ -1,5 +1,5 @@
 // Deferred op list shared by read roots and writable table roots.
-import type { JoinKind, SyncQuerySource } from '@linq.ts/core/provide'
+import type { JoinKind, SyncQueryable } from '@linq.ts/core/provide'
 
 export type SheetsOp =
 	| { kind: 'where'; run: (row: never) => boolean }
@@ -39,12 +39,12 @@ export type SheetsOp =
 			inner: () => Promise<unknown[]>
 			outerKey: (row: never) => unknown
 			innerKey: (row: unknown) => unknown
-			result: (o: never, g: SyncQuerySource<unknown>) => unknown
+			result: (o: never, g: SyncQueryable<unknown>) => unknown
 	  }
 	| {
 			kind: 'groupBy'
 			key: (row: never) => unknown
-			result: (k: never, g: SyncQuerySource<never>) => unknown
+			result: (k: never, g: SyncQueryable<never>) => unknown
 	  }
 	| {
 			kind: 'aggregateBy'
@@ -74,16 +74,16 @@ export function isShapeOp(op: SheetsOp): boolean {
 }
 
 export async function materializeOther(other: unknown): Promise<unknown[]> {
-	const q = other as { toArray?: unknown; syncSource?: SyncQuerySource<unknown> }
+	const q = other as { toArray?: unknown; syncQueryable?: SyncQueryable<unknown> }
 	if (other != null && typeof q.toArray === 'function') {
-		if (q.syncSource) return q.syncSource.toArray()
+		if (q.syncQueryable) return q.syncQueryable.toArray()
 		if (typeof (other as Iterable<unknown>)[Symbol.iterator] !== 'function')
 			return [...(await (q.toArray as () => Promise<unknown[]>)())]
 		return [...(other as Iterable<unknown>)]
 	}
 	if (other == null || typeof (other as Iterable<unknown>)[Symbol.iterator] !== 'function')
 		throw new Error(
-			'Sheets set operation over an async QuerySource is not supported: pass Entry[] or a provider root first'
+			'Sheets set operation over an async Queryable is not supported: pass Entry[] or a provider root first'
 		)
 	return [...(other as Iterable<unknown>)]
 }

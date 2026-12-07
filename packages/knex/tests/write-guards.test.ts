@@ -1,15 +1,15 @@
-import { WriteOnlyQuerySource } from '@linq.ts/core'
+import { WriteOnlyQueryable } from '@linq.ts/core'
 import { expect } from 'chai'
 import { provider, type User } from './provider'
 
 function writeCmd(rows: User[] = []) {
-	return new WriteOnlyQuerySource<User>({
+	return new WriteOnlyQueryable<User>({
 		runCount: async () => rows.length,
 		runRows: async () => rows,
 	})
 }
 
-describe('knex write-only source guards (2.2)', () => {
+describe('knex write-only queryable guards (2.2)', () => {
 	it('join/groupJoin reject write-only inners at composition', () => {
 		const q = provider.from<User>('users')
 		const cmd = writeCmd()
@@ -20,7 +20,7 @@ describe('knex write-only source guards (2.2)', () => {
 				(i: User) => i.id,
 				(o) => o
 			)
-		).to.throw(/write-only command/)
+		).to.throw(/write-only queryable/)
 		expect(() =>
 			q.groupJoin(
 				cmd as never,
@@ -28,23 +28,23 @@ describe('knex write-only source guards (2.2)', () => {
 				(i: User) => i.id,
 				(o) => o
 			)
-		).to.throw(/write-only command/)
+		).to.throw(/write-only queryable/)
 	})
 
 	it('set operations reject write-only others at composition', () => {
 		const q = provider.from<User>('users')
 		const cmd = writeCmd()
 		for (const op of ['concat', 'union', 'intersect', 'except'] as const) {
-			expect(() => q[op](cmd as never), op).to.throw(/write-only command/)
+			expect(() => q[op](cmd as never), op).to.throw(/write-only queryable/)
 		}
 		for (const op of ['unionBy', 'intersectBy', 'exceptBy'] as const) {
-			expect(() => q[op](cmd as never, (u) => u.id), op).to.throw(/write-only command/)
+			expect(() => q[op](cmd as never, (u) => u.id), op).to.throw(/write-only queryable/)
 		}
 	})
 
 	it('sequenceEqual rejects without executing the write (no toArray)', async () => {
 		let runs = 0
-		const cmd = new WriteOnlyQuerySource<User>({
+		const cmd = new WriteOnlyQueryable<User>({
 			runCount: async () => {
 				runs++
 				return 1
@@ -60,13 +60,13 @@ describe('knex write-only source guards (2.2)', () => {
 		} catch (e) {
 			err = e
 		}
-		expect((err as Error).message).to.match(/write-only command/)
+		expect((err as Error).message).to.match(/write-only queryable/)
 		expect(runs).to.equal(0)
 	})
 
 	it('client fallback rejects at composition: no SQL runs, write never executes', () => {
 		let runs = 0
-		const cmd = new WriteOnlyQuerySource<User>({
+		const cmd = new WriteOnlyQueryable<User>({
 			runCount: async () => {
 				runs++
 				return 1
@@ -78,7 +78,7 @@ describe('knex write-only source guards (2.2)', () => {
 		})
 		// union() composition itself throws synchronously — the deferred
 		// client-fallback closure (which would await toRows) is never built.
-		expect(() => provider.from<User>('users').union(cmd as never)).to.throw(/write-only command/)
+		expect(() => provider.from<User>('users').union(cmd as never)).to.throw(/write-only queryable/)
 		expect(runs).to.equal(0)
 	})
 
@@ -92,14 +92,14 @@ describe('knex write-only source guards (2.2)', () => {
 		expect(await active.count()).to.equal(4)
 	})
 
-	it('mergeFrom with a write-only source is rejected before any mutation', async () => {
+	it('mergeFrom with a write-only queryable is rejected before any mutation', async () => {
 		// The sqlite fixture cannot reach the pg-only SQL merge (dialect gate);
 		// the source-driven write path is exercised here through mem under the
 		// same guard contract, while the knex placement (first statement of
 		// compileMergePlan, before SQL compilation) is covered by review.
 		const { MemStore } = await import('@linq.ts/core/provide')
 		let runs = 0
-		const cmd = new WriteOnlyQuerySource<{ id: number }>({
+		const cmd = new WriteOnlyQueryable<{ id: number }>({
 			runCount: async () => {
 				runs++
 				return 1
@@ -122,7 +122,7 @@ describe('knex write-only source guards (2.2)', () => {
 		} catch (e) {
 			err = e
 		}
-		expect((err as Error).message).to.match(/write-only command/)
+		expect((err as Error).message).to.match(/write-only queryable/)
 		expect(runs).to.equal(0)
 	})
 })

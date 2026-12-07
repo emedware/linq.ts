@@ -45,8 +45,8 @@ const rows = await lq<User>`
 
 | Package | npm | What it does |
 |---|---|---|
-| `packages/core` | `@linq.ts/core` | Provider-neutral surface: `QuerySource` / `SyncQuerySource`, in-memory `from` / `range` / `repeat` / `empty`, CUD writes (`@linq.ts/core/provide`). |
-| `packages/knex` | private (`@linq.ts/knex`) | SQL provider: `KnexQueryProvider`, `KnexQuerySource`, deferred `toSQL()` / `toQueryPlan()` / streaming. |
+| `packages/core` | `@linq.ts/core` | Provider-neutral surface: `Queryable` / `SyncQueryable`, in-memory `from` / `range` / `repeat` / `empty`, CUD writes (`@linq.ts/core/provide`). |
+| `packages/knex` | private (`@linq.ts/knex`) | SQL provider: `KnexQueryProvider`, `KnexQueryable`, deferred `toSQL()` / `toQueryPlan()` / streaming. |
 | `packages/lq` | `@linq.ts/lq` | `lq` tagged-template DSL (`.` runtime, `./plugin` build plugin, `./grammars` editor grammars). |
 | `apps/editors` | private, never on npm | TS Server plugin + VSCode extension (`linq-ts.lq`): diagnostics + semantic tokens for `lq` templates. See its [README](./apps/editors/README.md). |
 
@@ -95,9 +95,9 @@ in-memory model, [`packages/knex`](./packages/knex/README.md) for SQL lowering +
 ## Repo layout
 
 ```text
-packages/core/src/   query.ts (QuerySource/SyncQuerySource shape) · mem-linq.ts (in-memory roots)
+packages/core/src/   query.ts (Queryable/SyncQueryable shape) · mem-linq.ts (in-memory roots)
                       cud.ts (writes) · parse.ts/nodes.ts/lx-types.ts (lambda → IR) · provide.ts (provider re-exports)
-packages/knex/src/    index.ts (KnexQuerySource/Provider) · engine.ts (IR → parameterized SQL)
+packages/knex/src/    index.ts (KnexQueryable/Provider) · engine.ts (IR → parameterized SQL)
 packages/lq/src/      index.ts (lq tag) · parser.ts/desugar.ts (parse + desugar)
                       plugin.ts (build plugin) · grammar-def.ts/grammars.ts (editor grammars)
                       keywords.ts (shared keyword tables)

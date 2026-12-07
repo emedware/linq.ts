@@ -1,8 +1,8 @@
 import { expect } from 'chai'
 import { MemStore } from '../src/mem'
-import type { SyncQuerySource } from '../src/query'
+import type { SyncQueryable } from '../src/query'
 import { from as syncFrom } from '../src/sync'
-import { SyncWriteOnlyQuerySource, writeOptionsSync } from '../src/write-only'
+import { SyncWriteOnlyQueryable, writeOptionsSync } from '../src/write-only'
 
 interface Child {
 	id: number
@@ -109,14 +109,14 @@ describe('sync-cud parity', () => {
 	})
 
 	it('read-only roots stay read-only', () => {
-		const q: SyncQuerySource<number> = syncFrom([1, 2, 3])
+		const q: SyncQueryable<number> = syncFrom([1, 2, 3])
 		expect((q as unknown as { update?: unknown }).update).to.equal(undefined)
 		expect((q as unknown as { insert?: unknown }).insert).to.equal(undefined)
 	})
 
-	it('sync write-only source: rows-then-count reuse, count-then-rows rejection, failure retention', () => {
+	it('sync write-only queryable: rows-then-count reuse, count-then-rows rejection, failure retention', () => {
 		let runs = 0
-		const src = new SyncWriteOnlyQuerySource<Child>({
+		const src = new SyncWriteOnlyQueryable<Child>({
 			runCount: () => {
 				runs++
 				return 2
@@ -136,7 +136,7 @@ describe('sync-cud parity', () => {
 		rowsOut[0].name = 'MUT'
 		expect(src.toArray()[0].name).to.equal('a')
 		let runs2 = 0
-		const src2 = new SyncWriteOnlyQuerySource<Child>({
+		const src2 = new SyncWriteOnlyQueryable<Child>({
 			runCount: () => {
 				runs2++
 				return 1
@@ -150,7 +150,7 @@ describe('sync-cud parity', () => {
 		throwsSync(() => src2.toArray(), 'count mode')
 		expect(runs2).to.equal(1)
 		let runs3 = 0
-		const src3 = new SyncWriteOnlyQuerySource<Child>({
+		const src3 = new SyncWriteOnlyQueryable<Child>({
 			runCount: () => {
 				runs3++
 				throw new Error('boom')
@@ -170,7 +170,7 @@ describe('sync-cud parity', () => {
 
 	it('sync writeOptions: read-source and post-execution rejection', () => {
 		throwsSync(() => writeOptionsSync(syncFrom([1, 2, 3]), { allowFullTable: true }), 'pending')
-		const src = new SyncWriteOnlyQuerySource<Child>({
+		const src = new SyncWriteOnlyQueryable<Child>({
 			runCount: () => 1,
 			runRows: () => [{ id: 1, name: 'a', age: 1, gifts: 0 }],
 		})

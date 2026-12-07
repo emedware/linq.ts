@@ -7,19 +7,12 @@ import type {
 	WriteTarget,
 } from './cud'
 import { AExecutor, guardScopedQuery } from './cud'
-import {
-	DirectQuerySource,
-	empty,
-	MemQuerySource,
-	range,
-	repeat,
-	setDefaultMemOwner,
-} from './mem-linq'
-import type { IterableRoot, Predicate, QueryProvider, QuerySource, SyncQuerySource } from './query'
+import { DirectQueryable, empty, MemQueryable, range, repeat, setDefaultMemOwner } from './mem-linq'
+import type { IterableRoot, Predicate, Queryable, QueryProvider, SyncQueryable } from './query'
 import { assertIterableRoot, stableKey } from './query'
 import { AStore } from './store'
 import { AQueryTable, ATable } from './table'
-import { assertReadableSource } from './write-only'
+import { assertReadableQueryable } from './write-only'
 
 /** Clone a row so stored, staged, and returned snapshots never alias each other. */
 function cloneRow<Entry extends object>(row: Entry): Entry {
@@ -69,7 +62,7 @@ function resolvePatch<Entry extends object>(patch: Patch<Entry>, row: Entry): Pa
 
 /**
  * Materialize a merge/deleteFrom source once, before the target mutates. Accepts any
- * enumerable query source (memory roots, derived views, other providers'
+ * enumerable queryable (memory roots, derived views, other providers'
  * sync sources, or async sources resolved via `toArray`); anything else is
  * rejected before the target changes.
  */
@@ -77,13 +70,13 @@ async function materializeMergeSource<Source>(
 	source: WriteCommandSource<Source>,
 	op = 'mergeFrom'
 ): Promise<Source[]> {
-	assertReadableSource(source, op)
-	if (source == null || typeof (source as QuerySource<Source>).toArray !== 'function') {
-		throw new Error(`${op} source must be a query source with toArray().`)
+	assertReadableQueryable(source, op)
+	if (source == null || typeof (source as Queryable<Source>).toArray !== 'function') {
+		throw new Error(`${op} source must be a queryable with toArray().`)
 	}
-	const sync = (source as unknown as { syncSource?: SyncQuerySource<Source> }).syncSource
+	const sync = (source as unknown as { syncQueryable?: SyncQueryable<Source> }).syncQueryable
 	const raw: unknown =
-		sync !== undefined ? sync.toArray() : await (source as QuerySource<Source>).toArray()
+		sync !== undefined ? sync.toArray() : await (source as Queryable<Source>).toArray()
 	if (
 		typeof raw === 'string' ||
 		raw == null ||
@@ -95,8 +88,8 @@ async function materializeMergeSource<Source>(
 }
 
 /**
- * Sync edge for source-driven writes: materialize `SyncQuerySource.toArray()`
- * or an iterable spread before the target mutates. Async `QuerySource` inputs
+ * Sync edge for source-driven writes: materialize `SyncQueryable.toArray()`
+ * or an iterable spread before the target mutates. Async `Queryable` inputs
  * (promise `toArray` without a sync iterator) reject with the same
  * readability/ownership checks as async — never silently treated as rows.
  */
@@ -104,14 +97,14 @@ export function materializeMergeSourceSync<Source>(
 	source: WriteCommandSource<Source>,
 	op = 'mergeFrom'
 ): Source[] {
-	assertReadableSource(source, op)
-	if (source == null || typeof (source as SyncQuerySource<Source>).toArray !== 'function') {
-		throw new Error(`${op} source must be a query source with toArray().`)
+	assertReadableQueryable(source, op)
+	if (source == null || typeof (source as SyncQueryable<Source>).toArray !== 'function') {
+		throw new Error(`${op} source must be a queryable with toArray().`)
 	}
-	if (isAsyncSource(source)) {
+	if (isAsyncQueryable(source)) {
 		throw new Error(`${op} source must be enumerable before changing the target.`)
 	}
-	const raw: unknown = (source as SyncQuerySource<Source>).toArray()
+	const raw: unknown = (source as SyncQueryable<Source>).toArray()
 	if (
 		typeof raw === 'string' ||
 		raw == null ||
@@ -122,11 +115,11 @@ export function materializeMergeSourceSync<Source>(
 	return [...(raw as Iterable<Source>)].map((row) => cloneRow(row as object) as Source)
 }
 
-/** Whether `value` is an async query source (promise `toArray`, no sync iterator). */
-function isAsyncSource<Source>(value: unknown): value is QuerySource<Source> {
+/** Whether `value` is an async queryable (promise `toArray`, no sync iterator). */
+function isAsyncQueryable<Source>(value: unknown): value is Queryable<Source> {
 	return (
 		value != null &&
-		typeof (value as QuerySource<Source>).toArray === 'function' &&
+		typeof (value as Queryable<Source>).toArray === 'function' &&
 		typeof (value as Iterable<Source>)[Symbol.iterator] !== 'function'
 	)
 }
@@ -658,42 +651,42 @@ export class MemTable<Entry extends object> extends ATable<Entry, MemHandle> {
 	get store(): MemStore {
 		return this.owner
 	}
-	protected querySource(): QuerySource<Entry> {
-		return MemQuerySource.from(this.collection as unknown as IterableRoot<Entry>, this.owner)
+	protected queryable(): Queryable<Entry> {
+		return MemQueryable.from(this.collection as unknown as IterableRoot<Entry>, this.owner)
 	}
 	/** Compat: sync pipeline of the backing collection (tests reach sync helpers through it). */
-	get syncSource(): SyncQuerySource<Entry> {
+	get syncQueryable(): SyncQueryable<Entry> {
 		return this.sync()
 	}
-	private sync(): SyncQuerySource<Entry> {
-		return new DirectQuerySource(this.collection as unknown as Iterable<Entry>, [], this.owner)
+	private sync(): SyncQueryable<Entry> {
+		return new DirectQueryable(this.collection as unknown as Iterable<Entry>, [], this.owner)
 	}
-	append(e: Entry): QuerySource<Entry> {
-		return this.sync().append(e) as unknown as QuerySource<Entry>
+	append(e: Entry): Queryable<Entry> {
+		return this.sync().append(e) as unknown as Queryable<Entry>
 	}
-	prepend(e: Entry): QuerySource<Entry> {
-		return this.sync().prepend(e) as unknown as QuerySource<Entry>
+	prepend(e: Entry): Queryable<Entry> {
+		return this.sync().prepend(e) as unknown as Queryable<Entry>
 	}
-	skipWhile(p: Predicate<Entry>): QuerySource<Entry> {
-		return this.sync().skipWhile(p) as unknown as QuerySource<Entry>
+	skipWhile(p: Predicate<Entry>): Queryable<Entry> {
+		return this.sync().skipWhile(p) as unknown as Queryable<Entry>
 	}
-	takeWhile(p: Predicate<Entry>): QuerySource<Entry> {
-		return this.sync().takeWhile(p) as unknown as QuerySource<Entry>
+	takeWhile(p: Predicate<Entry>): Queryable<Entry> {
+		return this.sync().takeWhile(p) as unknown as Queryable<Entry>
 	}
-	skipLast(n: number): QuerySource<Entry> {
-		return this.sync().skipLast(n) as unknown as QuerySource<Entry>
+	skipLast(n: number): Queryable<Entry> {
+		return this.sync().skipLast(n) as unknown as Queryable<Entry>
 	}
-	takeLast(n: number): QuerySource<Entry> {
-		return this.sync().takeLast(n) as unknown as QuerySource<Entry>
+	takeLast(n: number): Queryable<Entry> {
+		return this.sync().takeLast(n) as unknown as Queryable<Entry>
 	}
-	chunk(size: number): QuerySource<Entry[]> {
-		return this.sync().chunk(size) as unknown as QuerySource<Entry[]>
+	chunk(size: number): Queryable<Entry[]> {
+		return this.sync().chunk(size) as unknown as Queryable<Entry[]>
 	}
-	zip<O, R>(o: SyncQuerySource<O> | IterableRoot<O>, f: (a: Entry, b: O) => R): QuerySource<R> {
-		return this.sync().zip(o, f) as unknown as QuerySource<R>
+	zip<O, R>(o: SyncQueryable<O> | IterableRoot<O>, f: (a: Entry, b: O) => R): Queryable<R> {
+		return this.sync().zip(o, f) as unknown as Queryable<R>
 	}
-	selectMany<O>(f: (e: Entry) => SyncQuerySource<O> | O[] | Iterable<O>): QuerySource<O> {
-		return this.sync().selectMany(f) as unknown as QuerySource<O>
+	selectMany<O>(f: (e: Entry) => SyncQueryable<O> | O[] | Iterable<O>): Queryable<O> {
+		return this.sync().selectMany(f) as unknown as Queryable<O>
 	}
 }
 /**
@@ -719,20 +712,20 @@ export class MemStore extends AStore<MemHandle> implements QueryProvider {
 		return MemStore.shared
 	}
 	from<Entry extends object>(source: MemHandle<Entry>): MemTable<Entry>
-	from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry>
-	from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry> {
+	from<Entry>(source: IterableRoot<Entry>): Queryable<Entry>
+	from<Entry>(source: IterableRoot<Entry>): Queryable<Entry> {
 		if (isObjectCollection(source)) {
-			return new MemTable(source as MemHandle<object>, this) as unknown as QuerySource<Entry>
+			return new MemTable(source as MemHandle<object>, this) as unknown as Queryable<Entry>
 		}
-		return MemQuerySource.from(source, this.owner)
+		return MemQueryable.from(source, this.owner)
 	}
-	range(start: number, count: number): QuerySource<number> {
+	range(start: number, count: number): Queryable<number> {
 		return range(start, count, this.owner)
 	}
-	repeat<Entry>(value: Entry, count: number): QuerySource<Entry> {
+	repeat<Entry>(value: Entry, count: number): Queryable<Entry> {
 		return repeat(value, count, this.owner)
 	}
-	empty<Entry>(): QuerySource<Entry> {
+	empty<Entry>(): Queryable<Entry> {
 		return empty<Entry>(this.owner)
 	}
 	get owner(): AExecutor<MemHandle> {
@@ -784,14 +777,14 @@ export class MemStore extends AStore<MemHandle> implements QueryProvider {
 }
 
 /**
- * Synchronous writable memory root: `SyncQuerySource` reads over the live
+ * Synchronous writable memory root: `SyncQueryable` reads over the live
  * backing collection plus sync CUD verbs delegating through the owning
  * `SyncMemStore` (`Async=false` instantiation — same runners, guards, and
  * clone discipline as async). No promises involved.
  */
 export class SyncMemTable<Entry extends object>
 	extends AQueryTable<Entry, MemHandle<Entry>, false>
-	implements SyncQuerySource<Entry>
+	implements SyncQueryable<Entry>
 {
 	constructor(
 		private readonly collection: MemHandle<Entry>,
@@ -808,48 +801,48 @@ export class SyncMemTable<Entry extends object>
 	get store(): SyncMemStore {
 		return this.owner
 	}
-	protected override querySource(): SyncQuerySource<Entry> {
-		return new DirectQuerySource(this.collection as unknown as Iterable<Entry>, [], this.owner)
+	protected override queryable(): SyncQueryable<Entry> {
+		return new DirectQueryable(this.collection as unknown as Iterable<Entry>, [], this.owner)
 	}
-	reverse(): SyncQuerySource<Entry> {
-		return this.querySource().reverse()
+	reverse(): SyncQueryable<Entry> {
+		return this.queryable().reverse()
 	}
-	append(e: Entry): SyncQuerySource<Entry> {
-		return this.querySource().append(e)
+	append(e: Entry): SyncQueryable<Entry> {
+		return this.queryable().append(e)
 	}
-	prepend(e: Entry): SyncQuerySource<Entry> {
-		return this.querySource().prepend(e)
+	prepend(e: Entry): SyncQueryable<Entry> {
+		return this.queryable().prepend(e)
 	}
-	skipWhile(p: Predicate<Entry>): SyncQuerySource<Entry> {
-		return this.querySource().skipWhile(p)
+	skipWhile(p: Predicate<Entry>): SyncQueryable<Entry> {
+		return this.queryable().skipWhile(p)
 	}
-	takeWhile(p: Predicate<Entry>): SyncQuerySource<Entry> {
-		return this.querySource().takeWhile(p)
+	takeWhile(p: Predicate<Entry>): SyncQueryable<Entry> {
+		return this.queryable().takeWhile(p)
 	}
-	skipLast(n: number): SyncQuerySource<Entry> {
-		return this.querySource().skipLast(n)
+	skipLast(n: number): SyncQueryable<Entry> {
+		return this.queryable().skipLast(n)
 	}
-	takeLast(n: number): SyncQuerySource<Entry> {
-		return this.querySource().takeLast(n)
+	takeLast(n: number): SyncQueryable<Entry> {
+		return this.queryable().takeLast(n)
 	}
-	chunk(size: number): SyncQuerySource<Entry[]> {
-		return this.querySource().chunk(size)
+	chunk(size: number): SyncQueryable<Entry[]> {
+		return this.queryable().chunk(size)
 	}
-	zip<O, R>(o: SyncQuerySource<O> | IterableRoot<O>, f: (a: Entry, b: O) => R): SyncQuerySource<R> {
-		return this.querySource().zip(o, f)
+	zip<O, R>(o: SyncQueryable<O> | IterableRoot<O>, f: (a: Entry, b: O) => R): SyncQueryable<R> {
+		return this.queryable().zip(o, f)
 	}
-	selectMany<O>(f: (e: Entry) => SyncQuerySource<O> | O[] | Iterable<O>): SyncQuerySource<O> {
-		return this.querySource().selectMany(f)
+	selectMany<O>(f: (e: Entry) => SyncQueryable<O> | O[] | Iterable<O>): SyncQueryable<O> {
+		return this.queryable().selectMany(f)
 	}
 	*[Symbol.iterator](): Generator<Entry, void, void> {
-		yield* this.querySource().toArray()
+		yield* this.queryable().toArray()
 	}
 }
 
 /** Use the shared store for mutable object collections and query other iterables. */
 export function from<Entry extends object>(source: MemHandle<Entry>): MemTable<Entry>
-export function from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry>
-export function from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry> {
+export function from<Entry>(source: IterableRoot<Entry>): Queryable<Entry>
+export function from<Entry>(source: IterableRoot<Entry>): Queryable<Entry> {
 	return MemStore.instance.from(source)
 }
 
@@ -874,18 +867,18 @@ export class SyncMemStore extends AExecutor<MemHandle, false> {
 		return this
 	}
 	from<Entry extends object>(source: MemHandle<Entry>): SyncMemTable<Entry>
-	from<Entry>(source: IterableRoot<Entry>): SyncQuerySource<Entry>
+	from<Entry>(source: IterableRoot<Entry>): SyncQueryable<Entry>
 	from<Entry extends object>(
 		source: IterableRoot<Entry>
-	): SyncMemTable<Entry> | SyncQuerySource<Entry> {
+	): SyncMemTable<Entry> | SyncQueryable<Entry> {
 		if (isObjectCollection(source)) {
 			return new SyncMemTable(source as MemHandle<object>, this) as unknown as SyncMemTable<
 				Entry & object
 			>
 		}
-		assertReadableSource(source, 'from')
+		assertReadableQueryable(source, 'from')
 		assertIterableRoot(source as Iterable<Entry>, 'from')
-		return new DirectQuerySource(source as Iterable<Entry>, [], this.owner)
+		return new DirectQueryable(source as Iterable<Entry>, [], this.owner)
 	}
 	protected doExecute<Target extends object, Source = any>(
 		target: WriteTarget<Target, MemHandle, false>,
@@ -952,17 +945,14 @@ export class MemTransaction extends AExecutor<MemHandle> implements Transaction<
 	 * stronger isolation or conflict detection beyond per-transaction staging.
 	 *
 	 * @param target - writable root declared for this transaction
-	 * @returns guarded `QuerySource` over the staged copy (live rows untouched until `commit()`)
+	 * @returns guarded `Queryable` over the staged copy (live rows untouched until `commit()`)
 	 * @throws when the transaction is settled, or the target belongs to another executor
 	 */
-	query<Entry extends object>(target: WriteTarget<Entry, MemHandle>): QuerySource<Entry> {
+	query<Entry extends object>(target: WriteTarget<Entry, MemHandle>): Queryable<Entry> {
 		if (this.settled) throw new Error('Transaction has already been committed or rolled back.')
 		if ((target as WriteTarget<Entry, MemHandle>).owner !== this.owner)
 			throw new Error('Write target belongs to another CUD executor.')
-		const stagedView = MemQuerySource.from(
-			this.stagingFor(target) as IterableRoot<Entry>,
-			this.owner
-		)
+		const stagedView = MemQueryable.from(this.stagingFor(target) as IterableRoot<Entry>, this.owner)
 		return guardScopedQuery(stagedView, () => this.settled)
 	}
 	private stagingFor<Entry extends object>(

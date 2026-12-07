@@ -3,11 +3,11 @@
 C#-parity query-comprehension DSL as a tagged template. `lq` desugars to the existing
 `where` / `select` / `orderBy` / `join` / `groupBy` method calls — no new execution path,
 both providers work unchanged. The tag returns one content-independent `LqResult<Output>`
-(`QuerySource<Output> | WriteOnlyQuerySource<Output>`): read templates lower to lazy
+(`Queryable<Output> | WriteOnlyQueryable<Output>`): read templates lower to lazy
 ordinary sources, write templates (`update`/`delete`/`insert` heads) to deferred
 single-execution write commands — `count()`/`await` share count mode, `toArray()` selects
 rows mode, and awaiting an ordinary read query runs nothing (reads are non-thenable).
-All other write-source methods reject without executing, and write-only sources never
+All other write-source methods reject without executing, and write-only queryables never
 feed another query (pass explicit arrays instead). `writeOptions(cmd, …)` configures the
 pending command in place; failures are retained per instance, so retry with a new command.
 
@@ -85,7 +85,7 @@ new range variable. One terminal `select` ends the query (no clause may follow i
 ## Placeholders
 
 * Sources (`in` / `join … in`) consume a placeholder **structurally** — exactly one
-  `${...}` there, which is the collection (or `QuerySource`) itself.
+  `${...}` there, which is the collection (or `Queryable`) itself.
 * Value placeholders inside expression fragments lower to inline JSON literals
   (number / string / boolean / `null` / `undefined` only): `where u.age > ${min}`.
   Non-primitives there throw explicitly — pass collections via `in ${src}`.
@@ -96,7 +96,7 @@ new range variable. One terminal `select` ends the query (no clause may follow i
 
 | File | What it does |
 |---|---|
-| `src/index.ts` | `lq` tag (`.` entry, runtime-neutral — never imports node-only code), `validateLqTemplate`, `interleave`, `LqResult<Output>` (`QuerySource \| WriteOnlyQuerySource`, one content-independent signature), `constructLqWrite` (shared deferred write constructor used by compiled emission), `writeOptions`. |
+| `src/index.ts` | `lq` tag (`.` entry, runtime-neutral — never imports node-only code), `validateLqTemplate`, `interleave`, `LqResult<Output>` (`Queryable \| WriteOnlyQueryable`, one content-independent signature), `constructLqWrite` (shared deferred write constructor used by compiled emission), `writeOptions`. |
 | `src/parser.ts` | Shared lexer: clause splitter, `ParsedClause` / `ParsedQuery`, `LqSyntaxError(clauseIndex, clauseKind, fragment, message)`. Placeholder-aware (`\0{i}\0` markers); string/template literals masked so scanning never splits inside them. Write heads: `update <v> in ${target}`, `delete <v> in ${target}`, `insert in ${target} [from <v> in ${source}]` (source-`from` merged via `mergeInsertSourceFrom`). |
 | `src/desugar.ts` | Validation + execution: `desugar(body, values)` → `DesugarPlan.run()`, structural `analyzeStructure` (provider/value-free, reads) + `analyzeWriteStructure` (provider-free, writes), `emitMethodCalls` (method-chain emission) + `emitWriteCall` (single-evaluation `constructLqWrite` emission). Errors are `lq: clause N (kind) …: \`fragment\``. |
 | `src/plugin.ts` | `./plugin` build plugin (node-only): `findLqTemplates`, `validateSource` / `validateSourceWithRanges` (fail builds with runtime-identical diagnostics, reads + writes), `compileBody` / `compileSource` (emit `from(…).where(…).select(…)` for analyzable reads, single-evaluation `constructLqWrite({…})` for analyzable writes, else fall back to the runtime tag), `lqPlugin({ mode: 'validate-only' \| 'compile', tag })`. |

@@ -1,7 +1,7 @@
 import { type Expression, type Literal, parse } from 'acorn'
 import { type AnalyzedObject, DbObject, type DbValue, DbVariable } from './lx-types'
 import { parseExpression, toDbValue } from './nodes'
-import type { SyncQuerySource } from './query'
+import type { SyncQueryable } from './query'
 
 /**
  * Compile an object-literal selector to its IR: `parseObject(u => ({ a: u.age }))`.
@@ -244,7 +244,7 @@ export function parseJoinResult<Outer, Inner, Result>(
  * @throws when params are not exactly two identifiers, or the body is not an object literal
  */
 export function parseGroupResult<Entry, Key, Result>(
-	resultSelector: (key: Key, entries: SyncQuerySource<Entry>) => Result
+	resultSelector: (key: Key, entries: SyncQueryable<Entry>) => Result
 ): DbObject<Result> {
 	const source = resultSelector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
@@ -311,7 +311,7 @@ export function parseGroupResult<Entry, Key, Result>(
  * @throws when params are not exactly two identifiers, or the body is not an object literal
  */
 export function parseGroupJoinResult<Outer, Inner, Result>(
-	result: (outer: Outer, group: SyncQuerySource<Inner>) => Result
+	result: (outer: Outer, group: SyncQueryable<Inner>) => Result
 ): DbObject<Result> {
 	const source = result.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })

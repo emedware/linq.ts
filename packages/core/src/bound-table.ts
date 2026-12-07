@@ -1,5 +1,5 @@
 import type { AExecutor, Transaction } from './cud'
-import type { QuerySource } from './query'
+import type { Queryable } from './query'
 import type { AStore } from './store'
 import { ATable } from './table'
 
@@ -28,7 +28,7 @@ export class BoundTable<Entry extends object, Handle = unknown> extends ATable<E
 	get executor(): AExecutor<Handle> {
 		return this.trx
 	}
-	protected querySource(): QuerySource<Entry> {
+	protected queryable(): Queryable<Entry> {
 		return this.trx.query(this.base)
 	}
 }

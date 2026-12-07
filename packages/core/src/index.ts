@@ -3,7 +3,7 @@
 // `from(...)` here is the mem overload — every object-collection root is a
 // table (queryable + native write verbs), read-only otherwise. `mem` is the
 // shared memory store; `from` is sugar over it. Also re-exports the
-// `QuerySource` shapes end-users program against, so this entry replaces
+// `Queryable` shapes end-users program against, so this entry replaces
 // `./query` for consumers.
 
 export * from './bound-table'
@@ -18,7 +18,7 @@ export type {
 	WriteTarget,
 } from './cud'
 export * from './mem'
-export { DirectQuerySource, empty, MemQuerySource, range, repeat } from './mem-linq'
+export { DirectQueryable, empty, MemQueryable, range, repeat } from './mem-linq'
 export type { Await, SameFlavor } from './query'
 export {
 	asPredicate,
@@ -41,9 +41,9 @@ export {
 	type Ordering,
 	type Predicate,
 	partialToDbValue,
+	type Queryable,
 	type QueryProvider,
-	type QuerySource,
-	type SyncQuerySource,
+	type SyncQueryable,
 	singleOrDefaultImpl,
 	snapshotPartial,
 	snapshotToDbValue,
@@ -57,18 +57,18 @@ export * from './store'
 export * from './table'
 export type {
 	PendingWriteOptions,
-	SyncWriteOnlyQuerySource,
+	SyncWriteOnlyQueryable,
 	WriteCommandOptions,
 	WriteExecutor,
 	WriteResultMode,
 } from './write-only'
 export {
-	assertReadableSource,
+	assertReadableQueryable,
 	cloneSnapshot,
-	isWriteOnlySource,
+	isWriteOnlyQueryable,
 	normalizeWriteOptions,
-	WRITE_ONLY_SOURCE,
-	WriteOnlyQuerySource,
+	WRITE_ONLY_QUERYABLE,
+	WriteOnlyQueryable,
 	writeOptions,
 	writeOptionsSync,
 } from './write-only'

@@ -7,7 +7,7 @@ export type JoinKind = 'inner' | 'left'
  * Non-string iterable accepted as an in-memory query root or set-op `other` side.
  * Strings are `Iterable<string>` but ambiguous (chars vs a single row): `from()`
  * rejects them at runtime — `split`/`spread` first. Any other `Iterable`
- * (`Array`, `Set`, generator, `SyncQuerySource`) satisfies this.
+ * (`Array`, `Set`, generator, `SyncQueryable`) satisfies this.
  *
  * @example
  * ```ts
@@ -111,10 +111,10 @@ export function stableKey(value: unknown): string {
 
 /** Element accessors mirror C#: throwing variants vs OrDefault (dft ?? null). */
 export type Await<Async extends boolean, T> = Async extends true ? Promise<T> : T
-/** Same flavour as the receiver: `QuerySource` when async, `SyncQuerySource` when sync. */
+/** Same flavour as the receiver: `Queryable` when async, `SyncQueryable` when sync. */
 export type SameFlavor<Async extends boolean, T> = Async extends true
-	? QuerySource<T>
-	: SyncQuerySource<T>
+	? Queryable<T>
+	: SyncQueryable<T>
 
 /**
  * Unary read predicate: a callback or a partial-object example.
@@ -128,8 +128,8 @@ export type SameFlavor<Async extends boolean, T> = Async extends true
  *
  * The object half is only offered for non-array entries: `Partial` over an
  * array collapses to the array itself, which would both accept nonsense
- * (`where([1, 2])`) and break `QuerySource<X>` → `QuerySource<unknown>`
- * assignability through `chunk()` (`SyncQuerySource<Entry[]>`). Array and
+ * (`where([1, 2])`) and break `Queryable<X>` → `Queryable<unknown>`
+ * assignability through `chunk()` (`SyncQueryable<Entry[]>`). Array and
  * scalar rows keep the callback form.
  *
  * @example
@@ -298,18 +298,18 @@ export function asPredicate<Entry>(
 	return filter as unknown as Predicate<Entry> | undefined
 }
 
-/** Single shape shared by async (`QuerySource`) and sync (`SyncQuerySource`) sequences.
+/** Single shape shared by async (`Queryable`) and sync (`SyncQueryable`) sequences.
  * `Async=true` awaits terminals; `Async=false` returns values directly.
- * Group inners stay `SyncQuerySource` in both flavours: the selector is compiled (Knex) or run inline (Array), never awaited.
+ * Group inners stay `SyncQueryable` in both flavours: the selector is compiled (Knex) or run inline (Array), never awaited.
  *
- * Memory-only sequence ops live on `SyncQuerySource`, not here: `append`,
+ * Memory-only sequence ops live on `SyncQueryable`, not here: `append`,
  * `prepend`, `skipWhile`, `takeWhile`, `skipLast`, `takeLast`, `chunk`, `zip`,
  * `takeLast`, `chunk`, `zip`, `selectMany`.
  * `reverse()` stays here (ordered reversal flips the ORDER BY chain);
- * `SyncQuerySource` is only implemented in-memory. */
-interface QueryShape<Entry, Async extends boolean, Self> {
+ * `SyncQueryable` is only implemented in-memory. */
+interface QueryableShape<Entry, Async extends boolean, Self> {
 	/** Opaque provider provenance for this query root and its derived views.
-	 * Read-only query sources expose this as `object`; writable sources
+	 * Read-only queryables expose this as `object`; writable sources
 	 * (`WriteTarget`) narrow it to the owning `CUD` executor. Managed once
 	 * per root (delegated from the wrapped pipeline) — never re-stored. */
 	readonly owner: object
@@ -426,28 +426,28 @@ export type EntryOf<Source extends { readonly entry?: unknown }> = Exclude<
 	undefined
 >
 
-export interface QuerySource<Entry> extends QueryShape<Entry, true, QuerySource<Entry>> {
+export interface Queryable<Entry> extends QueryableShape<Entry, true, Queryable<Entry>> {
 	/** Row-by-row iteration without full buffering (cursor on remote providers). */
 	[Symbol.asyncIterator](): AsyncIterator<Entry, void, void> | AsyncGenerator<Entry, void, void>
 }
 /**
  * In-memory-only sequence surface — positional or cursor ops with no
  * relational meaning. Only implemented in-memory; SQL providers don't stub
- * these, they simply don't exist on `QuerySource`.
+ * these, they simply don't exist on `Queryable`.
  */
-export interface SyncQuerySource<Entry> extends QueryShape<Entry, false, SyncQuerySource<Entry>> {
-	reverse(): SyncQuerySource<Entry>
-	append(entry: Entry): SyncQuerySource<Entry>
-	prepend(entry: Entry): SyncQuerySource<Entry>
-	skipWhile(predicate: Predicate<Entry>): SyncQuerySource<Entry>
-	takeWhile(predicate: Predicate<Entry>): SyncQuerySource<Entry>
-	skipLast(n: number): SyncQuerySource<Entry>
-	takeLast(n: number): SyncQuerySource<Entry>
-	chunk(size: number): SyncQuerySource<Entry[]>
+export interface SyncQueryable<Entry> extends QueryableShape<Entry, false, SyncQueryable<Entry>> {
+	reverse(): SyncQueryable<Entry>
+	append(entry: Entry): SyncQueryable<Entry>
+	prepend(entry: Entry): SyncQueryable<Entry>
+	skipWhile(predicate: Predicate<Entry>): SyncQueryable<Entry>
+	takeWhile(predicate: Predicate<Entry>): SyncQueryable<Entry>
+	skipLast(n: number): SyncQueryable<Entry>
+	takeLast(n: number): SyncQueryable<Entry>
+	chunk(size: number): SyncQueryable<Entry[]>
 	zip<Other, Result>(
-		other: SyncQuerySource<Other> | IterableRoot<Other>,
+		other: SyncQueryable<Other> | IterableRoot<Other>,
 		selector: (a: Entry, b: Other) => Result
-	): SyncQuerySource<Result>
+	): SyncQueryable<Result>
 	/**
 	 * In-memory flat-map over a nested collection per row (`x.tags`).
 	 * No relational form: there is no nested table per row to join against.
@@ -455,8 +455,8 @@ export interface SyncQuerySource<Entry> extends QueryShape<Entry, false, SyncQue
 	 * `lq` multi-`from` over member collections uses this in-memory only.
 	 */
 	selectMany<Output>(
-		selector: (entry: Entry) => SyncQuerySource<Output> | Output[] | Iterable<Output>
-	): SyncQuerySource<Output>
+		selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
+	): SyncQueryable<Output>
 }
 export type Ordering<Entry> = { selector: (entry: Entry) => any; direction: 'asc' | 'desc' }
 export function compareBy<Entry>(a: Entry, b: Entry, orders: Ordering<any>[]): number {
@@ -475,16 +475,16 @@ export interface QueryProvider {
 	 * generator — never `string`); table-bound providers (Knex) take a table
 	 * name. Method bivariance keeps both assignable here.
 	 */
-	from<Entry>(source: never): QuerySource<Entry>
-	range(start: number, count: number): QuerySource<number>
-	repeat<T>(value: T, count: number): QuerySource<T>
-	empty<T>(): QuerySource<T>
+	from<Entry>(source: never): Queryable<Entry>
+	range(start: number, count: number): Queryable<number>
+	repeat<T>(value: T, count: number): Queryable<T>
+	empty<T>(): Queryable<T>
 }
-/** Shared `OrDefault` helpers + throw-stubs, formerly on `AQuerySource`.
- * Providers implement `QuerySource` directly and call these — no inheritance,
+/** Shared `OrDefault` helpers + throw-stubs, formerly on `AQueryable`.
+ * Providers implement `Queryable` directly and call these — no inheritance,
  * no `protected source: any`, no `get knex()` leak into core. */
 export function firstOrDefaultImpl<Entry>(
-	source: Pick<QuerySource<Entry>, 'first'>,
+	source: Pick<Queryable<Entry>, 'first'>,
 	predicate?: Predicate<Entry> | null,
 	dft?: Entry | null
 ): Promise<Entry | null> {
@@ -497,7 +497,7 @@ export function firstOrDefaultImpl<Entry>(
 }
 
 export function singleOrDefaultImpl<Entry>(
-	source: Pick<QuerySource<Entry>, 'single'>,
+	source: Pick<Queryable<Entry>, 'single'>,
 	predicate?: Predicate<Entry> | null,
 	dft?: Entry | null
 ): Promise<Entry | null> {
@@ -514,7 +514,7 @@ export function singleOrDefaultImpl<Entry>(
 }
 
 export function lastOrDefaultImpl<Entry>(
-	source: Pick<QuerySource<Entry>, 'last'>,
+	source: Pick<Queryable<Entry>, 'last'>,
 	predicate?: Predicate<Entry> | null,
 	dft?: Entry | null
 ): Promise<Entry | null> {
@@ -527,7 +527,7 @@ export function lastOrDefaultImpl<Entry>(
 }
 
 export function elementAtOrDefaultImpl<Entry>(
-	source: Pick<QuerySource<Entry>, 'elementAt'>,
+	source: Pick<Queryable<Entry>, 'elementAt'>,
 	index: number,
 	dft?: Entry | null
 ): Promise<Entry | null> {
@@ -538,7 +538,7 @@ export function elementAtOrDefaultImpl<Entry>(
 	}
 }
 
-/** One-shot throw-stub for provider-unsupported `QuerySource` members. */
+/** One-shot throw-stub for provider-unsupported `Queryable` members. */
 export function unsupported(op: string): never {
 	throw new Error(`${op} is not supported by this provider: materialize with toArray() first`)
 }

@@ -1,7 +1,7 @@
 import { expect } from 'chai'
 import {
-	DirectQuerySource,
-	type DirectQuerySource as DirectQuerySourceType,
+	DirectQueryable,
+	type DirectQueryable as DirectQueryableType,
 	empty,
 	from,
 	MemStore,
@@ -10,8 +10,8 @@ import {
 } from '../src'
 
 /** Sync in-memory root: the only surface carrying the memory-only sequence ops. */
-function sync<Entry>(rows: Entry[]): DirectQuerySourceType<Entry> {
-	return new DirectQuerySource(rows, [])
+function sync<Entry>(rows: Entry[]): DirectQueryableType<Entry> {
+	return new DirectQueryable(rows, [])
 }
 
 function* genOf<T>(rows: T[]): Generator<T> {
@@ -196,10 +196,10 @@ describe('set operations + windows', () => {
 	})
 	it('iterable roots: string roots rejected, composition + iteration', async () => {
 		expect(() => from('abc' as never)).to.throw(/non-string Iterable/)
-		// [Symbol.iterator] on the sync pipeline (DirectQuerySource), per task 1.2:
+		// [Symbol.iterator] on the sync pipeline (DirectQueryable), per task 1.2:
 		const filtered = from(users).where((u) => u.age > 25)
-		const sync = (filtered as unknown as { syncSource: DirectQuerySource<(typeof users)[number]> })
-			.syncSource
+		const sync = (filtered as unknown as { syncQueryable: DirectQueryable<(typeof users)[number]> })
+			.syncQueryable
 		const seen: string[] = []
 		for (const u of sync) seen.push(u.name)
 		expect(seen).to.deep.equal(['Bob'])

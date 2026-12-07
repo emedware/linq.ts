@@ -1,16 +1,16 @@
 import { expect } from 'chai'
 import { from } from '../src/mem-linq'
-import type { QuerySource } from '../src/query'
+import type { Queryable } from '../src/query'
 import {
-	assertReadableSource,
-	isWriteOnlySource,
-	WRITE_ONLY_SOURCE,
-	WriteOnlyQuerySource,
+	assertReadableQueryable,
+	isWriteOnlyQueryable,
+	WRITE_ONLY_QUERYABLE,
+	WriteOnlyQueryable,
 } from '../src/write-only'
 
 function makeCommand(count = 1, rows: { n: number }[] = [{ n: 1 }]) {
 	let runs = 0
-	const source = new WriteOnlyQuerySource<{ n: number }>({
+	const source = new WriteOnlyQueryable<{ n: number }>({
 		runCount: async () => {
 			runs++
 			return count
@@ -23,10 +23,10 @@ function makeCommand(count = 1, rows: { n: number }[] = [{ n: 1 }]) {
 	return { source, runs: () => runs }
 }
 
-describe('write-only query source (1.1)', () => {
-	it('implements the public QuerySource contract', async () => {
+describe('write-only queryable (1.1)', () => {
+	it('implements the public Queryable contract', async () => {
 		const { source } = makeCommand(2)
-		const asQuery: QuerySource<{ n: number }> = source
+		const asQuery: Queryable<{ n: number }> = source
 		expect(await asQuery.count()).to.equal(2)
 	})
 
@@ -37,36 +37,36 @@ describe('write-only query source (1.1)', () => {
 
 	it('carries the shared marker; probe detects it without instanceof', () => {
 		const { source } = makeCommand()
-		expect((source as unknown as Record<PropertyKey, unknown>)[WRITE_ONLY_SOURCE]).to.equal(true)
-		expect(isWriteOnlySource(source)).to.equal(true)
-		expect(isWriteOnlySource(Object.create(source))).to.equal(true)
+		expect((source as unknown as Record<PropertyKey, unknown>)[WRITE_ONLY_QUERYABLE]).to.equal(true)
+		expect(isWriteOnlyQueryable(source)).to.equal(true)
+		expect(isWriteOnlyQueryable(Object.create(source))).to.equal(true)
 	})
 
-	it('assertReadableSource rejects write-only sources (fresh and completed)', async () => {
+	it('assertReadableQueryable rejects write-only queryables (fresh and completed)', async () => {
 		const { source } = makeCommand(1, [{ n: 7 }])
-		expect(() => assertReadableSource(source, 'from')).to.throw(/write-only command/)
+		expect(() => assertReadableQueryable(source, 'from')).to.throw(/write-only queryable/)
 		await source.toArray()
-		expect(() => assertReadableSource(source, 'join')).to.throw(/write-only command/)
+		expect(() => assertReadableQueryable(source, 'join')).to.throw(/write-only queryable/)
 	})
 
-	it('assertReadableSource accepts arrays, plain iterables, and read sources', () => {
-		expect(() => assertReadableSource([{ n: 1 }], 'from')).to.not.throw()
-		expect(() => assertReadableSource(new Set([{ n: 1 }]), 'union')).to.not.throw()
-		expect(() => assertReadableSource(from([{ n: 1 }]), 'join')).to.not.throw()
-		expect(() => assertReadableSource('x', 'from')).to.not.throw()
-		expect(() => assertReadableSource(null, 'from')).to.not.throw()
+	it('assertReadableQueryable accepts arrays, plain iterables, and read sources', () => {
+		expect(() => assertReadableQueryable([{ n: 1 }], 'from')).to.not.throw()
+		expect(() => assertReadableQueryable(new Set([{ n: 1 }]), 'union')).to.not.throw()
+		expect(() => assertReadableQueryable(from([{ n: 1 }]), 'join')).to.not.throw()
+		expect(() => assertReadableQueryable('x', 'from')).to.not.throw()
+		expect(() => assertReadableQueryable(null, 'from')).to.not.throw()
 	})
 
 	it('provider wrappers forwarding the marker are detected', () => {
 		const wrapper = { isWriteOnly: true, toArray: async () => [] as { n: number }[] }
-		expect(isWriteOnlySource(wrapper)).to.equal(true)
-		expect(() => assertReadableSource(wrapper, 'concat')).to.throw(/write-only command/)
+		expect(isWriteOnlyQueryable(wrapper)).to.equal(true)
+		expect(() => assertReadableQueryable(wrapper, 'concat')).to.throw(/write-only queryable/)
 	})
 
-	it('regular QuerySource instances are non-thenable', () => {
+	it('regular Queryable instances are non-thenable', () => {
 		const q = from([{ n: 1 }])
 		expect((q as unknown as { then?: unknown }).then).to.equal(undefined)
-		expect(isWriteOnlySource(q)).to.equal(false)
+		expect(isWriteOnlyQueryable(q)).to.equal(false)
 	})
 
 	it('third-party read sources without then keep working and are not flagged', async () => {
@@ -81,13 +81,13 @@ describe('write-only query source (1.1)', () => {
 			toArray: async () => [{ n: 9 }],
 			count: async () => 1,
 		}
-		expect(isWriteOnlySource(thirdParty)).to.equal(false)
+		expect(isWriteOnlyQueryable(thirdParty)).to.equal(false)
 		expect(await thirdParty.toArray()).to.deep.equal([{ n: 9 }])
 
-		describe('write-only query source (1.2 single execution)', () => {
+		describe('write-only queryable (1.2 single execution)', () => {
 			it('concurrent count consumers share one execution', async () => {
 				let runs = 0
-				const source = new WriteOnlyQuerySource<{ n: number }>({
+				const source = new WriteOnlyQueryable<{ n: number }>({
 					runCount: async () => {
 						runs++
 						return 5
@@ -102,7 +102,7 @@ describe('write-only query source (1.1)', () => {
 
 			it('repeated await reuses the cached outcome', async () => {
 				let runs = 0
-				const source = new WriteOnlyQuerySource<{ n: number }>({
+				const source = new WriteOnlyQueryable<{ n: number }>({
 					runCount: async () => {
 						runs++
 						return 4
@@ -116,7 +116,7 @@ describe('write-only query source (1.1)', () => {
 
 			it('Promise.resolve and async-return assimilation execute once', async () => {
 				let runs = 0
-				const source = new WriteOnlyQuerySource<{ n: number }>({
+				const source = new WriteOnlyQueryable<{ n: number }>({
 					runCount: async () => {
 						runs++
 						return 6
@@ -154,7 +154,7 @@ describe('write-only query source (1.1)', () => {
 			it('retained failures reject again without retrying', async () => {
 				let runs = 0
 				const boom = new Error('boom')
-				const source = new WriteOnlyQuerySource<{ n: number }>({
+				const source = new WriteOnlyQueryable<{ n: number }>({
 					runCount: async () => {
 						runs++
 						throw boom
@@ -178,7 +178,7 @@ describe('write-only query source (1.1)', () => {
 			it('a new instance executes again explicitly', async () => {
 				let runs = 0
 				const make = () =>
-					new WriteOnlyQuerySource<{ n: number }>({
+					new WriteOnlyQueryable<{ n: number }>({
 						runCount: async () => {
 							runs++
 							return runs
@@ -192,8 +192,8 @@ describe('write-only query source (1.1)', () => {
 	})
 })
 
-describe('write-only query source (1.3 unsupported members)', () => {
-	const UNSUPPORTED: [string, (s: WriteOnlyQuerySource<{ n: number }>) => unknown][] = [
+describe('write-only queryable (1.3 unsupported members)', () => {
+	const UNSUPPORTED: [string, (s: WriteOnlyQueryable<{ n: number }>) => unknown][] = [
 		['where', (s) => s.where(() => true)],
 		['select', (s) => s.select((x) => x)],
 		['longCount', (s) => s.longCount()],
@@ -267,7 +267,7 @@ describe('write-only query source (1.3 unsupported members)', () => {
 	for (const [name, call] of UNSUPPORTED) {
 		it(`${name} throws without executing`, async () => {
 			let runs = 0
-			const source = new WriteOnlyQuerySource<{ n: number }>({
+			const source = new WriteOnlyQueryable<{ n: number }>({
 				runCount: async () => {
 					runs++
 					return 1
@@ -284,7 +284,7 @@ describe('write-only query source (1.3 unsupported members)', () => {
 				err = e
 			}
 			expect((err as Error)?.message ?? `${name}: no error`, name).to.match(
-				/not supported on a write-only command source/
+				/not supported on a write-only queryable/
 			)
 			expect(runs, name).to.equal(0)
 			// Later supported consumption still works — no mode was selected.
@@ -294,7 +294,7 @@ describe('write-only query source (1.3 unsupported members)', () => {
 	}
 
 	it('terminal unsupported members throw without executing', async () => {
-		const TERMINALS: [string, (s: WriteOnlyQuerySource<{ n: number }>) => unknown][] = [
+		const TERMINALS: [string, (s: WriteOnlyQueryable<{ n: number }>) => unknown][] = [
 			['firstOrDefault', (s) => s.firstOrDefault()],
 			['singleOrDefault', (s) => s.singleOrDefault()],
 			['last', (s) => s.last()],
@@ -316,7 +316,7 @@ describe('write-only query source (1.3 unsupported members)', () => {
 		]
 		for (const [name, call] of TERMINALS) {
 			let runs = 0
-			const source = new WriteOnlyQuerySource<{ n: number }>({
+			const source = new WriteOnlyQueryable<{ n: number }>({
 				runCount: async () => {
 					runs++
 					return 1
@@ -333,7 +333,7 @@ describe('write-only query source (1.3 unsupported members)', () => {
 				err = e
 			}
 			expect((err as Error)?.message ?? `${name}: no error`, name).to.match(
-				/not supported on a write-only command source/
+				/not supported on a write-only queryable/
 			)
 			expect(runs, name).to.equal(0)
 		}
@@ -341,7 +341,7 @@ describe('write-only query source (1.3 unsupported members)', () => {
 
 	it('async iteration throws without executing', async () => {
 		let runs = 0
-		const source = new WriteOnlyQuerySource<{ n: number }>({
+		const source = new WriteOnlyQueryable<{ n: number }>({
 			runCount: async () => {
 				runs++
 				return 1
@@ -359,14 +359,14 @@ describe('write-only query source (1.3 unsupported members)', () => {
 		} catch (e) {
 			err = e
 		}
-		expect((err as Error).message).to.match(/not supported on a write-only command source/)
+		expect((err as Error).message).to.match(/not supported on a write-only queryable/)
 		expect(runs).to.equal(0)
 	})
 })
 
-describe('write-only query source (1.4 snapshot protection)', () => {
+describe('write-only queryable (1.4 snapshot protection)', () => {
 	it('repeated toArray consumers cannot corrupt each other', async () => {
-		const source = new WriteOnlyQuerySource<{ n: number; tags: string[] }>({
+		const source = new WriteOnlyQueryable<{ n: number; tags: string[] }>({
 			runCount: async () => 1,
 			runRows: async () => [{ n: 1, tags: ['a'] }],
 		})
@@ -380,7 +380,7 @@ describe('write-only query source (1.4 snapshot protection)', () => {
 
 	it('mutating executor-owned rows after execution does not corrupt the cache', async () => {
 		const owned = [{ n: 1, tags: ['a'] }]
-		const source = new WriteOnlyQuerySource<{ n: number; tags: string[] }>({
+		const source = new WriteOnlyQueryable<{ n: number; tags: string[] }>({
 			runCount: async () => 1,
 			runRows: async () => owned,
 		})
@@ -393,7 +393,7 @@ describe('write-only query source (1.4 snapshot protection)', () => {
 	})
 
 	it('rows-mode count still reflects execution length after mutation', async () => {
-		const source = new WriteOnlyQuerySource<{ n: number }>({
+		const source = new WriteOnlyQueryable<{ n: number }>({
 			runCount: async () => 99,
 			runRows: async () => [{ n: 1 }, { n: 2 }],
 		})
@@ -403,21 +403,21 @@ describe('write-only query source (1.4 snapshot protection)', () => {
 	})
 })
 
-describe('write-only source guards (2.1 core)', () => {
+describe('write-only queryable guards (2.1 core)', () => {
 	function writeCmd(rows: { n: number }[] = [{ n: 1 }]) {
-		return new WriteOnlyQuerySource<{ n: number }>({
+		return new WriteOnlyQueryable<{ n: number }>({
 			runCount: async () => rows.length,
 			runRows: async () => rows,
 		})
 	}
 
-	it('from() rejects fresh and completed write-only sources', async () => {
+	it('from() rejects fresh and completed write-only queryables', async () => {
 		const { from } = await import('../src/mem-linq')
 		const fresh = writeCmd()
-		expect(() => from(fresh as unknown as never)).to.throw(/write-only command/)
+		expect(() => from(fresh as unknown as never)).to.throw(/write-only queryable/)
 		const done = writeCmd([{ n: 5 }])
 		expect(await done.toArray()).to.deep.equal([{ n: 5 }])
-		expect(() => from(done as unknown as never)).to.throw(/write-only command/)
+		expect(() => from(done as unknown as never)).to.throw(/write-only queryable/)
 	})
 
 	it('joins reject write-only inners at composition time', () => {
@@ -430,7 +430,7 @@ describe('write-only source guards (2.1 core)', () => {
 				(i: { n: number }) => i.n,
 				(o) => o
 			)
-		).to.throw(/write-only command/)
+		).to.throw(/write-only queryable/)
 		expect(() =>
 			outer.groupJoin(
 				cmd as unknown as never,
@@ -438,29 +438,29 @@ describe('write-only source guards (2.1 core)', () => {
 				(i: { n: number }) => i.n,
 				(o) => o
 			)
-		).to.throw(/write-only command/)
+		).to.throw(/write-only queryable/)
 	})
 
 	it('selectMany-produced write sources reject when yielded', () => {
 		const cmd = writeCmd()
 		const q = from([{ n: 1 }]).selectMany(() => cmd as unknown as never)
-		expect(() => q.toArray()).to.throw(/write-only command/)
+		expect(() => q.toArray()).to.throw(/write-only queryable/)
 	})
 
 	it('set operations reject write-only others, empty or not', () => {
 		const outer = from([{ n: 1 }])
 		const cmd = writeCmd()
 		for (const op of ['concat', 'union', 'intersect', 'except'] as const) {
-			expect(() => outer[op](cmd as unknown as never), op).to.throw(/write-only command/)
+			expect(() => outer[op](cmd as unknown as never), op).to.throw(/write-only queryable/)
 		}
 		// Empty-input shortcuts still validate: the guard runs before any short circuit.
 		const emptyOuter = from([] as { n: number }[])
-		expect(() => emptyOuter.union(cmd as unknown as never)).to.throw(/write-only command/)
+		expect(() => emptyOuter.union(cmd as unknown as never)).to.throw(/write-only queryable/)
 	})
 
 	it('sequenceEqual rejects without executing the write', async () => {
 		let runs = 0
-		const cmd = new WriteOnlyQuerySource<{ n: number }>({
+		const cmd = new WriteOnlyQueryable<{ n: number }>({
 			runCount: async () => {
 				runs++
 				return 1
@@ -476,7 +476,7 @@ describe('write-only source guards (2.1 core)', () => {
 		} catch (e) {
 			err = e
 		}
-		expect((err as Error).message).to.match(/write-only command/)
+		expect((err as Error).message).to.match(/write-only queryable/)
 		expect(runs).to.equal(0)
 	})
 
@@ -504,6 +504,6 @@ describe('write-only source guards (2.1 core)', () => {
 		} catch (e) {
 			err = e
 		}
-		expect((err as Error).message).to.match(/write-only command/)
+		expect((err as Error).message).to.match(/write-only queryable/)
 	})
 })
