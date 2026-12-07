@@ -47,6 +47,43 @@ describe('sheets table-local writes', () => {
 		expect(second.prepared).to.equal(0)
 		expect(second.skipped).to.equal(2)
 	})
+	it('prepareTable reconciles metadata drifted by row insert above', async () => {
+		const seed = new FakeSheetsTransport('ss1', [
+			{
+				tableId: 'u',
+				tableName: 'Users',
+				sheetTitle: 'Padded',
+				columns: [{ name: 'id', type: 'UNSPECIFIED' }],
+				rows: [['pad'], [1], [2]],
+			},
+		])
+		const provider = new GoogleSheetsProvider(
+			{ spreadsheetId: 'ss1', keys: [{ tableName: 'Users', keys: ['id'] }] },
+			seed
+		)
+		await provider.prepareTable('Users')
+		const t = seed
+		// Simulate a row inserted above the table: all metadata now sits one row
+		// too high vs the current grid convention.
+		const all = await t.findRowMetadata('ss1', 'linq.ts/row-id', ['u:[1]', 'u:[2]'])
+		expect(all).to.have.length(2)
+		t.deleteMetaForTest(all.map((m) => m.metadataId))
+		// re-create the same identities one row too high (stale convention)
+		const byValue = new Map(all.map((m) => [m.value, m]))
+		await t.createRowMetadata('ss1', [
+			{ rowIndex: (byValue.get('u:[1]')?.rowIndex ?? 1) - 1, sheetId: 101, value: 'u:[1]' },
+			{ rowIndex: (byValue.get('u:[2]')?.rowIndex ?? 1) - 1, sheetId: 101, value: 'u:[2]' },
+		])
+		const res = await provider.prepareTable('Users')
+		expect(res.reconciled).to.equal(2)
+		const usersT = provider.table<{ id: number; name: string }>('Users')
+		const n = await provider.execute(usersT, {
+			kind: 'update',
+			match: { id: 1 },
+			patch: { name: 'Ada2' },
+		})
+		expect(n).to.equal(1)
+	})
 	it('insert appends with supplied keys and attaches metadata', async () => {
 		const { provider } = await prepared()
 		const usersT = provider.table<{ id: number; name: string; total: number }>('Users')

@@ -53,7 +53,7 @@ export async function prepareTable(opts: {
 	tableName: string
 	keys: string[]
 	readRows: (t: SheetsTableMeta) => Promise<Record<string, unknown>[]>
-}): Promise<{ prepared: number; skipped: number }> {
+}): Promise<{ prepared: number; skipped: number; reconciled: number }> {
 	const all = await fetchDiscovery({
 		spreadsheetId: opts.spreadsheetId,
 		transport: opts.transport,
@@ -80,17 +80,17 @@ export async function prepareTable(opts: {
 				`Duplicate key ${ks} in '${table.tableName}': resolve duplicates before preparing.`,
 				{ table: table.tableName, operation: 'prepareTable' }
 			)
-	if (rows.length === 0) return { prepared: 0, skipped: 0 }
+	if (rows.length === 0) return { prepared: 0, skipped: 0, reconciled: 0 }
 	const identities = rows.map(
 		(r) => `${table.tableId}:${keyString(r as Record<string, unknown>, keys)}`
 	)
-	let existing: { metadataId: number; value: string }[] = []
+	let existing: { metadataId: number; value: string; rowIndex: number }[] = []
 	try {
 		existing = (await opts.transport.findRowMetadata(
 			opts.spreadsheetId,
 			SHEETS_ROW_METADATA_KEY,
 			identities
-		)) as { metadataId: number; value: string }[]
+		)) as { metadataId: number; value: string; rowIndex: number }[]
 	} catch (e) {
 		throw mapTransportError(e, {
 			spreadsheetId: opts.spreadsheetId,
@@ -98,15 +98,38 @@ export async function prepareTable(opts: {
 			operation: 'prepareTable',
 		})
 	}
-	const have = new Set(existing.map((e) => e.value))
+	// Expected 1-based sheet row for each identity under the current grid
+	// convention. Entries written under an older convention (or drifted after
+	// row insert/delete above the table) are removed and re-attached below.
+	const expectedRow = (i: number) => table.gridRange.startRowIndex + i + 1
+	const misplaced = existing.filter((e) => {
+		const i = identities.indexOf(e.value)
+		return i >= 0 && e.rowIndex !== expectedRow(i)
+	})
+	if (misplaced.length > 0) {
+		try {
+			await opts.transport.deleteRowMetadata(
+				opts.spreadsheetId,
+				misplaced.map((e) => e.metadataId)
+			)
+		} catch (e) {
+			throw mapTransportError(e, {
+				spreadsheetId: opts.spreadsheetId,
+				table: table.tableName,
+				operation: 'prepareTable',
+			})
+		}
+	}
+	const have = new Set(existing.filter((e) => !misplaced.includes(e)).map((e) => e.value))
 	const needIdx: number[] = []
 	identities.forEach((id, i) => {
 		if (!have.has(id)) needIdx.push(i)
 	})
-	if (needIdx.length === 0) return { prepared: 0, skipped: rows.length }
-	// Row indexes come from current boundaries: header row (startRowIndex is 0-based data start).
+	if (needIdx.length === 0)
+		return { prepared: 0, skipped: rows.length, reconciled: misplaced.length }
+	// Convert the 0-based grid position to a 1-based metadata row.
 	const entries = needIdx.map((i) => ({
-		rowIndex: table.gridRange.startRowIndex + i,
+		rowIndex: table.gridRange.startRowIndex + i + 1,
 		sheetId: table.sheetId,
 		value: identities[i],
 	}))
@@ -119,5 +142,6 @@ export async function prepareTable(opts: {
 			operation: 'prepareTable',
 		})
 	}
-	return { prepared: needIdx.length, skipped: rows.length - needIdx.length }
+	const reconciled = misplaced.filter((e) => needIdx.includes(identities.indexOf(e.value))).length
+	return { prepared: needIdx.length, skipped: rows.length - needIdx.length, reconciled }
 }

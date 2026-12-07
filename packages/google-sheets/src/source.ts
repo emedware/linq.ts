@@ -73,7 +73,15 @@ export async function fetchTableRows(
 	}
 	const rows: Record<string, unknown>[] = []
 	for (let r = 0; r < grid.values.length; r++) {
-		const cells = grid.values[r]
+		const full = grid.values[r]
+		// getByDataFilter returns full-width rows (sheet col 0..); windowed
+		// transports (fake/tests) return exactly the table columns. Slice by
+		// offset only when the response is wider than the table window.
+		const start = table.gridRange.startColumnIndex
+		const cells =
+			start > 0 && full.length > table.columns.length
+				? full.slice(start, start + table.columns.length)
+				: full
 		if (
 			cells.every(
 				(c) =>
@@ -94,7 +102,7 @@ export async function fetchTableRows(
 				tableName: table.tableName,
 				column: col,
 				cell,
-				rowNumber: table.gridRange.startRowIndex + r,
+				rowNumber: table.gridRange.startRowIndex + r + 1,
 				columnIndex: table.gridRange.startColumnIndex + c,
 				dateCodec: ctx.dateCodec,
 			})

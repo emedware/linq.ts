@@ -69,8 +69,8 @@ export class FakeSheetsTransport implements SheetsTransport {
 				columns: cols,
 				gridRange: {
 					sheetId: sid,
-					startRowIndex: baseRow,
-					endRowIndex: baseRow + seed.rows.length,
+					startRowIndex: baseRow - 1,
+					endRowIndex: baseRow - 1 + seed.rows.length,
 					startColumnIndex: 0,
 					endColumnIndex: cols.length,
 				},
@@ -121,7 +121,7 @@ export class FakeSheetsTransport implements SheetsTransport {
 			const used = cursor.get(t.sheetId) ?? 0
 			const total = sh?.rows.length ?? 0
 			const count = Math.min(this.counts.get(t.tableId) ?? total - used, Math.max(0, total - used))
-			t.gridRange = { ...t.gridRange, startRowIndex: used + 1, endRowIndex: used + 1 + count }
+			t.gridRange = { ...t.gridRange, startRowIndex: used, endRowIndex: used + count }
 			cursor.set(t.sheetId, used + count)
 		}
 	}
@@ -153,7 +153,7 @@ export class FakeSheetsTransport implements SheetsTransport {
 		const w = range.endColumnIndex - range.startColumnIndex
 		const out: SheetsCell[][] = []
 		for (let r = range.startRowIndex; r < range.endRowIndex; r++) {
-			const row = sh?.rows[r - 1] ?? null
+			const row = sh?.rows[r] ?? null
 			const cells: SheetsCell[] = []
 			for (let c = 0; c < w; c++) {
 				const cell = row?.cells[range.startColumnIndex + c]

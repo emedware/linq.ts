@@ -1,7 +1,9 @@
 // Table-local CUD: sparse metadata-addressed updates, tableId appends, logical deletes.
+
+import { decodeCell } from './decode'
 import { mapTransportError, SheetsError } from './errors'
 import { keyString } from './keys'
-import type { SheetsTableMeta, SheetsTransport, SheetsWriteOutcome } from './types'
+import type { SheetsCell, SheetsTableMeta, SheetsTransport, SheetsWriteOutcome } from './types'
 import { SHEETS_ROW_METADATA_KEY } from './types'
 
 export interface WriteCtx {
@@ -95,7 +97,8 @@ export function assertNoFormulaOverwrite(
 
 export async function verifyKeyStillMatches(
 	ctx: WriteCtx,
-	targets: { metadataId: number; key: string }[]
+	targets: { metadataId: number; key: string }[],
+	table?: { columns: { columnName: string }[]; gridRange?: { startColumnIndex?: number } }
 ): Promise<void> {
 	let current: { rows: { metadataId: number; cells: { effectiveValue?: unknown }[] }[] }
 	try {
@@ -119,15 +122,39 @@ export async function verifyKeyStillMatches(
 				`Prepared target ${t.metadataId} disappeared before the write; nothing was mutated for that record.`,
 				{ table: ctx.table.tableName, operation: 'verifyKeys' }
 			)
+		// getByDataFilter returns FULL-WIDTH rows (all sheet columns); the table may
+		// start at a nonzero column (e.g. B:C). Slice to the table window first.
+		const colOffset =
+			table?.gridRange?.startColumnIndex ?? ctx.table.gridRange.startColumnIndex ?? 0
+		const win = row.cells.slice(colOffset, colOffset + ctx.table.columns.length)
 		const decoded: Record<string, unknown> = {}
 		ctx.table.columns.forEach((c, i) => {
-			decoded[c.columnName] = row.cells[i]?.effectiveValue ?? null
+			const rawCell = win[i] ?? { effectiveValue: null }
+			// Decode exactly like reads (same column types): e.g. NUMBER 3 matches
+			// string '3' when the column was created untyped. Key compare must be
+			// type-consistent with fetchTableRows.
+			const cell: SheetsCell =
+				typeof rawCell === 'object' && rawCell !== null && 'effectiveValue' in rawCell
+					? (rawCell as SheetsCell)
+					: { effectiveValue: rawCell as unknown }
+			try {
+				decoded[c.columnName] = decodeCell({
+					spreadsheetId: ctx.spreadsheetId,
+					tableName: ctx.table.tableName,
+					column: c,
+					cell,
+					rowNumber: 0,
+					columnIndex: i,
+				})
+			} catch {
+				decoded[c.columnName] = cell.effectiveValue ?? null
+			}
 		})
 		const now = `${ctx.table.tableId}:${keyString(decoded, ctx.keys)}`
 		if (now !== t.key)
 			throw new SheetsError(
 				'KEY_MISMATCH',
-				`Key mismatch for prepared target ${t.metadataId}: expected ${t.key}, found ${now}.`,
+				`Key mismatch for prepared target ${t.metadataId}: expected ${t.key}, found ${now} (cells=${JSON.stringify(row?.cells ?? null)?.slice(0, 300)}).`,
 				{ table: ctx.table.tableName, operation: 'verifyKeys' }
 			)
 	}

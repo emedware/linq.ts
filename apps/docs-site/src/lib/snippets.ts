@@ -688,4 +688,25 @@ await provider.executeReturning(provider.table<User>('Users'), {
 // MISSING_KEY, DUPLICATE_KEY, MISSING_METADATA, KEY_MISMATCH,
 // FORMULA_CELL, INDETERMINATE (recover via prepareTable, never re-append)`,
 	},
+	'sheets-browser-auth': {
+		lang: 'ts',
+		code: `// Browser login: GIS token client + fetch transport (core stays credential-free)
+import { createFetchSheetsTransport, requestGoogleAccessToken } from '@linq.ts/google-sheets/auth-browser'
+import { GoogleSheetsProvider } from '@linq.ts/google-sheets'
+
+const token = await requestGoogleAccessToken({
+	clientId: import.meta.env.VITE_GOOGLE_CLIENT_ID, // authorized origin http://localhost:5174
+	// scopes defaults to spreadsheets-only; tokens live in memory only
+})
+const transport = createFetchSheetsTransport(() => token)
+const provider = new GoogleSheetsProvider({ spreadsheetId, keys: [{ tableName: 'Users', keys: ['id'] }] }, transport)`,
+	},
+	'sheets-fixture': {
+		lang: 'bash',
+		code: `# Dogfood fixture (workspace-excluded; installs packed tarballs like an outsider)
+pnpm --filter @linq.ts/google-sheets pack --pack-destination ../../fixtures/sheets-fe/vendor
+pnpm --filter @linq.ts/core pack --pack-destination ../../fixtures/sheets-fe/vendor
+cd fixtures/sheets-fe && cp .env.example .env && npm install && npm run dev
+# open http://localhost:5174 (Client ID origin) with a disposable spreadsheetId`,
+	},
 }

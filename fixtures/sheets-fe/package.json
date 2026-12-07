@@ -1,0 +1,23 @@
+{
+	"name": "sheets-fe-fixture",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"packageManager": "pnpm@10.7.1",
+	"description": "FE-only dogfood fixture for @linq.ts/google-sheets browser auth (workspace-excluded, tarball-installed).",
+	"scripts": {
+		"dev": "vite",
+		"build": "vite build",
+		"preview": "vite preview --port 5274",
+		"refresh": "sh ./refresh.sh",
+		"refresh:dev": "sh ./refresh.sh --dev"
+	},
+	"dependencies": {
+		"@linq.ts/core": "file:./vendor/linq.ts-core-0.1.0.tgz",
+		"@linq.ts/google-sheets": "file:./vendor/linq.ts-google-sheets-0.1.0.tgz"
+	},
+	"devDependencies": {
+		"typescript": "^5.9.3",
+		"vite": "^6.0.0"
+	}
+}

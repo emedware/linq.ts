@@ -32,6 +32,7 @@ export interface PreparedTableInfo {
 	tableName: string
 	prepared: number
 	skipped: number
+	reconciled?: number
 }
 
 export class GoogleSheetsQuerySource<Entry> extends SheetsQuerySource<Entry> {}
@@ -311,15 +312,30 @@ export class GoogleSheetsProvider
 			})
 			try {
 				const app = await ctx.transport.appendToTable(ctx.spreadsheetId, ctx.table.tableId, sparse)
-				if (app.appendedRowIndex == null)
-					throw new SheetsError('INDETERMINATE', 'Append completed with unknown row index.', {
-						table: ctx.table.tableName,
-						operation: 'insert',
-					})
+				let appendedRowIndex = app.appendedRowIndex
+				if (appendedRowIndex == null) {
+					// Table appends (AppendCellsRequest.tableId) report no usable range in
+					// the reply. Resolve the row by re-reading the table and matching
+					// the just-appended key — deterministic, no blind re-append.
+					const after = await this.currentDecoded(ctx.table)
+					const want = keyString(r, ctx.keys)
+					const matches: number[] = []
+					for (let i = 0; i < after.length; i++) {
+						if (keyString(after[i], ctx.keys) === want) matches.push(i)
+					}
+					if (matches.length !== 1) {
+						throw new SheetsError(
+							'INDETERMINATE',
+							`Append may have completed but the new row for key ${want} cannot be located unambiguously (${matches.length} matches). Recover with prepareTable (do not re-append).`,
+							{ table: ctx.table.tableName, operation: 'insert' }
+						)
+					}
+					appendedRowIndex = ctx.table.gridRange.startRowIndex + matches[0] + 1
+				}
 				try {
 					await ctx.transport.createRowMetadata(ctx.spreadsheetId, [
 						{
-							rowIndex: app.appendedRowIndex,
+							rowIndex: appendedRowIndex,
 							sheetId: ctx.table.sheetId,
 							value: `${ctx.table.tableId}:${keyString(r, ctx.keys)}`,
 						},
@@ -378,7 +394,7 @@ export class GoogleSheetsProvider
 			throw new Error(`Expected exactly one row for update, but ${matched.length} rows matched.`)
 		if (matched.length === 0) return (result === 'count' ? 0 : []) as number | readonly Target[]
 		const targets = await resolveTargets(ctx, matched)
-		await verifyKeyStillMatches(ctx, targets)
+		await verifyKeyStillMatches(ctx, targets, ctx.table)
 		const formulas = await this.formulaColumns(ctx)
 		const outcome = { completed: [] as Target[], failed: [] as string[] }
 		for (let i = 0; i < targets.length; i++) {
@@ -398,7 +414,10 @@ export class GoogleSheetsProvider
 			const sparse = buildSparseUpdate(ctx.table, patch)
 			try {
 				await ctx.transport.updateByMetadata(ctx.spreadsheetId, [
-					{ metadataId: targets[i].metadataId, values: sparse },
+					{
+						metadataId: targets[i].metadataId,
+						values: [...Array(ctx.table.gridRange.startColumnIndex).fill(null), ...sparse],
+					},
 				])
 				const merged = { ...matched[i], ...patch }
 				outcome.completed.push(structuredCloneOf(merged) as unknown as Target)
@@ -436,13 +455,16 @@ export class GoogleSheetsProvider
 			throw new Error(`Expected exactly one row for delete, but ${matched.length} rows matched.`)
 		if (matched.length === 0) return (result === 'count' ? 0 : []) as number | readonly Target[]
 		const targets = await resolveTargets(ctx, matched)
-		await verifyKeyStillMatches(ctx, targets)
+		await verifyKeyStillMatches(ctx, targets, ctx.table)
 		const cleared = ctx.table.columns.map(() => '' as unknown)
 		const completed: Target[] = []
 		for (let i = 0; i < targets.length; i++) {
 			try {
 				await ctx.transport.updateByMetadata(ctx.spreadsheetId, [
-					{ metadataId: targets[i].metadataId, values: cleared },
+					{
+						metadataId: targets[i].metadataId,
+						values: [...Array(ctx.table.gridRange.startColumnIndex).fill(null), ...cleared],
+					},
 				])
 				completed.push(structuredCloneOf(matched[i]) as unknown as Target)
 			} catch (e) {

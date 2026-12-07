@@ -9,6 +9,11 @@
 			"types": "./dist/index.d.ts",
 			"import": "./dist/index.js",
 			"require": "./dist/index.cjs"
+		},
+		"./auth-browser": {
+			"types": "./dist/auth-browser.d.ts",
+			"import": "./dist/auth-browser.js",
+			"require": "./dist/auth-browser.cjs"
 		}
 	},
 	"sideEffects": false,

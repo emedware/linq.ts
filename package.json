@@ -16,6 +16,7 @@
 		"test": "mocha",
 		"check:imports": "node scripts/check-static-imports.mjs",
 		"check:publish": "node scripts/check-publish-fence.mjs",
+		"pack:fixture": "sh fixtures/sheets-fe/refresh.sh",
 		"check:grammars": "pnpm --filter @linq.ts/lq-editors check:grammars",
 		"check": "pnpm check:imports && pnpm check:publish && pnpm check:grammars",
 		"test:watch": "mocha watch"
