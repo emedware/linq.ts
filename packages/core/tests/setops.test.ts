@@ -57,7 +57,7 @@ describe('set operations + windows', () => {
 				.toArray()
 		).to.have.length(2)
 	})
-	it('reverse/append/prepend/skipLast/takeLast/chunk/zip + indexed (sync-only)', async () => {
+	it('reverse/append/prepend/skipLast/takeLast/chunk/zip (sync-only)', async () => {
 		expect(sync([1, 2, 3]).reverse().toArray()).to.deep.equal([3, 2, 1])
 		expect(sync([1, 2]).append(3).toArray()).to.deep.equal([1, 2, 3])
 		expect(sync([2, 3]).prepend(1).toArray()).to.deep.equal([1, 2, 3])
@@ -69,19 +69,6 @@ describe('set operations + windows', () => {
 				.zip(['a', 'b'], (n, s) => `${n}${s}`)
 				.toArray()
 		).to.deep.equal(['1a', '2b'])
-		expect(
-			sync([10, 20, 30])
-				.whereIndexed((_x, i) => i > 0)
-				.toArray()
-		).to.deep.equal([20, 30])
-		expect(
-			sync([10, 20])
-				.selectIndexed((x, i) => ({ v: x, i }))
-				.toArray()
-		).to.deep.equal([
-			{ v: 10, i: 0 },
-			{ v: 20, i: 1 },
-		])
 		expect(
 			sync([1, 2, 1, 3, 2])
 				.skipWhile((x) => x < 2)

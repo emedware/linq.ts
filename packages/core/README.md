@@ -34,8 +34,8 @@ const first = from(users).first((u) => u.name === 'Alice')
 
 ## Sync vs async
 
-* `SyncQuerySource` — sync terminals, in-memory only: `whereIndexed`, `selectIndexed`,
-  `reverse`, `append`, `prepend`, `skipWhile`, `takeWhile`, `skipLast`, `takeLast`,
+* `SyncQuerySource` — sync terminals, in-memory only: `reverse`,
+  `append`, `prepend`, `skipWhile`, `takeWhile`, `skipLast`, `takeLast`,
   `chunk`, `zip`, `selectMany`. Reach it via `syncSource`, or materialize first.
 * `QuerySource` — async terminals (`toArray()`, `first()`, …). `for await` streams
   row-by-row (cursor on remote providers).

@@ -35,7 +35,7 @@ export const searchIndex: SearchEntry[] = [
 		label: 'Filtering',
 		group: 'Core',
 		keywords:
-			'where filter predicate partial object example first single last elementAt orDefault any all contains whereIndexed skipWhile takeWhile snapshot literal null undefined empty conjunction',
+			'where filter predicate partial object example first single last elementAt orDefault any all contains skipWhile takeWhile snapshot literal null undefined empty conjunction',
 	},
 	{
 		href: '/core/projection',

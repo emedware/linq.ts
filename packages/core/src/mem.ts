@@ -15,14 +15,7 @@ import {
 	repeat,
 	setDefaultMemOwner,
 } from './mem-linq'
-import type {
-	IndexedPredicate,
-	IterableRoot,
-	Predicate,
-	QueryProvider,
-	QuerySource,
-	SyncQuerySource,
-} from './query'
+import type { IterableRoot, Predicate, QueryProvider, QuerySource, SyncQuerySource } from './query'
 import { assertIterableRoot, stableKey } from './query'
 import { AStore } from './store'
 import { AQueryTable, ATable } from './table'
@@ -675,12 +668,6 @@ export class MemTable<Entry extends object> extends ATable<Entry, MemHandle> {
 	private sync(): SyncQuerySource<Entry> {
 		return new DirectQuerySource(this.collection as unknown as Iterable<Entry>, [], this.owner)
 	}
-	whereIndexed(p: IndexedPredicate<Entry>): QuerySource<Entry> {
-		return this.sync().whereIndexed(p) as unknown as QuerySource<Entry>
-	}
-	selectIndexed<O>(f: (e: Entry, i: number) => O): QuerySource<O> {
-		return this.sync().selectIndexed(f) as unknown as QuerySource<O>
-	}
 	append(e: Entry): QuerySource<Entry> {
 		return this.sync().append(e) as unknown as QuerySource<Entry>
 	}
@@ -823,12 +810,6 @@ export class SyncMemTable<Entry extends object>
 	}
 	protected override querySource(): SyncQuerySource<Entry> {
 		return new DirectQuerySource(this.collection as unknown as Iterable<Entry>, [], this.owner)
-	}
-	whereIndexed(p: IndexedPredicate<Entry>): SyncQuerySource<Entry> {
-		return this.querySource().whereIndexed(p)
-	}
-	selectIndexed<O>(s: (e: Entry, i: number) => O): SyncQuerySource<O> {
-		return this.querySource().selectIndexed(s)
 	}
 	reverse(): SyncQuerySource<Entry> {
 		return this.querySource().reverse()

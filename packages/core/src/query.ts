@@ -141,14 +141,6 @@ export type SameFlavor<Async extends boolean, T> = Async extends true
 export type Predicate<Entry> = [Entry] extends [readonly unknown[]]
 	? (entry: Entry) => boolean
 	: ((entry: Entry) => boolean) | Partial<Entry>
-/**
- * Indexed read predicate for `whereIndexed`: a callback or a partial-object
- * example. Object form ignores the index and matches like {@link Predicate}.
- * Like {@link Predicate}, the object half is only offered for non-array entries.
- */
-export type IndexedPredicate<Entry> = [Entry] extends [readonly unknown[]]
-	? (entry: Entry, index: number) => boolean
-	: ((entry: Entry, index: number) => boolean) | Partial<Entry>
 
 /** Clone one partial value so composition-time capture survives later mutation. */
 function clonePartialValue<T>(value: T): T {
@@ -306,28 +298,12 @@ export function asPredicate<Entry>(
 	return filter as unknown as Predicate<Entry> | undefined
 }
 
-/**
- * Normalize an optional indexed predicate (`whereIndexed`): object form
- * ignores the index and matches like {@link Predicate}.
- */
-export function normalizeIndexedPredicate<Entry>(
-	predicate: IndexedPredicate<Entry>,
-	op = 'predicate'
-): (entry: Entry, index: number) => boolean {
-	if (typeof predicate === 'function') return predicate as (entry: Entry, index: number) => boolean
-	if (predicate !== null && typeof predicate === 'object') {
-		const snap = snapshotPartial(predicate as Partial<Entry>)
-		return (row: Entry) => matchesSnapshot(row, snap)
-	}
-	throw new Error(`${op} must be a function or a partial object`)
-}
-
 /** Single shape shared by async (`QuerySource`) and sync (`SyncQuerySource`) sequences.
  * `Async=true` awaits terminals; `Async=false` returns values directly.
  * Group inners stay `SyncQuerySource` in both flavours: the selector is compiled (Knex) or run inline (Array), never awaited.
  *
- * Memory-only sequence ops live on `SyncQuerySource`, not here: `whereIndexed`,
- * `selectIndexed`, `append`, `prepend`, `skipWhile`, `takeWhile`, `skipLast`,
+ * Memory-only sequence ops live on `SyncQuerySource`, not here: `append`,
+ * `prepend`, `skipWhile`, `takeWhile`, `skipLast`, `takeLast`, `chunk`, `zip`,
  * `takeLast`, `chunk`, `zip`, `selectMany`.
  * `reverse()` stays here (ordered reversal flips the ORDER BY chain);
  * `SyncQuerySource` is only implemented in-memory. */
@@ -460,8 +436,6 @@ export interface QuerySource<Entry> extends QueryShape<Entry, true, QuerySource<
  * these, they simply don't exist on `QuerySource`.
  */
 export interface SyncQuerySource<Entry> extends QueryShape<Entry, false, SyncQuerySource<Entry>> {
-	whereIndexed(predicate: IndexedPredicate<Entry>): SyncQuerySource<Entry>
-	selectIndexed<Output>(selector: (entry: Entry, index: number) => Output): SyncQuerySource<Output>
 	reverse(): SyncQuerySource<Entry>
 	append(entry: Entry): SyncQuerySource<Entry>
 	prepend(entry: Entry): SyncQuerySource<Entry>

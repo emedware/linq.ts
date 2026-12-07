@@ -72,8 +72,7 @@ describe('partial-object read predicates (memory)', () => {
 		const dotted = [{ 'a.b': 1 }, { 'a.b': 2 }] as unknown as { 'a.b': number }[]
 		expect(await from(dotted).where({ 'a.b': 1 }).toArray()).to.have.length(1)
 	})
-	it('sync helpers accept partials with prefix/index semantics', () => {
-		expect(from(users).syncSource.whereIndexed({ active: true }).toArray()).to.have.length(1)
+	it('sync helpers accept partials with prefix semantics', () => {
 		expect(from(users).syncSource.takeWhile({ active: true }).toArray()).to.have.length(1)
 		expect(from(users).syncSource.skipWhile({ active: true }).toArray()).to.have.length(2)
 	})

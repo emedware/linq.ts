@@ -189,9 +189,7 @@ export interface Transaction<Handle = unknown> extends AExecutor<Handle> {
  */
 const SCOPED_COMBINATORS: ReadonlySet<string> = new Set([
 	'where',
-	'whereIndexed',
 	'select',
-	'selectIndexed',
 	'concat',
 	'union',
 	'unionBy',

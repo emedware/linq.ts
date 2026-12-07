@@ -51,15 +51,11 @@ Partial where predicates SHALL retain deferred execution and match the current e
 - **THEN** composition performs no I/O, SQL uses bindings, and eligible IndexedDB equality conditions retain key-range optimization and residual matching.
 
 ### Requirement: Synchronous predicate helper parity
-Synchronous whereIndexed, skipWhile, and takeWhile SHALL accept partial objects wherever those helpers are exposed. Object whereIndexed SHALL ignore the index. Existing indexed callbacks and prefix semantics SHALL be preserved. Grouped and client-evaluated sequences SHALL support the same applicable predicate forms.
+Synchronous skipWhile and takeWhile SHALL accept partial objects wherever those helpers are exposed. Existing prefix semantics SHALL be preserved. Grouped and client-evaluated sequences SHALL support the same applicable predicate forms.
 
 #### Scenario: Prefix helpers
 - **WHEN** rows have active values true, true, false, true and a helper receives `{ active: true }`
 - **THEN** takeWhile returns the first two rows and skipWhile returns the last two rows.
-
-#### Scenario: Indexed helper
-- **WHEN** whereIndexed receives a partial object
-- **THEN** every matching row is retained independently of its index.
 
 ### Requirement: Predicate documentation
 The docs site SHALL document all partial-enabled methods, function alternatives, conjunction, undefined/null/empty semantics, capture timing, value comparison limits, default arguments, and provider execution behavior. Examples SHALL cover memory, Knex, and IndexedDB, plus synchronous helpers and derived queries.

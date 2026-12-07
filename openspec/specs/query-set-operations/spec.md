@@ -22,15 +22,11 @@ The system SHALL provide `concat(other)`, `union/intersect/except(other)` (value
 - **THEN** results equal the array-`other` results; on the in-memory provider a `has`-bearing inner side is probed instead of scanned.
 
 ### Requirement: Order-sensitive windows live in-memory only
-The system SHALL provide `reverse()`, `skipWhile/takeWhile(pred)`, `skipLast/takeLast(n)`, `chunk(n)`, `zip(other, sel)` and indexed `where((x,i)=>...)` / `select((x,i)=>...)` on `SyncQuerySource` (in-memory only). SQL providers expose no stubs for these — they are absent from `QuerySource`.
+The system SHALL provide `reverse()`, `skipWhile/takeWhile(pred)`, `skipLast/takeLast(n)`, `chunk(n)`, `zip(other, sel)` on `SyncQuerySource` (in-memory only). SQL providers expose no stubs for these — they are absent from `QuerySource`.
 
 #### Scenario: Conditional window (memory)
 - **WHEN** running `orderBy(age).skipWhile(u => u.age < 30).takeWhile(u => u.age < 40)`
 - **THEN** the in-memory provider returns the contiguous window; Knex has no such method (compile error), not a runtime throw.
-
-#### Scenario: Indexed projection (memory)
-- **WHEN** running `orderBy(age).select((u, i) => ({ rank: i, name: u.name }))`
-- **THEN** the in-memory provider numbers rows in order; Knex has no such method. `ROW_NUMBER()` is explicit raw SQL, not a query op.
 
 #### Scenario: Ordered reversal (SQL)
 - **WHEN** running `orderBy(age).reverse()` on Knex

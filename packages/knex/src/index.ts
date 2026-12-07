@@ -1306,17 +1306,6 @@ class KnexClientRowsQuerySource<T> implements QuerySource<T> {
 	elementAtOrDefault(index: number, dft?: T | null): Promise<T | null> {
 		return elementAtOrDefaultImpl(this, index, dft)
 	}
-	whereIndexed(_p: Predicate<T>): QuerySource<T> {
-		const filter = normalizeRequiredPredicate(_p as unknown as Predicate<T>, 'whereIndexed')
-		return KnexClientRowsQuerySource.fromSync(this, (s) =>
-			s.whereIndexed(filter as unknown as (row: T, index: number) => boolean)
-		)
-	}
-	selectIndexed<Output>(_s: (entry: T, index: number) => Output): QuerySource<Output> {
-		return KnexClientRowsQuerySource.fromSync(this, (s) =>
-			s.selectIndexed(_s)
-		) as unknown as QuerySource<Output>
-	}
 	unionBy<Key>(
 		other: QuerySource<T> | IterableRoot<T>,
 		keySelector: (entry: T) => Key

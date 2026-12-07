@@ -1,6 +1,5 @@
 import type {
 	Await,
-	IndexedPredicate,
 	IterableRoot,
 	JoinKind,
 	Predicate,
@@ -709,16 +708,8 @@ export class SyncWriteOnlyQuerySource<Entry> implements SyncQuerySource<Entry> {
 	where(_predicate: Predicate<Entry>): SyncQuerySource<Entry> {
 		return this.unsupported('where')
 	}
-	whereIndexed(_predicate: IndexedPredicate<Entry>): SyncQuerySource<Entry> {
-		return this.unsupported('whereIndexed')
-	}
 	select<Output>(_selector: (entry: Entry) => Output): SyncQuerySource<Output> {
 		return this.unsupported('select')
-	}
-	selectIndexed<Output>(
-		_selector: (entry: Entry, index: number) => Output
-	): SyncQuerySource<Output> {
-		return this.unsupported('selectIndexed')
 	}
 	reverse(): SyncQuerySource<Entry> {
 		return this.unsupported('reverse')

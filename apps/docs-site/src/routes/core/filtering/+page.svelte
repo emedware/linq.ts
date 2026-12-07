@@ -28,7 +28,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <h2 class="text-2xl font-bold mt-8">Synchronous helpers</h2>
 <p class="py-2 opacity-80 text-sm">
-	In-memory (and grouped inner) sequences expose <code>whereIndexed</code>, <code>skipWhile</code>, and <code>takeWhile</code>, which take the same partial form. Object <code>whereIndexed</code> ignores the index; <code>skipWhile</code> / <code>takeWhile</code> keep prefix semantics.
+	In-memory (and grouped inner) sequences expose <code>skipWhile</code> and <code>takeWhile</code>, which take the same partial form with prefix semantics.
 </p>
 
 <Code snippet={codeHtml['core-filter-sync']} />

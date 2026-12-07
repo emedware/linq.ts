@@ -1,6 +1,6 @@
 import { type Expression, type Literal, parse } from 'acorn'
 import { type AnalyzedObject, DbObject, type DbValue, DbVariable } from './lx-types'
-import { parseExpression, parseLambdaBody, toDbValue } from './nodes'
+import { parseExpression, toDbValue } from './nodes'
 import type { SyncQuerySource } from './query'
 
 /**
@@ -547,25 +547,4 @@ export function parseSourceObject<Source, Result>(
 		}
 	}
 	return new DbObject<Result>(properties as AnalyzedObject<Result>)
-}
-
-/**
- * Parse an `orderBy`/`selectIndexed`-style lambda taking one or two params:
- * `(entry) => …` or `(entry, index) => …`.
- *
- * @param arg - raw function AST node (arrow or `function` expression)
- * @param what - selector name used in error messages, e.g. `'orderBy'`
- * @returns parameter names plus the lambda body expression
- * @throws when `arg` is not a 1–2 identifier-parameter function
- */
-export function parseUpToTwoParams(arg: any, what: string): { params: string[]; body: Expression } {
-	if (arg?.type !== 'ArrowFunctionExpression' && arg?.type !== 'FunctionExpression')
-		throw new Error(`Unsupported call: '${what}' takes a (entry[, index]) => ... selector`)
-	if (
-		arg.params.length < 1 ||
-		arg.params.length > 2 ||
-		!arg.params.every((x: any) => x.type === 'Identifier')
-	)
-		throw new Error(`Unsupported call: '${what}' selector must take one or two parameters`)
-	return { params: arg.params.map((x: any) => x.name as string), body: parseLambdaBody(arg, what) }
 }

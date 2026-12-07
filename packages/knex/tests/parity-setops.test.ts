@@ -96,14 +96,12 @@ describe('query-language-parity: set operations', () => {
 		expect(inter.map((r) => r.name).sort()).to.deep.equal(['Alice', 'Charlie'])
 	})
 	it('memory-only sequence ops are not part of the SQL surface', async () => {
-		// whereIndexed/selectIndexed/skipWhile/takeWhile/skipLast/takeLast/
+		// skipWhile/takeWhile/skipLast/takeLast/
 		// chunk/zip/append/prepend/selectMany live on SyncQuerySource
 		// (in-memory only) — Knex has no stubs for them, only real SQL errors
 		// where a relational equivalent exists (ofType guard, computed keys).
 		const q = provider.from<User>('users') as unknown as Record<string, unknown>
 		for (const op of [
-			'whereIndexed',
-			'selectIndexed',
 			'skipWhile',
 			'takeWhile',
 			'skipLast',

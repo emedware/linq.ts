@@ -139,11 +139,6 @@ const top2 = users.syncSource
 
 const rest = users.syncSource
 	.skipWhile({ active: true })
-	.toArray()
-
-// whereIndexed ignores the index for object predicates
-const admins = users.syncSource
-	.whereIndexed({ role: 'admin' })
 	.toArray()`,
 	},
 	'core-filter-sql': {

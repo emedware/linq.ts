@@ -6,11 +6,9 @@ import {
 	buildHashSet,
 	buildLookup,
 	compareBy,
-	type IndexedPredicate,
 	InvalidOperationException,
 	type IterableRoot,
 	type JoinKind,
-	normalizeIndexedPredicate,
 	normalizeOptionalPredicate,
 	normalizeRequiredPredicate,
 	type Ordering,
@@ -40,7 +38,6 @@ export function setDefaultMemOwner(owner: object): void {
 
 type ArrayOp<Entry> =
 	| { kind: 'where'; predicate: (entry: Entry) => boolean }
-	| { kind: 'whereIndexed'; predicate: (entry: Entry, index: number) => boolean }
 	| { kind: 'order'; orders: Ordering<Entry>[] }
 	| { kind: 'skip'; n: number }
 	| { kind: 'take'; n: number }
@@ -54,7 +51,6 @@ type ArrayOp<Entry> =
 	| { kind: 'skipLast'; n: number }
 	| { kind: 'takeLast'; n: number }
 	| { kind: 'concatAfter'; other: Iterable<Entry> }
-	| { kind: 'mapIndexed'; selector: (entry: Entry, index: number) => unknown }
 	| { kind: 'defaultIfEmpty'; dft?: Entry; hasDefault: boolean }
 
 function validateSkipTake(name: 'skip' | 'take', n: number): void {
@@ -119,28 +115,6 @@ function* orderStage<Entry>(source: Iterable<Entry>, orders: Ordering<Entry>[]):
 	const buffered = [...source]
 	buffered.sort((a, b) => compareBy(a, b, orders))
 	yield* buffered
-}
-
-function* whereIndexedStage<Entry>(
-	source: Iterable<Entry>,
-	predicate: (entry: Entry, index: number) => boolean
-): Generator<Entry> {
-	let i = 0
-	for (const row of source) {
-		if (predicate(row, i)) yield row
-		i++
-	}
-}
-
-function* mapIndexedStage<Entry, Output>(
-	source: Iterable<Entry>,
-	selector: (entry: Entry, index: number) => Output
-): Generator<Output> {
-	let i = 0
-	for (const row of source) {
-		yield selector(row, i)
-		i++
-	}
 }
 
 function* distinctByStage<Entry>(
@@ -330,9 +304,6 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 				case 'order':
 					current = orderStage(upstream, op.orders)
 					break
-				case 'whereIndexed':
-					current = whereIndexedStage(upstream, op.predicate)
-					break
 				case 'distinctBy':
 					current = distinctByStage(upstream, op.key)
 					break
@@ -363,9 +334,6 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 				case 'concatAfter':
 					current = concatStage(upstream, op.other)
 					break
-				case 'mapIndexed':
-					current = mapIndexedStage(upstream, op.selector as (entry: Entry, index: number) => Entry)
-					break
 			}
 		}
 		return current
@@ -376,23 +344,12 @@ export class DirectQuerySource<Entry> implements SyncQuerySource<Entry> {
 			predicate: normalizeRequiredPredicate(predicate, 'where'),
 		})
 	}
-	whereIndexed(predicate: IndexedPredicate<Entry>): SyncQuerySource<Entry> {
-		return this.cloneWithOp({
-			kind: 'whereIndexed',
-			predicate: normalizeIndexedPredicate(predicate, 'whereIndexed'),
-		})
-	}
 	select<Output>(selector: (entry: Entry) => Output): SyncQuerySource<Output> {
 		const upstream = this.execute()
 		function* mapped(): Generator<Output> {
 			for (const row of upstream) yield selector(row)
 		}
 		return new DirectQuerySource<Output>(mapped(), [], this.owner)
-	}
-	selectIndexed<Output>(
-		selector: (entry: Entry, index: number) => Output
-	): SyncQuerySource<Output> {
-		return new DirectQuerySource<Output>(mapIndexedStage(this.execute(), selector), [], this.owner)
 	}
 	toArray(): Entry[] {
 		return [...this.execute()]
