@@ -295,6 +295,18 @@ await staff.mergeFrom(from(newHires), (t, s) => t.id === s.id, {
 	whenNotMatched: (s) => ({ ...s, hired: true }),
 })`,
 	},
+	'sync-writes': {
+		lang: 'ts',
+		code: `import { from } from '@linq.ts/core/sync'
+
+const users = from(rows) // object array => SyncMemTable (sync verbs)
+users.update({ id: 1 }, { age: 12 }) // => 1, no promise; live array patched
+users.deleteFrom(from([{ id: 2 }]), (t, s) => t.id === s.id)
+users.mergeFrom(from(newHires), (t, s) => t.id === s.id, {
+	whenMatched: (t, s) => ({ hired: true }),
+	whenNotMatched: (s) => ({ ...s, hired: true }),
+})`,
+	},
 	'direct-transaction-mem': {
 		lang: 'ts',
 		code: `// one atomic callback over named roots — reads observe staged writes,

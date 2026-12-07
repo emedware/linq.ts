@@ -18,7 +18,7 @@ export class BoundTable<Entry extends object, Handle = unknown> extends ATable<E
 		return this.base.owner
 	}
 	get store(): AStore<Handle> {
-		return this.base.store
+		return this.base.store as AStore<Handle>
 	}
 	/**
 	 * Dispatch executor: the live scoped transaction. The single cast is

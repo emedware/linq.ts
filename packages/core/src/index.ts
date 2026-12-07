@@ -14,10 +14,12 @@ export type {
 	Patch,
 	Transaction,
 	WriteCommand,
+	WriteCommandSource,
 	WriteTarget,
 } from './cud'
 export * from './mem'
 export { DirectQuerySource, empty, MemQuerySource, range, repeat } from './mem-linq'
+export type { Await, SameFlavor } from './query'
 export {
 	asPredicate,
 	assertIterableRoot,
@@ -57,6 +59,7 @@ export * from './store'
 export * from './table'
 export type {
 	PendingWriteOptions,
+	SyncWriteOnlyQuerySource,
 	WriteCommandOptions,
 	WriteExecutor,
 	WriteResultMode,
@@ -69,4 +72,5 @@ export {
 	WRITE_ONLY_SOURCE,
 	WriteOnlyQuerySource,
 	writeOptions,
+	writeOptionsSync,
 } from './write-only'

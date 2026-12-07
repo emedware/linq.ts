@@ -1,14 +1,26 @@
-import type { QuerySource } from './query'
+import type { Await, QuerySource, SyncQuerySource } from './query'
+
+/** Shared handle/owner core for writable roots, flavored by `Async` at the alias level. */
+export interface BaseWriteTarget<Handle = unknown, Async extends boolean = true> {
+	readonly handle: Handle
+	/** Owning executor: tables are bound to the store that executes their writes. */
+	readonly owner: AExecutor<Handle, Async>
+}
 
 /**
  * A root the provider can write to. Derived queries remain read-only — only the
  * mutable root returned by a provider's `from()` carries the `handle`.
+ *
+ * Flavor-selected: `Async=true` (default) extends the async `QuerySource`;
+ * `Async=false` extends the sync `SyncQuerySource` with zero behavioral drift.
  */
-export interface WriteTarget<Entry extends object, Handle = unknown> extends QuerySource<Entry> {
-	readonly handle: Handle
-	/** Owning executor: tables are bound to the store that executes their writes. */
-	readonly owner: AExecutor<Handle>
-}
+export type WriteTarget<
+	Entry extends object,
+	Handle = unknown,
+	Async extends boolean = true,
+> = Async extends true
+	? BaseWriteTarget<Handle, Async> & QuerySource<Entry>
+	: BaseWriteTarget<Handle, Async> & SyncQuerySource<Entry>
 
 /**
  * Row selector for `update`/`delete`/`upsert`.
@@ -25,6 +37,10 @@ export type Match<Entry> = Partial<Entry> | ((entry: Entry) => boolean)
  */
 export type Patch<Entry> = Partial<Entry> | ((current: Entry) => Partial<Entry>)
 
+/** Source-driven write sources accept either query flavor; sync runners reject async inputs before mutation. */
+export type WriteCommandSource<Source = any> = QuerySource<Source> | SyncQuerySource<Source>
+
+/** Write command, flavor-agnostic: both sync and async executors accept the same shape. */
 export type WriteCommand<Target extends object, Source = any> =
 	| { readonly kind: 'insert'; readonly rows: readonly Target[] }
 	| {
@@ -42,7 +58,7 @@ export type WriteCommand<Target extends object, Source = any> =
 	  }
 	| {
 			readonly kind: 'deleteFrom'
-			readonly source: QuerySource<Source>
+			readonly source: WriteCommandSource<Source>
 			readonly match: (target: Target, source: Source) => boolean
 			readonly expected?: 'one'
 			readonly allowFullTable?: boolean
@@ -55,14 +71,14 @@ export type WriteCommand<Target extends object, Source = any> =
 	  }
 	| {
 			readonly kind: 'mergeFrom'
-			readonly source: QuerySource<Source>
+			readonly source: WriteCommandSource<Source>
 			readonly match: (target: Target, source: Source) => boolean
 			readonly whenMatched: (target: Target, source: Source) => Partial<Target>
 			readonly whenNotMatched?: (source: Source) => Target
 	  }
 	| {
 			readonly kind: 'mergeFrom'
-			readonly source: QuerySource<Source>
+			readonly source: WriteCommandSource<Source>
 			readonly match: (target: Target, source: Source) => boolean
 			readonly whenMatched?: (target: Target, source: Source) => Partial<Target>
 			readonly whenNotMatched: (source: Source) => Target
@@ -74,9 +90,9 @@ export type WriteCommand<Target extends object, Source = any> =
  * Count and snapshot-returning runs over a writable target. Stores and scoped
  * transactions extend it; tables dispatch through the executor they are bound to.
  */
-export abstract class AExecutor<Handle = unknown> {
+export abstract class AExecutor<Handle = unknown, Async extends boolean = true> {
 	/** Shared by this executor and transactions bound to it. */
-	abstract readonly owner: AExecutor<Handle>
+	abstract readonly owner: AExecutor<Handle, Async>
 	/** Capability probe: whether this executor can serve `rows` mode (full affected snapshots). Defaults to `true`. */
 	supportsWriteReturning(): boolean {
 		return true
@@ -87,25 +103,25 @@ export abstract class AExecutor<Handle = unknown> {
 	 * @param target - writable root (must share this executor's `owner`)
 	 * @param command - one of `insert`/`update`/`delete`/`upsert`/`mergeFrom`
 	 */
-	async execute<Target extends object, Source = any>(
-		target: WriteTarget<Target, Handle>,
+	execute<Target extends object, Source = any>(
+		target: WriteTarget<Target, Handle, Async>,
 		command: WriteCommand<NoInfer<Target>, Source>
-	): Promise<number> {
+	): Await<Async, number> {
 		this.check(target, command)
 		return this.doExecute(target, command, 'count')
 	}
 	/**
 	 * Run a write command, returning affected snapshots (clones, in source order for merges).
 	 */
-	async executeReturning<Target extends object, Source = any>(
-		target: WriteTarget<Target, Handle>,
+	executeReturning<Target extends object, Source = any>(
+		target: WriteTarget<Target, Handle, Async>,
 		command: WriteCommand<NoInfer<Target>, Source>
-	): Promise<readonly Target[]> {
+	): Await<Async, readonly Target[]> {
 		this.check(target, command)
 		return this.doExecute(target, command, 'rows')
 	}
 	private check<Target extends object, Source>(
-		target: WriteTarget<Target, Handle>,
+		target: WriteTarget<Target, Handle, Async>,
 		command: WriteCommand<Target, Source>
 	): void {
 		if (target.owner !== this.owner)
@@ -113,20 +129,20 @@ export abstract class AExecutor<Handle = unknown> {
 		assertWriteAllowed(command)
 	}
 	protected abstract doExecute<Target extends object, Source = any>(
-		target: WriteTarget<Target, Handle>,
+		target: WriteTarget<Target, Handle, Async>,
 		command: WriteCommand<Target, Source>,
 		result: 'count'
-	): Promise<number>
+	): Await<Async, number>
 	protected abstract doExecute<Target extends object, Source = any>(
-		target: WriteTarget<Target, Handle>,
+		target: WriteTarget<Target, Handle, Async>,
 		command: WriteCommand<Target, Source>,
 		result: 'rows'
-	): Promise<readonly Target[]>
+	): Await<Async, readonly Target[]>
 	protected abstract doExecute<Target extends object, Source = any>(
-		target: WriteTarget<Target, Handle>,
+		target: WriteTarget<Target, Handle, Async>,
 		command: WriteCommand<Target, Source>,
 		result: 'count' | 'rows'
-	): Promise<number | readonly Target[]>
+	): Await<Async, number | readonly Target[]>
 }
 
 /**

@@ -22,9 +22,9 @@ const first = from(users).first((u) => u.name === 'Alice')
 |---|---|
 | `src/query.ts` | `QuerySource` (async terminals) / `SyncQuerySource` (sync, in-memory-only extras) shape, `IterableRoot` guard, `stableKey` value-equality, `Ordering` / `compareBy`, `*OrDefaultImpl` helpers, error helpers. |
 | `src/mem-linq.ts` | In-memory roots: `from()` / `range()` / `repeat()` / `empty()`, `DirectQuerySource`, `MemQuerySource`. Deferred: ops append to a pipeline, terminals pull. One-shot generators stream once (C# parity, no memoization). |
-| `src/mem.ts` | Writable memory roots: `MemTable` (live `Entry[] \| Set<Entry>`), `MemStore`, staged `MemTransaction` (commit swaps copies in place). |
-| `src/cud.ts` | Write commands: `insert` / `update` / `delete` / `deleteFrom` / `upsert` / `mergeFrom`, `Match` / `Patch`, `AExecutor` / `Transaction` (deprecated `CUD` alias) + `assertWriteAllowed`. |
-| `src/write-only.ts` | Deferred write commands: `WriteOnlyQuerySource` (single execution, count/rows result modes, `await`-as-count, snapshot detachment via `cloneSnapshot`), read-source guards (`isWriteOnlySource` / `assertReadableSource` / `WRITE_ONLY_SOURCE` marker). |
+| `src/mem.ts` | Writable memory roots: `MemTable` (live `Entry[] \| Set<Entry>`), `MemStore`, staged `MemTransaction` (commit swaps copies in place). Sync flavor: `SyncMemTable` / `SyncMemStore` (`Async=false` instantiation — same matching/clone/plan/guard logic, sync `mergeFrom`/`deleteFrom` materialization edge rejecting async sources). |
+| `src/cud.ts` | Write commands: `insert` / `update` / `delete` / `deleteFrom` / `upsert` / `mergeFrom`, `Match` / `Patch`, `AExecutor<Handle, Async>` / `Transaction` (deprecated `CUD` alias) + `assertWriteAllowed`. `Await<Async, T>` selects promise vs plain; `WriteTarget<Entry, Handle, Async>` selects the query flavor. |
+| `src/write-only.ts` | Deferred write commands: `WriteOnlyQuerySource` (single execution, count/rows result modes, `await`-as-count, snapshot detachment via `cloneSnapshot`), sync `SyncWriteOnlyQuerySource` (same state machine, sync terminals, non-thenable, `writeOptionsSync`), read-source guards (`isWriteOnlySource` / `assertReadableSource` / `WRITE_ONLY_SOURCE` marker). |
 | `src/direct-crud.ts` | `cud-engine` mixin: `directCrud(provider)` wraps `from()` roots with `DirectWrites` (`insert/update/delete/deleteFrom/upsert/mergeFrom` + `*Get`), `DirectProvider` view type. |
 | `src/utils.ts` | `mapObject`. |
 | `src/parse.ts` + `src/nodes.ts` + `src/lx-types.ts` | Lambda → IR: `where(u => …)` / `select` / `join` / `groupBy` compile via `acorn` to `DbValue` (`DbVariable` columns, `DbAtom` literals, `DbOperator` ops). Full operator catalog in `src/operations.ts`. |
@@ -47,6 +47,35 @@ const first = from(users).first((u) => u.name === 'Alice')
 `union` / `intersect` / `except` (+ `*By` keyed variants), `concat`, `distinct`,
 `sequenceEqual` use value-equality (`stableKey`, sorted-key JSON) — not reference equality.
 `unionBy`/`intersectBy`/`exceptBy` keep the first row per key (C# `IntersectBy`/`ExceptBy` parity).
+
+## Sync writes (in-memory)
+
+```ts
+import { from } from '@linq.ts/core/sync'
+
+const rows = [
+  { id: 1, name: 'a', age: 11 },
+  { id: 2, name: 'b', age: 9 },
+]
+const users = from(rows) // SyncMemTable: writable for object collections
+users.update({ id: 1 }, { age: 12 }) // => 1, synchronously; live array patched
+users.deleteFrom(from([{ id: 2 }]), (t, s) => t.id === s.id)
+users.mergeFrom(from([{ id: 3, name: 'c', age: 7 }]), (t, s) => t.id === s.id, {
+  whenMatched: (_t, s) => ({ age: s.age }),
+  whenNotMatched: (s) => ({ ...s }),
+})
+```
+
+`core/sync` `from()` over an object collection (`Entry[] | Set<Entry>`) yields
+a sync table with sync verbs (`insert`/`update`/`delete`/`deleteFrom`/`upsert`/
+`mergeFrom` + `*Get` returning plain counts/snapshots). Any other non-string
+iterable yields a read-only `SyncQuerySource`. Matching, defined-patch,
+clone, plan, and guard logic is shared with async (no `Sync*` runner copies);
+only `mergeFrom`/`deleteFrom` materialization differs (sync `toArray`,
+rejecting async sources before mutation). `SyncWriteOnlyQuerySource`
+implements the same single-execution count/rows state machine synchronously
+and is deliberately non-thenable. `writeOptionsSync()` configures pending
+sync commands sharing `normalizeWriteOptions`.
 
 ## Writes (CUD)
 

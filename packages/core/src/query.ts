@@ -110,9 +110,11 @@ export function stableKey(value: unknown): string {
 }
 
 /** Element accessors mirror C#: throwing variants vs OrDefault (dft ?? null). */
-type Await<Async extends boolean, T> = Async extends true ? Promise<T> : T
+export type Await<Async extends boolean, T> = Async extends true ? Promise<T> : T
 /** Same flavour as the receiver: `QuerySource` when async, `SyncQuerySource` when sync. */
-type SameFlavor<Async extends boolean, T> = Async extends true ? QuerySource<T> : SyncQuerySource<T>
+export type SameFlavor<Async extends boolean, T> = Async extends true
+	? QuerySource<T>
+	: SyncQuerySource<T>
 
 /**
  * Unary read predicate: a callback or a partial-object example.

@@ -1,4 +1,11 @@
-import type { Match, Patch, Transaction, WriteCommand, WriteTarget } from './cud'
+import type {
+	Match,
+	Patch,
+	Transaction,
+	WriteCommand,
+	WriteCommandSource,
+	WriteTarget,
+} from './cud'
 import { AExecutor, guardScopedQuery } from './cud'
 import {
 	DirectQuerySource,
@@ -16,9 +23,9 @@ import type {
 	QuerySource,
 	SyncQuerySource,
 } from './query'
-import { stableKey } from './query'
+import { assertIterableRoot, stableKey } from './query'
 import { AStore } from './store'
-import { ATable } from './table'
+import { AQueryTable, ATable } from './table'
 import { assertReadableSource } from './write-only'
 
 /** Clone a row so stored, staged, and returned snapshots never alias each other. */
@@ -74,7 +81,7 @@ function resolvePatch<Entry extends object>(patch: Patch<Entry>, row: Entry): Pa
  * rejected before the target changes.
  */
 async function materializeMergeSource<Source>(
-	source: QuerySource<Source>,
+	source: WriteCommandSource<Source>,
 	op = 'mergeFrom'
 ): Promise<Source[]> {
 	assertReadableSource(source, op)
@@ -92,6 +99,43 @@ async function materializeMergeSource<Source>(
 		throw new Error(`${op} source must be enumerable before changing the target.`)
 	}
 	return [...(raw as Iterable<Source>)].map((row) => cloneRow(row as object) as Source)
+}
+
+/**
+ * Sync edge for source-driven writes: materialize `SyncQuerySource.toArray()`
+ * or an iterable spread before the target mutates. Async `QuerySource` inputs
+ * (promise `toArray` without a sync iterator) reject with the same
+ * readability/ownership checks as async — never silently treated as rows.
+ */
+export function materializeMergeSourceSync<Source>(
+	source: WriteCommandSource<Source>,
+	op = 'mergeFrom'
+): Source[] {
+	assertReadableSource(source, op)
+	if (source == null || typeof (source as SyncQuerySource<Source>).toArray !== 'function') {
+		throw new Error(`${op} source must be a query source with toArray().`)
+	}
+	if (isAsyncSource(source)) {
+		throw new Error(`${op} source must be enumerable before changing the target.`)
+	}
+	const raw: unknown = (source as SyncQuerySource<Source>).toArray()
+	if (
+		typeof raw === 'string' ||
+		raw == null ||
+		typeof (raw as Iterable<Source>)[Symbol.iterator] !== 'function'
+	) {
+		throw new Error(`${op} source must be enumerable before changing the target.`)
+	}
+	return [...(raw as Iterable<Source>)].map((row) => cloneRow(row as object) as Source)
+}
+
+/** Whether `value` is an async query source (promise `toArray`, no sync iterator). */
+function isAsyncSource<Source>(value: unknown): value is QuerySource<Source> {
+	return (
+		value != null &&
+		typeof (value as QuerySource<Source>).toArray === 'function' &&
+		typeof (value as Iterable<Source>)[Symbol.iterator] !== 'function'
+	)
 }
 
 /** A source-driven delete plan: target indices to remove (each listed once). */
@@ -274,17 +318,16 @@ function runArrayDirect<Target extends object, Source>(
 }
 
 /**
- * Merge a materialized source into an array target. The source is read once
- * before any mutation; matches and actions are fully computed before the
- * array changes, so any failure leaves the array untouched. Updates preserve
- * target order, inserts append in source order, and affected snapshots return
- * in source order.
+ * Merge pre-materialized source rows into an array target. Matches and
+ * actions are fully computed before the array changes, so any failure
+ * leaves the array untouched. Updates preserve target order, inserts append
+ * in source order, and affected snapshots return in source order.
  */
-async function runArrayMerge<Target extends object, Source>(
+function applyArrayMerge<Target extends object, Source>(
 	rows: Target[],
+	sourceRows: readonly Source[],
 	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
-): Promise<readonly Target[]> {
-	const sourceRows = await materializeMergeSource(command.source)
+): readonly Target[] {
 	const targetSnaps = rows.map(cloneRow)
 	const plan = planMerge(targetSnaps, sourceRows, command)
 	const affected: Target[] = []
@@ -310,6 +353,48 @@ async function runArrayMerge<Target extends object, Source>(
 }
 
 /**
+ * Delete a pre-materialized source's hit-set from an array target. The
+ * hit-set is fully computed before the array changes, so any match error or
+ * guard rejection leaves the array untouched. Removed rows return as
+ * independent pre-image clones.
+ */
+function applyArrayDeleteFrom<Target extends object, Source>(
+	rows: Target[],
+	sourceRows: readonly Source[],
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
+): readonly Target[] {
+	const targetSnaps = rows.map(cloneRow)
+	const plan = planDeleteFrom(targetSnaps, sourceRows, command)
+	const removed = plan.indices.map((index) => cloneRow(rows[index]))
+	for (let k = plan.indices.length - 1; k >= 0; k--) rows.splice(plan.indices[k], 1)
+	return removed
+}
+
+/**
+ * Merge a materialized source into an array target. The source is read once
+ * before any mutation; matches and actions are fully computed before the
+ * array changes, so any failure leaves the array untouched.
+ */
+async function runArrayMerge<Target extends object, Source>(
+	rows: Target[],
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
+): Promise<readonly Target[]> {
+	const sourceRows = await materializeMergeSource(command.source)
+	return applyArrayMerge(rows, sourceRows, command)
+}
+
+/**
+ * Sync merge: same shared apply as async, with the sync materialization edge.
+ */
+export function runArrayMergeSync<Target extends object, Source>(
+	rows: Target[],
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
+): readonly Target[] {
+	const sourceRows = materializeMergeSourceSync(command.source)
+	return applyArrayMerge(rows, sourceRows, command)
+}
+
+/**
  * Delete a materialized source's hit-set from an array target. The source is
  * read once before any mutation; the hit-set is fully computed before the
  * array changes, so any match error or guard rejection leaves the array
@@ -320,11 +405,18 @@ async function runArrayDeleteFrom<Target extends object, Source>(
 	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
 ): Promise<readonly Target[]> {
 	const sourceRows = await materializeMergeSource(command.source, 'deleteFrom')
-	const targetSnaps = rows.map(cloneRow)
-	const plan = planDeleteFrom(targetSnaps, sourceRows, command)
-	const removed = plan.indices.map((index) => cloneRow(rows[index]))
-	for (let k = plan.indices.length - 1; k >= 0; k--) rows.splice(plan.indices[k], 1)
-	return removed
+	return applyArrayDeleteFrom(rows, sourceRows, command)
+}
+
+/**
+ * Sync deleteFrom: same shared apply as async, with the sync materialization edge.
+ */
+export function runArrayDeleteFromSync<Target extends object, Source>(
+	rows: Target[],
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
+): readonly Target[] {
+	const sourceRows = materializeMergeSourceSync(command.source, 'deleteFrom')
+	return applyArrayDeleteFrom(rows, sourceRows, command)
 }
 
 /** Set-native command runner: mutates the live `Set` directly, no array round-trip. */
@@ -385,16 +477,16 @@ function runSetDirect<Target extends object, Source>(
 }
 
 /**
- * Merge a materialized source into a Set target. Works from an ordered
- * snapshot: matched members are patched in place only after the full plan
- * succeeds, inserts are added in source order, and affected snapshots return
- * in source order.
+ * Merge pre-materialized source rows into a Set target. Works from an
+ * ordered snapshot: matched members are patched in place only after the full
+ * plan succeeds, inserts are added in source order, and affected snapshots
+ * return in source order.
  */
-async function runSetMerge<Target extends object, Source>(
+function applySetMerge<Target extends object, Source>(
 	rows: Set<Target>,
+	sourceRows: readonly Source[],
 	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
-): Promise<readonly Target[]> {
-	const sourceRows = await materializeMergeSource(command.source)
+): readonly Target[] {
 	const members = [...rows]
 	const memberSnaps = members.map(cloneRow)
 	const plan = planMerge(memberSnaps, sourceRows, command)
@@ -419,6 +511,47 @@ async function runSetMerge<Target extends object, Source>(
 }
 
 /**
+ * Delete a pre-materialized source's hit-set from a Set target. Works from
+ * an ordered snapshot: the hit-set is fully computed before any member is
+ * removed, so any match error or guard rejection leaves the set untouched.
+ */
+function applySetDeleteFrom<Target extends object, Source>(
+	rows: Set<Target>,
+	sourceRows: readonly Source[],
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
+): readonly Target[] {
+	const members = [...rows]
+	const memberSnaps = members.map(cloneRow)
+	const plan = planDeleteFrom(memberSnaps, sourceRows, command)
+	const removed = plan.indices.map((index) => cloneRow(members[index]))
+	for (const index of plan.indices) rows.delete(members[index])
+	return removed
+}
+
+/**
+ * Merge a materialized source into a Set target. Works from an ordered
+ * snapshot: matched members are patched in place only after the full plan
+ * succeeds, inserts are added in source order, and affected snapshots return
+ * in source order.
+ */
+async function runSetMerge<Target extends object, Source>(
+	rows: Set<Target>,
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
+): Promise<readonly Target[]> {
+	const sourceRows = await materializeMergeSource(command.source)
+	return applySetMerge(rows, sourceRows, command)
+}
+
+/** Sync Set merge: same shared apply as async, with the sync materialization edge. */
+export function runSetMergeSync<Target extends object, Source>(
+	rows: Set<Target>,
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
+): readonly Target[] {
+	const sourceRows = materializeMergeSourceSync(command.source)
+	return applySetMerge(rows, sourceRows, command)
+}
+
+/**
  * Delete a materialized source's hit-set from a Set target. Works from an
  * ordered snapshot: the hit-set is fully computed before any member is
  * removed, so any match error or guard rejection leaves the set untouched.
@@ -428,12 +561,16 @@ async function runSetDeleteFrom<Target extends object, Source>(
 	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
 ): Promise<readonly Target[]> {
 	const sourceRows = await materializeMergeSource(command.source, 'deleteFrom')
-	const members = [...rows]
-	const memberSnaps = members.map(cloneRow)
-	const plan = planDeleteFrom(memberSnaps, sourceRows, command)
-	const removed = plan.indices.map((index) => cloneRow(members[index]))
-	for (const index of plan.indices) rows.delete(members[index])
-	return removed
+	return applySetDeleteFrom(rows, sourceRows, command)
+}
+
+/** Sync Set deleteFrom: same shared apply as async, with the sync materialization edge. */
+export function runSetDeleteFromSync<Target extends object, Source>(
+	rows: Set<Target>,
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
+): readonly Target[] {
+	const sourceRows = materializeMergeSourceSync(command.source, 'deleteFrom')
+	return applySetDeleteFrom(rows, sourceRows, command)
 }
 
 /** Backing collection for a writable memory root: a live array or `Set`.
@@ -466,6 +603,40 @@ function runDirect<Target extends object, Source>(
 ): Promise<readonly Target[]> | readonly Target[] {
 	if (target instanceof Set) return runSetDirect(target, command)
 	return runArrayDirect(target, command)
+}
+
+/**
+ * Sync dispatch over the same runners as async (no duplicated matching,
+ * patch, clone, plan, or guard logic): `mergeFrom`/`deleteFrom` use the
+ * sync materialization edge; all other commands already run synchronously.
+ */
+export function runDirectSync<Target extends object, Source>(
+	target: MemHandle<Target>,
+	command: WriteCommand<Target, Source>
+): readonly Target[] {
+	if (command.kind === 'mergeFrom') {
+		return target instanceof Set
+			? runSetMergeSync(
+					target,
+					command as Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
+				)
+			: runArrayMergeSync(
+					target as Target[],
+					command as Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
+				)
+	}
+	if (command.kind === 'deleteFrom') {
+		return target instanceof Set
+			? runSetDeleteFromSync(
+					target,
+					command as Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
+				)
+			: runArrayDeleteFromSync(
+					target as Target[],
+					command as Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
+				)
+	}
+	return runDirect(target, command) as readonly Target[]
 }
 
 /**
@@ -625,11 +796,135 @@ export class MemStore extends AStore<MemHandle> implements QueryProvider {
 	}
 }
 
+/**
+ * Synchronous writable memory root: `SyncQuerySource` reads over the live
+ * backing collection plus sync CUD verbs delegating through the owning
+ * `SyncMemStore` (`Async=false` instantiation — same runners, guards, and
+ * clone discipline as async). No promises involved.
+ */
+export class SyncMemTable<Entry extends object>
+	extends AQueryTable<Entry, MemHandle<Entry>, false>
+	implements SyncQuerySource<Entry>
+{
+	constructor(
+		private readonly collection: MemHandle<Entry>,
+		readonly owner: SyncMemStore
+	) {
+		super()
+	}
+	get handle(): MemHandle<Entry> {
+		return this.collection
+	}
+	get rows(): MemHandle<Entry> {
+		return this.collection
+	}
+	get store(): SyncMemStore {
+		return this.owner
+	}
+	protected override querySource(): SyncQuerySource<Entry> {
+		return new DirectQuerySource(this.collection as unknown as Iterable<Entry>, [], this.owner)
+	}
+	whereIndexed(p: IndexedPredicate<Entry>): SyncQuerySource<Entry> {
+		return this.querySource().whereIndexed(p)
+	}
+	selectIndexed<O>(s: (e: Entry, i: number) => O): SyncQuerySource<O> {
+		return this.querySource().selectIndexed(s)
+	}
+	reverse(): SyncQuerySource<Entry> {
+		return this.querySource().reverse()
+	}
+	append(e: Entry): SyncQuerySource<Entry> {
+		return this.querySource().append(e)
+	}
+	prepend(e: Entry): SyncQuerySource<Entry> {
+		return this.querySource().prepend(e)
+	}
+	skipWhile(p: Predicate<Entry>): SyncQuerySource<Entry> {
+		return this.querySource().skipWhile(p)
+	}
+	takeWhile(p: Predicate<Entry>): SyncQuerySource<Entry> {
+		return this.querySource().takeWhile(p)
+	}
+	skipLast(n: number): SyncQuerySource<Entry> {
+		return this.querySource().skipLast(n)
+	}
+	takeLast(n: number): SyncQuerySource<Entry> {
+		return this.querySource().takeLast(n)
+	}
+	chunk(size: number): SyncQuerySource<Entry[]> {
+		return this.querySource().chunk(size)
+	}
+	zip<O, R>(o: SyncQuerySource<O> | IterableRoot<O>, f: (a: Entry, b: O) => R): SyncQuerySource<R> {
+		return this.querySource().zip(o, f)
+	}
+	selectMany<O>(f: (e: Entry) => SyncQuerySource<O> | O[] | Iterable<O>): SyncQuerySource<O> {
+		return this.querySource().selectMany(f)
+	}
+	*[Symbol.iterator](): Generator<Entry, void, void> {
+		yield* this.querySource().toArray()
+	}
+}
+
 /** Use the shared store for mutable object collections and query other iterables. */
 export function from<Entry extends object>(source: MemHandle<Entry>): MemTable<Entry>
 export function from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry>
 export function from<Entry>(source: IterableRoot<Entry>): QuerySource<Entry> {
 	return MemStore.instance.from(source)
+}
+
+/**
+ * Synchronous in-memory executor sharing the async runners. `Async=false`
+ * instantiation of the generic CUD path: `doExecute` runs `runDirectSync`
+ * (same matching, defined-patch, clone, plan, and guard logic as async —
+ * only the merge/deleteFrom materialization edge is sync) and returns
+ * plain `number` / `readonly Entry[]` instead of promises.
+ */
+export class SyncMemStore extends AExecutor<MemHandle, false> {
+	private static shared: SyncMemStore | undefined
+	private constructor() {
+		super()
+	}
+	/** Shared sync in-memory store: sync tables only, no promises. */
+	static get instance(): SyncMemStore {
+		SyncMemStore.shared ??= new SyncMemStore()
+		return SyncMemStore.shared
+	}
+	get owner(): AExecutor<MemHandle, false> {
+		return this
+	}
+	from<Entry extends object>(source: MemHandle<Entry>): SyncMemTable<Entry>
+	from<Entry>(source: IterableRoot<Entry>): SyncQuerySource<Entry>
+	from<Entry extends object>(
+		source: IterableRoot<Entry>
+	): SyncMemTable<Entry> | SyncQuerySource<Entry> {
+		if (isObjectCollection(source)) {
+			return new SyncMemTable(source as MemHandle<object>, this) as unknown as SyncMemTable<
+				Entry & object
+			>
+		}
+		assertReadableSource(source, 'from')
+		assertIterableRoot(source as Iterable<Entry>, 'from')
+		return new DirectQuerySource(source as Iterable<Entry>, [], this.owner)
+	}
+	protected doExecute<Target extends object, Source = any>(
+		target: WriteTarget<Target, MemHandle, false>,
+		command: WriteCommand<Target, Source>,
+		result: 'count'
+	): number
+	protected doExecute<Target extends object, Source = any>(
+		target: WriteTarget<Target, MemHandle, false>,
+		command: WriteCommand<Target, Source>,
+		result: 'rows'
+	): readonly Target[]
+	protected doExecute<Target extends object, Source = any>(
+		target: WriteTarget<Target, MemHandle, false>,
+		command: WriteCommand<Target, Source>,
+		result: 'count' | 'rows'
+	): number | readonly Target[] {
+		const collection = (target as SyncMemTable<Target>).handle as Target[] | Set<Target>
+		const rows = runDirectSync(collection, command)
+		return result === 'count' ? rows.length : rows
+	}
 }
 
 /**
