@@ -985,28 +985,36 @@ function substituteGroupKey(value: DbValue | DbObject<any>, keyExpr: SqlExpr): S
 	return null
 }
 
+const binaryRebuilder =
+	(op: string) =>
+	(parts: SqlExpr[], bindings: SqlExpr['bindings']): SqlExpr => ({
+		text: `(${parts[0].text} ${op} ${parts[1].text})`,
+		bindings,
+	})
+
+const operatorRebuilders: Record<
+	string,
+	(parts: SqlExpr[], bindings: SqlExpr['bindings']) => SqlExpr
+> = {
+	concat: (parts, bindings) => ({ text: parts.map((p) => p.text).join(' || '), bindings }),
+	'+': binaryRebuilder('+'),
+	'-': binaryRebuilder('-'),
+	'*': binaryRebuilder('*'),
+	'/': binaryRebuilder('/'),
+	'%': binaryRebuilder('%'),
+	'?:': (parts, bindings) => ({
+		text: `(CASE WHEN ${parts[0].text} THEN ${parts[1].text} ELSE ${parts[2].text} END)`,
+		bindings,
+	}),
+	'??': (parts, bindings) => ({ text: `COALESCE(${parts[0].text}, ${parts[1].text})`, bindings }),
+}
+
 /** Rebuild one operator node from already-compiled operand SQL. */
 function rebuildOperator(op: string, parts: SqlExpr[]): SqlExpr {
 	const bindings = parts.flatMap((p) => p.bindings)
-	switch (op) {
-		case 'concat':
-			return { text: parts.map((p) => p.text).join(' || '), bindings }
-		case '+':
-		case '-':
-		case '*':
-		case '/':
-		case '%':
-			return { text: `(${parts[0].text} ${op} ${parts[1].text})`, bindings }
-		case '?:':
-			return {
-				text: `(CASE WHEN ${parts[0].text} THEN ${parts[1].text} ELSE ${parts[2].text} END)`,
-				bindings,
-			}
-		case '??':
-			return { text: `COALESCE(${parts[0].text}, ${parts[1].text})`, bindings }
-		default:
-			throw new Error(`Unsupported key-derived groupBy expression operator '${op}'`)
-	}
+	const rebuild = operatorRebuilders[op]
+	if (!rebuild) throw new Error(`Unsupported key-derived groupBy expression operator '${op}'`)
+	return rebuild(parts, bindings)
 }
 
 /** Scalar projection: `select(u => u.age)` returns a single column (aliased `value`).

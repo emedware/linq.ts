@@ -18,6 +18,7 @@ import type {
 	SyncQueryable,
 } from './query'
 import type { AStore, TableDeleteOptions, TableMergeActions, TableUpdateOptions } from './store'
+import { installForwardingStubs } from './utils'
 
 /**
  * Shared brand identifying table roots. A class carries the brand by
@@ -172,250 +173,209 @@ export abstract class AQueryTable<
 > extends ATableBase<Entry, Handle, Async> {
 	/** Flavor pipeline both leaves provide (`queryable()` async, `syncQueryable()` sync). */
 	protected abstract queryable(): Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
-	/** Flavor-erased delegation view: one intersection covering both surfaces. */
-	protected source(): Queryable<Entry> & SyncQueryable<Entry> {
+	/**
+	 * Flavor-erased delegation view: one intersection covering both surfaces.
+	 * Public (not protected) so the module-level forwarding installer can
+	 * reach it — same reason `SyncMemTable`/`MemTable` expose `delegate`.
+	 */
+	source(): Queryable<Entry> & SyncQueryable<Entry> {
 		return this.queryable() as Queryable<Entry> & SyncQueryable<Entry>
 	}
-	where(p: Predicate<Entry>): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().where(p) as Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
-	}
-	select<O>(s: (e: Entry) => O): SameFlavor<Async, O> {
-		return this.source().select(s) as SameFlavor<Async, O>
-	}
-	toArray(): Await<Async, Entry[]> {
-		return this.source().toArray() as Await<Async, Entry[]>
-	}
-	first(p?: Predicate<Entry>): Await<Async, Entry> {
-		return this.source().first(p) as Await<Async, Entry>
-	}
-	firstOrDefault(p?: Predicate<Entry> | null, d?: Entry | null): Await<Async, Entry | null> {
-		return this.source().firstOrDefault(p, d) as Await<Async, Entry | null>
-	}
-	single(p?: Predicate<Entry>): Await<Async, Entry> {
-		return this.source().single(p) as Await<Async, Entry>
-	}
-	singleOrDefault(p?: Predicate<Entry> | null, d?: Entry | null): Await<Async, Entry | null> {
-		return this.source().singleOrDefault(p, d) as Await<Async, Entry | null>
-	}
-	last(p?: Predicate<Entry>): Await<Async, Entry> {
-		return this.source().last(p) as Await<Async, Entry>
-	}
-	lastOrDefault(p?: Predicate<Entry> | null, d?: Entry | null): Await<Async, Entry | null> {
-		return this.source().lastOrDefault(p, d) as Await<Async, Entry | null>
-	}
-	elementAt(i: number): Await<Async, Entry> {
-		return this.source().elementAt(i) as Await<Async, Entry>
-	}
-	elementAtOrDefault(i: number, d?: Entry | null): Await<Async, Entry | null> {
-		return this.source().elementAtOrDefault(i, d) as Await<Async, Entry | null>
-	}
-	any(p?: Predicate<Entry>): Await<Async, boolean> {
-		return this.source().any(p) as Await<Async, boolean>
-	}
-	all(p: Predicate<Entry>): Await<Async, boolean> {
-		return this.source().all(p) as Await<Async, boolean>
-	}
-	contains(v: Entry): Await<Async, boolean> {
-		return this.source().contains(v) as Await<Async, boolean>
-	}
-	sequenceEqual(
+	declare where: (
+		p: Predicate<Entry>
+	) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare select: <O>(s: (e: Entry) => O) => SameFlavor<Async, O>
+	declare toArray: () => Await<Async, Entry[]>
+	declare first: (p?: Predicate<Entry>) => Await<Async, Entry>
+	declare firstOrDefault: (
+		p?: Predicate<Entry> | null,
+		d?: Entry | null
+	) => Await<Async, Entry | null>
+	declare single: (p?: Predicate<Entry>) => Await<Async, Entry>
+	declare singleOrDefault: (
+		p?: Predicate<Entry> | null,
+		d?: Entry | null
+	) => Await<Async, Entry | null>
+	declare last: (p?: Predicate<Entry>) => Await<Async, Entry>
+	declare lastOrDefault: (
+		p?: Predicate<Entry> | null,
+		d?: Entry | null
+	) => Await<Async, Entry | null>
+	declare elementAt: (i: number) => Await<Async, Entry>
+	declare elementAtOrDefault: (i: number, d?: Entry | null) => Await<Async, Entry | null>
+	declare any: (p?: Predicate<Entry>) => Await<Async, boolean>
+	declare all: (p: Predicate<Entry>) => Await<Async, boolean>
+	declare contains: (v: Entry) => Await<Async, boolean>
+	declare sequenceEqual: (
 		o: (Async extends true ? Queryable<Entry> : SyncQueryable<Entry>) | IterableRoot<Entry>
-	): Await<Async, boolean> {
-		return this.source().sequenceEqual(o as never) as Await<Async, boolean>
-	}
-	unionBy<K>(
+	) => Await<Async, boolean>
+	declare unionBy: <K>(
 		o: (Async extends true ? Queryable<Entry> : SyncQueryable<Entry>) | IterableRoot<Entry>,
 		k: (e: Entry) => K
-	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().unionBy(o as never, k) as Async extends true
-			? Queryable<Entry>
-			: SyncQueryable<Entry>
-	}
-	intersect(
+	) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare intersect: (
 		o: (Async extends true ? Queryable<Entry> : SyncQueryable<Entry>) | IterableRoot<Entry>
-	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().intersect(o as never) as Async extends true
-			? Queryable<Entry>
-			: SyncQueryable<Entry>
-	}
-	intersectBy<K>(
+	) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare intersectBy: <K>(
 		o: (Async extends true ? Queryable<Entry> : SyncQueryable<Entry>) | IterableRoot<Entry>,
 		k: (e: Entry) => K
-	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().intersectBy(o as never, k) as Async extends true
-			? Queryable<Entry>
-			: SyncQueryable<Entry>
-	}
-	except(
+	) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare except: (
 		o: (Async extends true ? Queryable<Entry> : SyncQueryable<Entry>) | IterableRoot<Entry>
-	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().except(o as never) as Async extends true
-			? Queryable<Entry>
-			: SyncQueryable<Entry>
-	}
-	exceptBy<K>(
+	) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare exceptBy: <K>(
 		o: (Async extends true ? Queryable<Entry> : SyncQueryable<Entry>) | IterableRoot<Entry>,
 		k: (e: Entry) => K
-	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().exceptBy(o as never, k) as Async extends true
-			? Queryable<Entry>
-			: SyncQueryable<Entry>
-	}
-	distinctBy<K>(k: (e: Entry) => K): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().distinctBy(k) as Async extends true
-			? Queryable<Entry>
-			: SyncQueryable<Entry>
-	}
-	concat(
+	) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare distinctBy: <K>(
+		k: (e: Entry) => K
+	) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare concat: (
 		o: (Async extends true ? Queryable<Entry> : SyncQueryable<Entry>) | IterableRoot<Entry>
-	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().concat(o as never) as Async extends true
-			? Queryable<Entry>
-			: SyncQueryable<Entry>
-	}
-	union(
+	) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare union: (
 		o: (Async extends true ? Queryable<Entry> : SyncQueryable<Entry>) | IterableRoot<Entry>
-	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().union(o as never) as Async extends true
-			? Queryable<Entry>
-			: SyncQueryable<Entry>
-	}
-	groupJoin<I, K, R>(
+	) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare groupJoin: <I, K, R>(
 		i: SameFlavor<Async, I> | IterableRoot<I>,
 		ok: (e: Entry) => K,
 		ik: (x: I) => K,
 		r: (o: Entry, g: SyncQueryable<I>) => R
-	): SameFlavor<Async, R> {
-		return this.source().groupJoin(i as never, ok, ik, r as never) as SameFlavor<Async, R>
-	}
-	orderBy(s: (e: Entry) => unknown): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().orderBy(s) as Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
-	}
-	orderByDescending(
+	) => SameFlavor<Async, R>
+	declare orderBy: (
 		s: (e: Entry) => unknown
-	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().orderByDescending(s) as Async extends true
-			? Queryable<Entry>
-			: SyncQueryable<Entry>
-	}
-	thenBy(s: (e: Entry) => unknown): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().thenBy(s) as Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
-	}
-	thenByDescending(
+	) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare orderByDescending: (
 		s: (e: Entry) => unknown
-	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().thenByDescending(s) as Async extends true
-			? Queryable<Entry>
-			: SyncQueryable<Entry>
-	}
-	skip(n: number): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().skip(n) as Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
-	}
-	take(n: number): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().take(n) as Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
-	}
-	distinct(): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().distinct() as Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
-	}
-	reverse(): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return (
-			this.source() as Queryable<Entry> & {
-				reverse(): Queryable<Entry> | SyncQueryable<Entry>
-			}
-		).reverse() as Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
-	}
-	join<I, K, R>(
+	) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare thenBy: (
+		s: (e: Entry) => unknown
+	) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare thenByDescending: (
+		s: (e: Entry) => unknown
+	) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare skip: (n: number) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare take: (n: number) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare distinct: () => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare reverse: () => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare join: <I, K, R>(
 		i: SameFlavor<Async, I> | IterableRoot<I>,
 		ok: (e: Entry) => K,
 		ik: (x: I) => K,
 		r: (o: Entry, x: I | null) => R,
 		m?: JoinKind
-	): SameFlavor<Async, R> {
-		return this.source().join(i as never, ok, ik, r as never, m) as SameFlavor<Async, R>
-	}
-	groupBy<K extends LxValue, R>(
+	) => SameFlavor<Async, R>
+	declare groupBy: <K extends LxValue, R>(
 		k: (e: Entry) => K,
 		r: (key: K, es: SyncQueryable<Entry>) => R
-	): SameFlavor<Async, R> {
-		return this.source().groupBy(k, r as never) as SameFlavor<Async, R>
-	}
-	selectMany<Output>(
+	) => SameFlavor<Async, R>
+	declare selectMany: <Output>(
 		selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
-	): SameFlavor<Async, Output> {
-		return this.source().selectMany(selector as never) as SameFlavor<Async, Output>
-	}
-	aggregateBy<K, A>(
+	) => SameFlavor<Async, Output>
+	declare aggregateBy: <K, A>(
 		k: (e: Entry) => K,
 		s: A,
 		f: (a: A, e: Entry) => A
-	): SameFlavor<Async, { key: K; value: A }> {
-		return this.source().aggregateBy(k, s, f) as SameFlavor<Async, { key: K; value: A }>
-	}
-	defaultIfEmpty(d?: Entry): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().defaultIfEmpty(d) as Async extends true
-			? Queryable<Entry>
-			: SyncQueryable<Entry>
-	}
-	order(): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().order() as Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
-	}
-	orderDescending(): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
-		return this.source().orderDescending() as Async extends true
-			? Queryable<Entry>
-			: SyncQueryable<Entry>
-	}
-	countBy<K>(k: (e: Entry) => K): SameFlavor<Async, { key: K; count: number }> {
-		return this.source().countBy(k) as SameFlavor<Async, { key: K; count: number }>
-	}
-	toDictionary<K, E = Entry>(k: (e: Entry) => K, e?: (x: Entry) => E): Await<Async, Map<K, E>> {
-		return this.source().toDictionary(k, e) as Await<Async, Map<K, E>>
-	}
-	toLookup<K, E = Entry>(k: (e: Entry) => K, e?: (x: Entry) => E): Await<Async, Map<K, E[]>> {
-		return this.source().toLookup(k, e) as Await<Async, Map<K, E[]>>
-	}
-	toHashSet(): Await<Async, Set<Entry>> {
-		return this.source().toHashSet() as Await<Async, Set<Entry>>
-	}
-	toList(): Await<Async, Entry[]> {
-		return this.source().toList() as Await<Async, Entry[]>
-	}
-	cast<O>(f: (e: Entry) => O): SameFlavor<Async, O> {
-		return this.source().cast(f) as SameFlavor<Async, O>
-	}
-	ofType<O extends Entry>(g: (e: Entry) => e is O): SameFlavor<Async, O> {
-		return this.source().ofType(g) as SameFlavor<Async, O>
-	}
-	count(p?: Predicate<Entry>): Await<Async, number> {
-		return this.source().count(p) as Await<Async, number>
-	}
-	longCount(p?: Predicate<Entry>): Await<Async, number> {
-		return this.source().longCount(p) as Await<Async, number>
-	}
-	sum(s?: (e: Entry) => number): Await<Async, number> {
-		return this.source().sum(s as never) as Await<Async, number>
-	}
-	avg(s?: (e: Entry) => number): Await<Async, number> {
-		return this.source().avg(s as never) as Await<Async, number>
-	}
-	average(s?: (e: Entry) => number): Await<Async, number> {
-		return this.source().average(s as never) as Await<Async, number>
-	}
-	min(s?: (e: Entry) => number): Await<Async, number> {
-		return this.source().min(s as never) as Await<Async, number>
-	}
-	max(s?: (e: Entry) => number): Await<Async, number> {
-		return this.source().max(s as never) as Await<Async, number>
-	}
-	minBy<K>(k: (e: Entry) => K): Await<Async, Entry | null> {
-		return this.source().minBy(k) as Await<Async, Entry | null>
-	}
-	maxBy<K>(k: (e: Entry) => K): Await<Async, Entry | null> {
-		return this.source().maxBy(k) as Await<Async, Entry | null>
-	}
-	aggregate<A>(s: A, f: (a: A, e: Entry) => A, r?: (a: A) => unknown): Await<Async, unknown> {
-		return this.source().aggregate(s, f, r) as Await<Async, unknown>
-	}
+	) => SameFlavor<Async, { key: K; value: A }>
+	declare defaultIfEmpty: (
+		d?: Entry
+	) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare order: () => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare orderDescending: () => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare countBy: <K>(k: (e: Entry) => K) => SameFlavor<Async, { key: K; count: number }>
+	declare toDictionary: <K, E = Entry>(
+		k: (e: Entry) => K,
+		e?: (x: Entry) => E
+	) => Await<Async, Map<K, E>>
+	declare toLookup: <K, E = Entry>(
+		k: (e: Entry) => K,
+		e?: (x: Entry) => E
+	) => Await<Async, Map<K, E[]>>
+	declare toHashSet: () => Await<Async, Set<Entry>>
+	declare toList: () => Await<Async, Entry[]>
+	declare cast: <O>(f: (e: Entry) => O) => SameFlavor<Async, O>
+	declare ofType: <O extends Entry>(g: (e: Entry) => e is O) => SameFlavor<Async, O>
+	declare count: (p?: Predicate<Entry>) => Await<Async, number>
+	declare longCount: (p?: Predicate<Entry>) => Await<Async, number>
+	declare sum: (s?: (e: Entry) => number) => Await<Async, number>
+	declare avg: (s?: (e: Entry) => number) => Await<Async, number>
+	declare average: (s?: (e: Entry) => number) => Await<Async, number>
+	declare min: (s?: (e: Entry) => number) => Await<Async, number>
+	declare max: (s?: (e: Entry) => number) => Await<Async, number>
+	declare minBy: <K>(k: (e: Entry) => K) => Await<Async, Entry | null>
+	declare maxBy: <K>(k: (e: Entry) => K) => Await<Async, Entry | null>
+	declare aggregate: <A>(
+		s: A,
+		f: (a: A, e: Entry) => A,
+		r?: (a: A) => unknown
+	) => Await<Async, unknown>
 }
+
+const aQueryTableReadMethods = [
+	'where',
+	'select',
+	'toArray',
+	'first',
+	'firstOrDefault',
+	'single',
+	'singleOrDefault',
+	'last',
+	'lastOrDefault',
+	'elementAt',
+	'elementAtOrDefault',
+	'any',
+	'all',
+	'contains',
+	'sequenceEqual',
+	'unionBy',
+	'intersect',
+	'intersectBy',
+	'except',
+	'exceptBy',
+	'distinctBy',
+	'concat',
+	'union',
+	'groupJoin',
+	'orderBy',
+	'orderByDescending',
+	'thenBy',
+	'thenByDescending',
+	'skip',
+	'take',
+	'distinct',
+	'reverse',
+	'join',
+	'groupBy',
+	'selectMany',
+	'aggregateBy',
+	'defaultIfEmpty',
+	'order',
+	'orderDescending',
+	'countBy',
+	'toDictionary',
+	'toLookup',
+	'toHashSet',
+	'toList',
+	'cast',
+	'ofType',
+	'count',
+	'longCount',
+	'sum',
+	'avg',
+	'average',
+	'min',
+	'max',
+	'minBy',
+	'maxBy',
+	'aggregate',
+] as const
+
+installForwardingStubs(
+	AQueryTable.prototype,
+	aQueryTableReadMethods,
+	(self: AQueryTable<object, unknown, boolean>) =>
+		self.source() as unknown as Record<string, (...args: never[]) => unknown>
+)
 
 export abstract class ATable<Entry extends object, Handle>
 	extends AQueryTable<Entry, Handle, true>

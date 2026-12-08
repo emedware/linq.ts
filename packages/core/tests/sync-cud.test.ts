@@ -1,7 +1,7 @@
 import { expect } from 'chai'
 import { fromScalar, MemStore } from '../src/mem'
 import { from as syncFrom, fromScalar as syncFromScalar } from '../src/sync'
-import { SyncWriteOnlyQueryable, writeOptionsSync } from '../src/write-only'
+import { SyncWriteOnlyQueryable, writeOptionsSync } from '../src/write-only-sync'
 
 interface Child {
 	id: number

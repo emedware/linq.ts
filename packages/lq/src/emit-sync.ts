@@ -7,8 +7,8 @@
  * the async write class (`joinPending`/promise machinery).
  */
 
-import type { SyncQueryable, SyncWriteOnlyQueryable, WriteCommandOptions } from '@linq.ts/core'
-import { SyncWriteOnlyQueryable as SyncWriteOnlyQueryableClass } from '@linq.ts/core'
+import type { SyncQueryable, SyncWriteOnlyQueryable, WriteCommandOptions } from '@linq.ts/core/sync'
+import { SyncWriteOnlyQueryable as SyncWriteOnlyQueryableClass } from '@linq.ts/core/sync'
 import {
 	assertLqReadableSource,
 	assertLqWriteScope,
@@ -16,7 +16,7 @@ import {
 	gotLqValueLabel,
 	readLqEmitMergeSource,
 	readLqEmitSource,
-} from './emit'
+} from './emit-common'
 
 /** Lazy sync write command sharing `SyncWriteOnlyQueryable` single-execution semantics. */
 export function constructLqEmitWriteSync<Output>(args: {

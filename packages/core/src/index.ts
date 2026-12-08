@@ -57,20 +57,21 @@ export {
 } from './query'
 export * from './store'
 export * from './table'
+export { WriteOnlyQueryable, writeOptions } from './write-only'
 export type {
 	PendingWriteOptions,
 	WriteCommandOptions,
 	WriteExecutor,
 	WriteResultMode,
-} from './write-only'
+} from './write-only-common'
 export {
 	assertReadableQueryable,
 	cloneSnapshot,
 	isWriteOnlyQueryable,
 	normalizeWriteOptions,
-	SyncWriteOnlyQueryable,
+	throwRowsAfterCount,
+	throwWriteCountPredicate,
+	throwWriteOnlyUnsupported,
 	WRITE_ONLY_QUERYABLE,
-	WriteOnlyQueryable,
-	writeOptions,
-	writeOptionsSync,
-} from './write-only'
+} from './write-only-common'
+export { SyncWriteOnlyQueryable, writeOptionsSync } from './write-only-sync'

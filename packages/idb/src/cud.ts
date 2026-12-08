@@ -63,6 +63,87 @@ async function readAll(db: IdbDatabase, storeName: string): Promise<Record<strin
 		req.onerror = (ev) => reject(ev.target.error ?? new Error('IndexedDB getAll failed'))
 	})
 }
+type IdbCommandCtx = {
+	db: IdbDatabase
+	storeName: string
+	decl: IndexedDbStoreDecl
+	config: IndexedDbConfig
+}
+
+type IdbCommandHandler = (
+	ctx: IdbCommandCtx,
+	command: any,
+	result: 'count' | 'rows'
+) => Promise<number | readonly any[]>
+
+async function runIdbUpsert<Target extends object, Source>(
+	ctx: IdbCommandCtx,
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'upsert' }>,
+	result: 'count' | 'rows'
+): Promise<number | readonly Target[]> {
+	const pred = toArrayPredicate(command.match as Match<Target>)
+	const cur = (await readAll(ctx.db, ctx.storeName)) as Target[]
+	if (cur.some(pred))
+		return runUpdate(
+			ctx.db,
+			ctx.storeName,
+			ctx.decl,
+			command.match as Match<Target>,
+			command.patch as Patch<Target>,
+			undefined,
+			result
+		)
+	return runInsert(ctx.db, ctx.storeName, [command.insert], result)
+}
+
+async function runIdbDeleteFrom<Target extends object, Source>(
+	ctx: IdbCommandCtx,
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>,
+	result: 'count' | 'rows'
+): Promise<number | readonly Target[]> {
+	// The source read opens its own connection; release ours first
+	// (fake-indexeddb serializes connections and real IDB blocks
+	// version-change/reopen while connections are open).
+	closeDatabase(ctx.db)
+	const materialized = await materializeIdbDeleteSource<Target, Source>(command)
+	const reopened = await openDatabase(ctx.config)
+	try {
+		return await runDeleteFromPlanned(
+			reopened,
+			ctx.storeName,
+			ctx.decl,
+			command,
+			materialized,
+			result
+		)
+	} finally {
+		closeDatabase(reopened)
+	}
+}
+
+const idbCommandHandlers: Record<WriteCommand<any, any>['kind'], IdbCommandHandler> = {
+	insert: (ctx, command, result) => runInsert(ctx.db, ctx.storeName, command.rows, result),
+	update: (ctx, command, result) =>
+		runUpdate(
+			ctx.db,
+			ctx.storeName,
+			ctx.decl,
+			command.match as Match<any>,
+			command.patch as Patch<any>,
+			command.expected,
+			result
+		),
+	delete: (ctx, command, result) =>
+		runDelete(ctx.db, ctx.storeName, command.match as Match<any>, command.expected, result),
+	upsert: (ctx, command, result) => runIdbUpsert(ctx, command, result),
+	mergeFrom: () => {
+		throw new Error(
+			'IndexedDB mergeFrom is not supported: multi-store atomic transactions need shared IDBDatabase scope the provider does not coordinate. Stage reads per store and write per-store instead.'
+		)
+	},
+	deleteFrom: (ctx, command, result) => runIdbDeleteFrom(ctx, command, result),
+}
+
 export async function runIdbCommand<Target extends object, Source>(
 	config: IndexedDbConfig,
 	target: Pick<WriteTarget<Target, string>, 'handle'>,
@@ -83,73 +164,7 @@ export async function runIdbCommand<Target extends object, Source>(
 			throw new Error(
 				`IndexedDB store '${storeName}' does not exist in database '${config.dbName}'. Declare it under \`stores: { ${storeName}: { ... } }\` and bump \`version\` so \`onupgradeneeded\` creates it.`
 			)
-		switch (command.kind) {
-			case 'insert':
-				return runInsert(db, storeName, command.rows, result)
-			case 'update':
-				return runUpdate(
-					db,
-					storeName,
-					decl,
-					command.match as Match<Target>,
-					command.patch as Patch<Target>,
-					command.expected,
-					result
-				)
-			case 'delete':
-				return runDelete(db, storeName, command.match as Match<Target>, command.expected, result)
-			case 'upsert': {
-				const pred = toArrayPredicate(command.match as Match<Target>)
-				const cur = (await readAll(db, storeName)) as Target[]
-				if (cur.some(pred))
-					return runUpdate(
-						db,
-						storeName,
-						decl,
-						command.match as Match<Target>,
-						command.patch as Patch<Target>,
-						undefined,
-						result
-					)
-				return runInsert(db, storeName, [command.insert], result)
-			}
-			case 'mergeFrom':
-				throw new Error(
-					'IndexedDB mergeFrom is not supported: multi-store atomic transactions need shared IDBDatabase scope the provider does not coordinate. Stage reads per store and write per-store instead.'
-				)
-			case 'deleteFrom': {
-				// The source read opens its own connection; release ours first
-				// (fake-indexeddb serializes connections and real IDB blocks
-				// version-change/reopen while connections are open).
-				closeDatabase(db)
-				let released = true
-				try {
-					const materialized = await materializeIdbDeleteSource<Target, Source>(
-						command as Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
-					)
-					const reopened = await openDatabase(config)
-					released = false
-					try {
-						return await runDeleteFromPlanned(
-							reopened,
-							storeName,
-							decl,
-							command as Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>,
-							materialized,
-							result
-						)
-					} finally {
-						closeDatabase(reopened)
-					}
-				} finally {
-					if (released) {
-						// runIdbCommand's finally will close `db` again; harmless.
-					}
-					// Prevent the outer finally from closing an already-closed handle twice — safe anyway.
-				}
-			}
-		}
-		throw new Error('unreachable')
+		return await idbCommandHandlers[command.kind]({ db, storeName, decl, config }, command, result)
 	} finally {
 		closeDatabase(db)
 	}

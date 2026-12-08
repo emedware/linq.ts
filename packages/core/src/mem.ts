@@ -13,10 +13,12 @@ import {
 	runSetDirectSync,
 	scalarCollectionKind,
 } from './mem-sync'
-import type { IterableRoot, Predicate, Queryable, SyncQueryable } from './query'
+import type { IterableRoot, MemTableExtras, Queryable, SyncQueryable } from './query'
+import { syncExtrasMethods } from './query'
 import { AStore } from './store'
 import { ATable } from './table'
-import { assertReadableQueryable } from './write-only'
+import { idFct } from './utils'
+import { assertReadableQueryable } from './write-only-common'
 
 export type { MemHandle, SyncMemTable } from './mem-sync'
 // Back-compat: `mem.ts` stays the full async+sync entry, so sync helpers
@@ -144,7 +146,11 @@ function runDirect<Target extends object, Source>(
  * await provider.execute(target, { kind: 'insert', rows: [{ id: 1 }] })
  * ```
  */
-export class MemTable<Entry extends object> extends ATable<Entry, MemHandle> {
+const memTableExtraMethods = syncExtrasMethods.filter(
+	(m): m is Exclude<(typeof syncExtrasMethods)[number], 'reverse'> => m !== 'reverse'
+)
+
+class MemTableBase<Entry extends object> extends ATable<Entry, MemHandle> {
 	constructor(
 		private readonly collection: MemHandle<Entry>,
 		readonly owner: MemStore
@@ -167,37 +173,55 @@ export class MemTable<Entry extends object> extends ATable<Entry, MemHandle> {
 	get syncQueryable(): SyncQueryable<Entry> {
 		return this.sync()
 	}
+	/** Public sync pipeline view for `idFct` forwarding (same object as `sync()`). */
+	get delegate(): SyncQueryable<Entry> {
+		return this.sync()
+	}
 	private sync(): SyncQueryable<Entry> {
 		return new DirectQueryable(this.collection as unknown as Iterable<Entry>, [], this.owner)
 	}
-	append(e: Entry): Queryable<Entry> {
-		return this.sync().append(e) as unknown as Queryable<Entry>
-	}
-	prepend(e: Entry): Queryable<Entry> {
-		return this.sync().prepend(e) as unknown as Queryable<Entry>
-	}
-	skipWhile(p: Predicate<Entry>): Queryable<Entry> {
-		return this.sync().skipWhile(p) as unknown as Queryable<Entry>
-	}
-	takeWhile(p: Predicate<Entry>): Queryable<Entry> {
-		return this.sync().takeWhile(p) as unknown as Queryable<Entry>
-	}
-	skipLast(n: number): Queryable<Entry> {
-		return this.sync().skipLast(n) as unknown as Queryable<Entry>
-	}
-	takeLast(n: number): Queryable<Entry> {
-		return this.sync().takeLast(n) as unknown as Queryable<Entry>
-	}
-	chunk(size: number): Queryable<Entry[]> {
-		return this.sync().chunk(size) as unknown as Queryable<Entry[]>
-	}
-	zip<O, R>(o: SyncQueryable<O> | IterableRoot<O>, f: (a: Entry, b: O) => R): Queryable<R> {
-		return this.sync().zip(o, f) as unknown as Queryable<R>
-	}
-	selectMany<O>(f: (e: Entry) => SyncQueryable<O> | O[] | Iterable<O>): Queryable<O> {
-		return this.sync().selectMany(f) as unknown as Queryable<O>
-	}
 }
+
+const MemTableMixed = idFct<typeof MemTableBase, SyncQueryable<object>>(
+	MemTableBase,
+	memTableExtraMethods,
+	(self) => self.delegate,
+	(result) => result as unknown
+)
+
+/**
+ * Writable memory root: query behavior delegated, writes mutate the live
+ * backing collection via the owning `MemStore`.
+ *
+ * Own members stay hand-written (accessors, `queryable`, `syncQueryable`);
+ * the similar sync-only extras forward via `idFct` with `Queryable`
+ * signatures (`MemTableExtras`).
+ *
+ * @example
+ * ```ts
+ * const target = provider.from(rows)
+ * await provider.execute(target, { kind: 'insert', rows: [{ id: 1 }] })
+ * ```
+ */
+export interface MemTable<Entry extends object>
+	extends ATable<Entry, MemHandle>,
+		MemTableExtras<Entry> {
+	readonly handle: MemHandle<Entry>
+	readonly rows: MemHandle<Entry>
+	readonly store: MemStore
+	readonly syncQueryable: SyncQueryable<Entry>
+	/** Public sync pipeline view for `idFct` forwarding (same object as `sync()`). */
+	readonly delegate: SyncQueryable<Entry>
+}
+export const MemTable: new <Entry extends object>(
+	collection: MemHandle<Entry>,
+	owner: MemStore
+) => ATable<Entry, MemHandle> & MemTable<Entry> = MemTableMixed as unknown as new <
+	Entry extends object,
+>(
+	collection: MemHandle<Entry>,
+	owner: MemStore
+) => ATable<Entry, MemHandle> & MemTable<Entry>
 /**
  * In-memory write executor. `owner` is itself; `from(rows)` wraps a live
  * array/`Set` in a `MemTable` without copying.

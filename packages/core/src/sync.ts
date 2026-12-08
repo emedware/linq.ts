@@ -13,6 +13,10 @@ import type { IterableRoot, SyncQueryable } from './query'
 export type { SyncMemTable } from './mem-sync'
 export { fromScalar, SyncMemStore } from './mem-sync'
 export type { SyncQueryable } from './query'
+export { isTable } from './table'
+export type { WriteCommandOptions } from './write-only-common'
+export { assertReadableQueryable, isWriteOnlyQueryable } from './write-only-common'
+export { SyncWriteOnlyQueryable, writeOptionsSync } from './write-only-sync'
 
 /** Shared sync store behind `sync.from(...)` writable roots. */
 export const syncStore = SyncMemStore.instance

@@ -21,7 +21,7 @@ import {
 	throwOutOfRange,
 	validateIndexArg,
 } from './query'
-import { assertReadableQueryable } from './write-only'
+import { assertReadableQueryable } from './write-only-common'
 
 export { assertIterableRoot, type IterableRoot, stableKey } from './query'
 
@@ -59,142 +59,126 @@ function validateSkipTake(name: 'skip' | 'take', n: number): void {
 	}
 }
 
-function* whereStage<Entry>(
-	source: Iterable<Entry>,
-	predicate: (entry: Entry) => boolean
-): Generator<Entry> {
-	for (const row of source) {
-		if (predicate(row)) {
+type ArrayOpHandler<Entry, Kind extends ArrayOp<Entry>['kind']> = (
+	upstream: Iterable<Entry>,
+	op: Omit<Extract<ArrayOp<Entry>, { kind: Kind }>, 'kind'>
+) => Iterable<Entry>
+
+type ArrayOpHandlers<Entry> = {
+	[Kind in ArrayOp<Entry>['kind']]: ArrayOpHandler<Entry, Kind>
+}
+
+const arrayOpHandlers: ArrayOpHandlers<any> = {
+	*where(upstream, op) {
+		for (const row of upstream) {
+			if (op.predicate(row)) yield row
+		}
+	},
+	*skip(upstream, op) {
+		let skipped = 0
+		for (const row of upstream) {
+			if (skipped < op.n) {
+				skipped++
+				continue
+			}
 			yield row
 		}
-	}
-}
-
-function* skipStage<Entry>(source: Iterable<Entry>, n: number): Generator<Entry> {
-	let skipped = 0
-	for (const row of source) {
-		if (skipped < n) {
-			skipped++
-			continue
+	},
+	*take(upstream, op) {
+		if (op.n <= 0) return
+		// Pull exactly min(n, available): check the cap before pulling so
+		// `where.take(1)` invokes the predicate once, not twice (no probe pull).
+		const it = upstream[Symbol.iterator]()
+		let taken = 0
+		while (taken < op.n) {
+			const next = it.next()
+			if (next.done) return
+			yield next.value
+			taken++
 		}
-		yield row
-	}
-}
+	},
+	*distinct(upstream) {
+		const seen = new Set<string>()
+		for (const row of upstream) {
+			const k = stableKey(row)
+			if (seen.has(k)) continue
+			seen.add(k)
+			yield row
+		}
+	},
+	*order(upstream, op) {
+		const buffered = [...upstream]
+		buffered.sort((a, b) => compareBy(a, b, op.orders))
+		yield* buffered
+	},
 
-function* takeStage<Entry>(source: Iterable<Entry>, n: number): Generator<Entry> {
-	if (n <= 0) {
-		return
-	}
-	// Pull exactly min(n, available): check the cap before pulling so
-	// `where.take(1)` invokes the predicate once, not twice (no probe pull).
-	const it = source[Symbol.iterator]()
-	let taken = 0
-	while (taken < n) {
-		const next = it.next()
-		if (next.done) {
+	*distinctBy(upstream, op) {
+		const seen = new Set<string>()
+		for (const row of upstream) {
+			const k = stableKey(op.key(row))
+			if (seen.has(k)) continue
+			seen.add(k)
+			yield row
+		}
+	},
+	*defaultIfEmpty(upstream, op) {
+		let empty = true
+		for (const row of upstream) {
+			empty = false
+			yield row
+		}
+		if (empty && op.hasDefault) yield op.dft
+	},
+	*skipWhile(upstream, op) {
+		let skipping = true
+		for (const row of upstream) {
+			if (skipping && op.predicate(row)) continue
+			skipping = false
+			yield row
+		}
+	},
+	*takeWhile(upstream, op) {
+		for (const row of upstream) {
+			if (!op.predicate(row)) return
+			yield row
+		}
+	},
+	*reverse(upstream) {
+		const buf = [...upstream]
+		for (let i = buf.length - 1; i >= 0; i--) yield buf[i]
+	},
+	*skipLast(upstream, op) {
+		if (op.n <= 0) {
+			yield* upstream
 			return
 		}
-		yield next.value
-		taken++
-	}
-}
-
-function* distinctStage<Entry>(source: Iterable<Entry>): Generator<Entry> {
-	const seen = new Set<string>()
-	for (const row of source) {
-		const k = stableKey(row)
-		if (seen.has(k)) {
-			continue
+		const buf: any[] = []
+		for (const row of upstream) {
+			buf.push(row)
+			if (buf.length > op.n) yield buf.shift()
 		}
-		seen.add(k)
-		yield row
-	}
-}
-
-function* orderStage<Entry>(source: Iterable<Entry>, orders: Ordering<Entry>[]): Generator<Entry> {
-	const buffered = [...source]
-	buffered.sort((a, b) => compareBy(a, b, orders))
-	yield* buffered
-}
-
-function* distinctByStage<Entry>(
-	source: Iterable<Entry>,
-	key: (entry: Entry) => unknown
-): Generator<Entry> {
-	const seen = new Set<string>()
-	for (const row of source) {
-		const k = stableKey(key(row))
-		if (seen.has(k)) continue
-		seen.add(k)
-		yield row
-	}
-}
-
-function* defaultIfEmptyStage<Entry>(
-	source: Iterable<Entry>,
-	dft: Entry | undefined,
-	hasDefault: boolean
-): Generator<Entry> {
-	let empty = true
-	for (const row of source) {
-		empty = false
-		yield row
-	}
-	if (empty && hasDefault) yield dft as Entry
-}
-
-function* skipWhileStage<Entry>(
-	source: Iterable<Entry>,
-	predicate: (entry: Entry) => boolean
-): Generator<Entry> {
-	let skipping = true
-	for (const row of source) {
-		if (skipping && predicate(row)) continue
-		skipping = false
-		yield row
-	}
-}
-
-function* takeWhileStage<Entry>(
-	source: Iterable<Entry>,
-	predicate: (entry: Entry) => boolean
-): Generator<Entry> {
-	for (const row of source) {
-		if (!predicate(row)) return
-		yield row
-	}
-}
-
-function* reverseStage<Entry>(source: Iterable<Entry>): Generator<Entry> {
-	const buf = [...source]
-	for (let i = buf.length - 1; i >= 0; i--) yield buf[i]
-}
-
-function* skipLastStage<Entry>(source: Iterable<Entry>, n: number): Generator<Entry> {
-	if (n <= 0) {
-		yield* source
-		return
-	}
-	const buf: Entry[] = []
-	for (const row of source) {
-		buf.push(row)
-		if (buf.length > n) yield buf.shift() as Entry
-	}
-}
-
-function* takeLastStage<Entry>(source: Iterable<Entry>, n: number): Generator<Entry> {
-	if (n <= 0) return
-	const buf: Entry[] = []
-	for (const row of source) {
-		buf.push(row)
-		if (buf.length > n) buf.shift()
-	}
-	yield* buf
-}
-
-function* concatStage<Entry>(source: Iterable<Entry>, other: Iterable<Entry>): Generator<Entry> {
-	yield* source
-	yield* other
+	},
+	*takeLast(upstream, op) {
+		if (op.n <= 0) return
+		const buf: any[] = []
+		for (const row of upstream) {
+			buf.push(row)
+			if (buf.length > op.n) buf.shift()
+		}
+		yield* buf
+	},
+	*append(upstream, op) {
+		yield* upstream
+		yield op.entry
+	},
+	*prepend(upstream, op) {
+		yield op.entry
+		yield* upstream
+	},
+	*concatAfter(upstream, op) {
+		yield* upstream
+		yield* op.other
+	},
 }
 
 /**
@@ -287,54 +271,12 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 	private execute(): Iterable<Entry> {
 		let current: Iterable<Entry> = this.root
 		for (const op of this.ops) {
-			const upstream = current
-			switch (op.kind) {
-				case 'where':
-					current = whereStage(upstream, op.predicate)
-					break
-				case 'skip':
-					current = skipStage(upstream, op.n)
-					break
-				case 'take':
-					current = takeStage(upstream, op.n)
-					break
-				case 'distinct':
-					current = distinctStage(upstream)
-					break
-				case 'order':
-					current = orderStage(upstream, op.orders)
-					break
-				case 'distinctBy':
-					current = distinctByStage(upstream, op.key)
-					break
-				case 'defaultIfEmpty':
-					current = defaultIfEmptyStage(upstream, op.dft, op.hasDefault)
-					break
-				case 'skipWhile':
-					current = skipWhileStage(upstream, op.predicate)
-					break
-				case 'takeWhile':
-					current = takeWhileStage(upstream, op.predicate)
-					break
-				case 'reverse':
-					current = reverseStage(upstream)
-					break
-				case 'append':
-					current = concatStage(upstream, [op.entry])
-					break
-				case 'prepend':
-					current = concatStage([op.entry], upstream)
-					break
-				case 'skipLast':
-					current = skipLastStage(upstream, op.n)
-					break
-				case 'takeLast':
-					current = takeLastStage(upstream, op.n)
-					break
-				case 'concatAfter':
-					current = concatStage(upstream, op.other)
-					break
-			}
+			const { kind, ...payload } = op as { kind: ArrayOp<Entry>['kind'] } & Record<string, unknown>
+			const handler = arrayOpHandlers[kind] as (
+				upstream: Iterable<Entry>,
+				op: Record<string, unknown>
+			) => Iterable<Entry>
+			current = handler(current, payload)
 		}
 		return current
 	}
@@ -356,7 +298,9 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 	}
 	first(predicate?: Predicate<Entry>): Entry {
 		const filter = normalizeOptionalPredicate(predicate, 'first')
-		const src = filter ? whereStage(this.execute(), filter) : this.execute()
+		const src = filter
+			? (arrayOpHandlers.where(this.execute(), { predicate: filter }) as Iterable<Entry>)
+			: this.execute()
 		for (const row of src) return row
 		return throwEmpty('first')
 	}
@@ -370,7 +314,9 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 	}
 	single(predicate?: Predicate<Entry>): Entry {
 		const filter = normalizeOptionalPredicate(predicate, 'single')
-		const src = filter ? whereStage(this.execute(), filter) : this.execute()
+		const src = filter
+			? (arrayOpHandlers.where(this.execute(), { predicate: filter }) as Iterable<Entry>)
+			: this.execute()
 		let found = false
 		let val: Entry = undefined as unknown as Entry
 		for (const row of src) {
@@ -392,7 +338,9 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 	}
 	last(predicate?: Predicate<Entry>): Entry {
 		const filter = normalizeOptionalPredicate(predicate, 'last')
-		const src = filter ? whereStage(this.execute(), filter) : this.execute()
+		const src = filter
+			? (arrayOpHandlers.where(this.execute(), { predicate: filter }) as Iterable<Entry>)
+			: this.execute()
 		let found = false
 		let val: Entry = undefined as unknown as Entry
 		for (const row of src) {

@@ -19,10 +19,12 @@ import {
 	lastOrDefaultImpl,
 	normalizeOptionalPredicate,
 	normalizeRequiredPredicate,
+	type PipelineOp,
 	parseObject,
 	parsePredicate,
 	parseScalarLambda,
 	partialToDbValue,
+	pipelineHandlers,
 	singleOrDefaultImpl,
 	stableKey,
 	throwEmpty,
@@ -142,121 +144,7 @@ export class SheetsQueryable<Entry> implements Queryable<Entry> {
 	async executePipeline(): Promise<unknown[]> {
 		const table = await this.table()
 		const decoded = await fetchTableRows(this.ctx, table)
-		let sync: SyncQueryable<unknown> = new DirectQueryable<unknown>(decoded, [])
-		for (const op of this.ops) {
-			switch (op.kind) {
-				case 'where':
-					sync = sync.where(op.run as (r: unknown) => boolean) as SyncQueryable<unknown>
-					break
-				case 'select':
-				case 'selectScalar':
-				case 'cast':
-					sync = sync.select(op.run as (r: unknown) => unknown)
-					break
-				case 'ofType':
-					sync = sync.where(op.run as (r: unknown) => boolean) as unknown as SyncQueryable<unknown>
-					break
-				case 'order':
-					sync = applyOrders(sync, op.orders)
-					break
-				case 'skip':
-					sync = sync.skip(op.n)
-					break
-				case 'take':
-					sync = sync.take(op.n)
-					break
-				case 'distinct':
-					sync = sync.distinct()
-					break
-				case 'distinctBy':
-					sync = sync.distinctBy(op.run as (r: unknown) => unknown)
-					break
-				case 'defaultIfEmpty':
-					sync = sync.defaultIfEmpty(op.dft as never)
-					break
-				case 'reverse':
-					sync = sync.reverse()
-					break
-				case 'concat': {
-					const o = await op.rows()
-					sync = sync.concat(o as IterableRoot<unknown>)
-					break
-				}
-				case 'set': {
-					const o = await op.rows()
-					if (op.op === 'union') sync = sync.union(o as IterableRoot<unknown>)
-					else if (op.op === 'unionAll') sync = sync.concat(o as IterableRoot<unknown>)
-					else if (op.op === 'intersect') sync = sync.intersect(o as IterableRoot<unknown>)
-					else sync = sync.except(o as IterableRoot<unknown>)
-					break
-				}
-				case 'setBy': {
-					const o = await op.rows()
-					if (op.op === 'union')
-						sync = sync.unionBy(o as IterableRoot<unknown>, op.key as (r: unknown) => never)
-					else if (op.op === 'intersect')
-						sync = sync.intersectBy(o as IterableRoot<unknown>, op.key as (r: unknown) => never)
-					else sync = sync.exceptBy(o as IterableRoot<unknown>, op.key as (r: unknown) => never)
-					break
-				}
-				case 'join': {
-					const inner = await op.inner()
-					sync = sync.join(
-						inner as IterableRoot<unknown>,
-						op.outerKey as (r: unknown) => never,
-						op.innerKey as (r: unknown) => unknown,
-						op.result as (o: unknown, i: unknown) => never,
-						op.mode
-					) as SyncQueryable<unknown>
-					break
-				}
-				case 'groupJoin': {
-					const inner = await op.inner()
-					sync = sync.groupJoin(
-						inner as IterableRoot<unknown>,
-						op.outerKey as (r: unknown) => never,
-						op.innerKey as (r: unknown) => unknown,
-						op.result as (o: unknown, g: SyncQueryable<unknown>) => never
-					) as SyncQueryable<unknown>
-					break
-				}
-				case 'groupBy': {
-					sync = (
-						sync as unknown as {
-							groupBy(
-								k: (r: unknown) => unknown,
-								r: (k: unknown, g: SyncQueryable<unknown>) => unknown
-							): SyncQueryable<unknown>
-						}
-					).groupBy(
-						op.key as (r: unknown) => unknown,
-						op.result as (k: unknown, g: SyncQueryable<unknown>) => unknown
-					)
-					break
-				}
-				case 'aggregateBy': {
-					sync = (
-						sync as unknown as {
-							aggregateBy(
-								k: (r: unknown) => unknown,
-								s: unknown,
-								f: (a: unknown, r: unknown) => unknown
-							): SyncQueryable<unknown>
-						}
-					).aggregateBy(
-						op.key as (r: unknown) => unknown,
-						op.seed as unknown,
-						op.func as (a: unknown, r: unknown) => unknown
-					)
-					break
-				}
-				case 'countBy': {
-					sync = sync.countBy(op.key as (r: unknown) => never) as unknown as SyncQueryable<unknown>
-					break
-				}
-			}
-		}
-		return sync.toArray()
+		return applyPipelineOps(decoded, this.ops as PipelineOp[])
 	}
 	toArray(): Promise<Entry[]> {
 		return this.executePipeline() as Promise<Entry[]>
@@ -723,24 +611,18 @@ function compare2(a: unknown, b: unknown): number {
 	if (typeof a === 'string' && typeof b === 'string') return a < b ? -1 : a > b ? 1 : 0
 	return 0
 }
-function applyOrders(
-	sync: SyncQueryable<unknown>,
-	orders: { run: (row: never) => unknown; direction: 'asc' | 'desc' }[]
-): SyncQueryable<unknown> {
-	const first = orders[0]
-	let out =
-		first.direction === 'asc'
-			? sync.orderBy(first.run as (row: unknown) => unknown)
-			: sync.orderByDescending(first.run as (row: unknown) => unknown)
-	for (const o of orders.slice(1)) {
-		const cur = out as unknown as {
-			thenBy(s: (r: unknown) => unknown): SyncQueryable<unknown>
-			thenByDescending(s: (r: unknown) => unknown): SyncQueryable<unknown>
-		}
-		out =
-			o.direction === 'asc'
-				? cur.thenBy(o.run as (row: unknown) => unknown)
-				: cur.thenByDescending(o.run as (row: unknown) => unknown)
+export async function applyPipelineOps(
+	rows: unknown[],
+	ops: SheetsOp[],
+	shouldApplyWhere?: (op: SheetsOp) => boolean
+): Promise<unknown[]> {
+	let sync: SyncQueryable<unknown> = new DirectQueryable<unknown>(rows as Iterable<unknown>, [])
+	for (const op of ops) {
+		sync = await pipelineHandlers[op.kind as PipelineOp['kind']](
+			sync,
+			op as unknown as PipelineOp,
+			shouldApplyWhere as ((op: any) => boolean) | undefined
+		)
 	}
-	return out
+	return sync.toArray()
 }

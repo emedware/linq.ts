@@ -8,10 +8,11 @@
 import type { Match, Patch, WriteCommand, WriteCommandSource, WriteTarget } from './cud'
 import { AExecutor } from './cud'
 import { DirectQueryable } from './mem-linq'
-import type { IterableRoot, Predicate, Queryable, SyncQueryable } from './query'
-import { assertIterableRoot, stableKey } from './query'
+import type { IterableRoot, Queryable, SyncMemTableExtras, SyncQueryable } from './query'
+import { assertIterableRoot, stableKey, syncExtrasMethods } from './query'
 import { AQueryTable } from './table'
-import { assertReadableQueryable } from './write-only'
+import { idFct } from './utils'
+import { assertReadableQueryable } from './write-only-common'
 
 /** Clone a row so stored, staged, and returned snapshots never alias each other. */
 export function cloneRow<Entry extends object>(row: Entry): Entry {
@@ -221,6 +222,60 @@ export function runArrayInsert<Target extends object>(
 	return stored.map(cloneRow)
 }
 
+type ArrayDirectHandler = (rows: any[], command: any) => readonly any[]
+
+const arrayDirectHandlers: Record<WriteCommand<any, any>['kind'], ArrayDirectHandler> = {
+	insert(rows, command) {
+		assertScalarInsertable(command, rows)
+		const stored = command.rows.map(cloneRow)
+		rows.push(...stored)
+		return stored.map(cloneRow)
+	},
+	update(rows, command) {
+		const predicate = toArrayPredicate(command.match)
+		const indices: number[] = []
+		rows.forEach((row, index) => {
+			if (predicate(row)) indices.push(index)
+		})
+		assertSingle(command.expected, indices.length, 'update')
+		const patches = indices.map((index) => resolvePatch(command.patch, rows[index]))
+		indices.forEach((rowIndex, k) => {
+			Object.assign(rows[rowIndex], patches[k])
+		})
+		return indices.map((index) => cloneRow(rows[index]))
+	},
+	delete(rows, command) {
+		const predicate = toArrayPredicate(command.match)
+		const indices: number[] = []
+		rows.forEach((row, index) => {
+			if (predicate(row)) indices.push(index)
+		})
+		assertSingle(command.expected, indices.length, 'delete')
+		const removed = indices.map((index) => cloneRow(rows[index]))
+		for (let k = indices.length - 1; k >= 0; k--) rows.splice(indices[k], 1)
+		return removed
+	},
+	upsert(rows, command) {
+		const predicate = toArrayPredicate(command.match)
+		const indices: number[] = []
+		rows.forEach((row, index) => {
+			if (predicate(row)) indices.push(index)
+		})
+		if (indices.length > 0) {
+			const patches = indices.map((index) => resolvePatch(command.patch, rows[index]))
+			indices.forEach((rowIndex, k) => {
+				Object.assign(rows[rowIndex], patches[k])
+			})
+			return indices.map((index) => cloneRow(rows[index]))
+		}
+		const stored = cloneRow(command.insert)
+		rows.push(stored)
+		return [cloneRow(stored)]
+	},
+	mergeFrom: (rows, command) => runArrayMergeSync(rows, command),
+	deleteFrom: (rows, command) => runArrayDeleteFromSync(rows, command),
+}
+
 /**
  * In-place command runner over `rows` (live collection or staged copy).
  * Matches and function patches are computed before any mutation, so callback
@@ -231,61 +286,7 @@ export function runArrayDirectSync<Target extends object, Source>(
 	rows: Target[],
 	command: WriteCommand<Target, Source>
 ): readonly Target[] {
-	switch (command.kind) {
-		case 'insert': {
-			assertScalarInsertable(command, rows)
-			const stored = command.rows.map(cloneRow)
-			rows.push(...stored)
-			return stored.map(cloneRow)
-		}
-		case 'update': {
-			const predicate = toArrayPredicate(command.match)
-			const indices: number[] = []
-			rows.forEach((row, index) => {
-				if (predicate(row)) indices.push(index)
-			})
-			assertSingle(command.expected, indices.length, 'update')
-			const patches = indices.map((index) => resolvePatch(command.patch, rows[index]))
-			indices.forEach((rowIndex, k) => {
-				Object.assign(rows[rowIndex], patches[k])
-			})
-			return indices.map((index) => cloneRow(rows[index]))
-		}
-		case 'delete': {
-			const predicate = toArrayPredicate(command.match)
-			const indices: number[] = []
-			rows.forEach((row, index) => {
-				if (predicate(row)) indices.push(index)
-			})
-			assertSingle(command.expected, indices.length, 'delete')
-			const removed = indices.map((index) => cloneRow(rows[index]))
-			for (let k = indices.length - 1; k >= 0; k--) rows.splice(indices[k], 1)
-			return removed
-		}
-		case 'upsert': {
-			const predicate = toArrayPredicate(command.match)
-			const indices: number[] = []
-			rows.forEach((row, index) => {
-				if (predicate(row)) indices.push(index)
-			})
-			if (indices.length > 0) {
-				const patches = indices.map((index) => resolvePatch(command.patch, rows[index]))
-				indices.forEach((rowIndex, k) => {
-					Object.assign(rows[rowIndex], patches[k])
-				})
-				return indices.map((index) => cloneRow(rows[index]))
-			}
-			const stored = cloneRow(command.insert)
-			rows.push(stored)
-			return [cloneRow(stored)]
-		}
-		case 'mergeFrom': {
-			return runArrayMergeSync(rows, command)
-		}
-		case 'deleteFrom': {
-			return runArrayDeleteFromSync(rows, command)
-		}
-	}
+	return arrayDirectHandlers[command.kind](rows, command)
 }
 /**
  * Merge pre-materialized source rows into an array target. Matches and
@@ -371,6 +372,52 @@ export function runSetInsert<Target extends object>(
 	return stored.map(cloneRow)
 }
 
+type SetDirectHandler = (
+	rows: Set<any>,
+	scan: (match: Match<any>) => any[],
+	command: any
+) => readonly any[]
+
+const setDirectHandlers: Record<WriteCommand<any, any>['kind'], SetDirectHandler> = {
+	insert(rows, _scan, command) {
+		assertScalarInsertable(command, rows)
+		const stored = command.rows.map(cloneRow)
+		for (const row of stored) rows.add(row)
+		return stored.map(cloneRow)
+	},
+	update(_rows, scan, command) {
+		const matched = scan(command.match)
+		assertSingle(command.expected, matched.length, 'update')
+		const patches = matched.map((row) => resolvePatch(command.patch, row))
+		matched.forEach((row, k) => {
+			Object.assign(row, patches[k])
+		})
+		return matched.map(cloneRow)
+	},
+	delete(rows, scan, command) {
+		const matched = scan(command.match)
+		assertSingle(command.expected, matched.length, 'delete')
+		const removed = matched.map(cloneRow)
+		for (const row of matched) rows.delete(row)
+		return removed
+	},
+	upsert(rows, scan, command) {
+		const matched = scan(command.match)
+		if (matched.length > 0) {
+			const patches = matched.map((row) => resolvePatch(command.patch, row))
+			matched.forEach((row, k) => {
+				Object.assign(row, patches[k])
+			})
+			return matched.map(cloneRow)
+		}
+		const stored = cloneRow(command.insert)
+		rows.add(stored)
+		return [cloneRow(stored)]
+	},
+	mergeFrom: (rows, _scan, command) => runSetMergeSync(rows, command),
+	deleteFrom: (rows, _scan, command) => runSetDeleteFromSync(rows, command),
+}
+
 /** Set-native command runner: mutates the live `Set` directly, no array round-trip. */
 export function runSetDirectSync<Target extends object, Source>(
 	rows: Set<Target>,
@@ -384,49 +431,7 @@ export function runSetDirectSync<Target extends object, Source>(
 		}
 		return matched
 	}
-	switch (command.kind) {
-		case 'insert': {
-			assertScalarInsertable(command, rows)
-			const stored = command.rows.map(cloneRow)
-			for (const row of stored) rows.add(row)
-			return stored.map(cloneRow)
-		}
-		case 'update': {
-			const matched = scan(command.match)
-			assertSingle(command.expected, matched.length, 'update')
-			const patches = matched.map((row) => resolvePatch(command.patch, row))
-			matched.forEach((row, k) => {
-				Object.assign(row, patches[k])
-			})
-			return matched.map(cloneRow)
-		}
-		case 'delete': {
-			const matched = scan(command.match)
-			assertSingle(command.expected, matched.length, 'delete')
-			const removed = matched.map(cloneRow)
-			for (const row of matched) rows.delete(row)
-			return removed
-		}
-		case 'upsert': {
-			const matched = scan(command.match)
-			if (matched.length > 0) {
-				const patches = matched.map((row) => resolvePatch(command.patch, row))
-				matched.forEach((row, k) => {
-					Object.assign(row, patches[k])
-				})
-				return matched.map(cloneRow)
-			}
-			const stored = cloneRow(command.insert)
-			rows.add(stored)
-			return [cloneRow(stored)]
-		}
-		case 'mergeFrom': {
-			return runSetMergeSync(rows, command)
-		}
-		case 'deleteFrom': {
-			return runSetDeleteFromSync(rows, command)
-		}
-	}
+	return setDirectHandlers[command.kind](rows, scan, command)
 }
 /**
  * Merge pre-materialized source rows into a Set target. Works from an
@@ -638,16 +643,18 @@ export function runDirectSync<Target extends object, Source>(
 	}
 	return runDirect(target, command)
 }
+
 /**
  * Synchronous writable memory root: `SyncQueryable` reads over the live
  * backing collection plus sync CUD verbs delegating through the owning
  * `SyncMemStore` (`Async=false` instantiation — same runners, guards, and
  * clone discipline as async). No promises involved.
+ *
+ * Own members stay hand-written (`queryable`, accessors, iterator); the
+ * similar sync-only extras below forward via `idFct` with `SyncQueryable`
+ * signatures preserved.
  */
-export class SyncMemTable<Entry extends object>
-	extends AQueryTable<Entry, MemHandle<Entry>, false>
-	implements SyncQueryable<Entry>
-{
+class SyncMemTableBase<Entry extends object> extends AQueryTable<Entry, MemHandle<Entry>, false> {
 	constructor(
 		private readonly collection: MemHandle<Entry>,
 		readonly owner: SyncMemStore
@@ -666,40 +673,48 @@ export class SyncMemTable<Entry extends object>
 	protected override queryable(): SyncQueryable<Entry> {
 		return new DirectQueryable(this.collection as unknown as Iterable<Entry>, [], this.owner)
 	}
-	reverse(): SyncQueryable<Entry> {
-		return this.queryable().reverse()
-	}
-	append(e: Entry): SyncQueryable<Entry> {
-		return this.queryable().append(e)
-	}
-	prepend(e: Entry): SyncQueryable<Entry> {
-		return this.queryable().prepend(e)
-	}
-	skipWhile(p: Predicate<Entry>): SyncQueryable<Entry> {
-		return this.queryable().skipWhile(p)
-	}
-	takeWhile(p: Predicate<Entry>): SyncQueryable<Entry> {
-		return this.queryable().takeWhile(p)
-	}
-	skipLast(n: number): SyncQueryable<Entry> {
-		return this.queryable().skipLast(n)
-	}
-	takeLast(n: number): SyncQueryable<Entry> {
-		return this.queryable().takeLast(n)
-	}
-	chunk(size: number): SyncQueryable<Entry[]> {
-		return this.queryable().chunk(size)
-	}
-	zip<O, R>(o: SyncQueryable<O> | IterableRoot<O>, f: (a: Entry, b: O) => R): SyncQueryable<R> {
-		return this.queryable().zip(o, f)
-	}
-	selectMany<O>(f: (e: Entry) => SyncQueryable<O> | O[] | Iterable<O>): SyncQueryable<O> {
-		return this.queryable().selectMany(f)
+	/** Public pipeline view for `idFct` forwarding (same object as `queryable()`). */
+	get delegate(): SyncQueryable<Entry> {
+		return this.queryable()
 	}
 	*[Symbol.iterator](): Generator<Entry, void, void> {
 		yield* this.queryable().toArray()
 	}
 }
+
+const SyncMemTableMixed = idFct<typeof SyncMemTableBase, SyncQueryable<object>>(
+	SyncMemTableBase,
+	syncExtrasMethods,
+	(self) => self.delegate
+)
+
+/**
+ * Synchronous writable memory root: `SyncQueryable` reads over the live
+ * backing collection plus sync CUD verbs delegating through the owning
+ * `SyncMemStore` (`Async=false` instantiation — same runners, guards, and
+ * clone discipline as async). No promises involved.
+ *
+ * Own members stay hand-written (`queryable`, accessors, iterator); the
+ * similar sync-only extras forward via `idFct` with `SyncQueryable`
+ * signatures preserved (`SyncMemTableExtras`).
+ */
+export interface SyncMemTable<Entry extends object>
+	extends AQueryTable<Entry, MemHandle<Entry>, false>,
+		SyncMemTableExtras<Entry> {
+	readonly handle: MemHandle<Entry>
+	readonly rows: MemHandle<Entry>
+	readonly store: SyncMemStore
+	/** Public pipeline view for `idFct` forwarding (same object as `queryable()`). */
+	readonly delegate: SyncQueryable<Entry>
+	[Symbol.iterator](): Generator<Entry, void, void>
+}
+export const SyncMemTable: new <Entry extends object>(
+	collection: MemHandle<Entry>,
+	owner: SyncMemStore
+) => SyncMemTable<Entry> = SyncMemTableMixed as unknown as new <Entry extends object>(
+	collection: MemHandle<Entry>,
+	owner: SyncMemStore
+) => SyncMemTable<Entry>
 /** Scalar-table roots (mem/sync shared): `Set<number>` et al get a table whose
  * `insert` tolerates scalars. Read/write the live collection via
  * `SyncMemStore` (sync) or `MemStore` (async) — same runners, guards, and

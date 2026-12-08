@@ -1867,28 +1867,24 @@ export class KnexTable<Entry extends object> extends ATable<Entry, string> {
 	toQueryPlan(): { sql: string; bindings: unknown[] }[] {
 		return this.query.toQueryPlan()
 	}
-	override join<Inner, Key, Result>(
+	override join: <Inner, Key, Result>(
 		inner: Queryable<Inner> | IterableRoot<Inner> | string,
 		outerKey: (entry: Entry) => Key,
 		innerKey: (inner: Inner) => Key,
 		result: (outer: Entry, inner: Inner | null) => Result,
 		mode?: JoinKind
-	): Queryable<Result> {
-		return this.query.join(inner, outerKey, innerKey, result, mode)
-	}
-	override groupJoin<Inner, Key, Result>(
+	) => Queryable<Result> = (inner, outerKey, innerKey, result, mode) =>
+		this.query.join(inner, outerKey, innerKey, result, mode)
+	override groupJoin: <Inner, Key, Result>(
 		inner: Queryable<Inner> | IterableRoot<Inner> | string,
 		outerKey: (entry: Entry) => Key,
 		innerKey: (inner: Inner) => Key,
 		result: (outer: Entry, group: SyncQueryable<Inner>) => Result
-	): Queryable<Result> {
-		return this.query.groupJoin(inner, outerKey, innerKey, result)
-	}
-	override selectMany<Output>(
+	) => Queryable<Result> = (inner, outerKey, innerKey, result) =>
+		this.query.groupJoin(inner, outerKey, innerKey, result)
+	override selectMany: <Output>(
 		selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
-	): Queryable<Output> {
-		return this.query.selectMany(selector)
-	}
+	) => Queryable<Output> = (selector) => this.query.selectMany(selector)
 }
 /** Execution-scoped knex connection plus normalized dialect name. */
 interface KnexExecutionContext {
@@ -2039,6 +2035,29 @@ async function locateRowsForKnexPatch<Target extends object>(
  * patches run inside an explicit transaction (unless already on one) so snapshot and
  * writes are atomic; without a unique `id` row locator they reject before writing.
  */
+type KnexCommandHandler = (
+	ctx: KnexExecutionContext,
+	target: WriteTarget<any, string>,
+	command: any,
+	result: 'count' | 'rows',
+	inTransaction: boolean
+) => Promise<number | readonly any[]>
+
+const knexCommandHandlers: Record<WriteCommand<any, any>['kind'], KnexCommandHandler> = {
+	insert: (ctx, target, command, result) =>
+		runKnexInsert(ctx, target.handle as string, command.rows, result),
+	update: (ctx, target, command, result, inTransaction) =>
+		runKnexUpdate(ctx, target.handle as string, command, result, inTransaction),
+	delete: (ctx, target, command, result, inTransaction) =>
+		runKnexDeleteFull(ctx, target.handle as string, command, result, inTransaction),
+	deleteFrom: (ctx, target, command, result, inTransaction) =>
+		runKnexDeleteFrom(ctx, target, command, result, inTransaction),
+	upsert: (ctx, target, command, result, inTransaction) =>
+		runKnexUpsert(ctx, target.handle as string, command, result, inTransaction),
+	mergeFrom: (ctx, target, command, result, inTransaction) =>
+		runKnexMergeFrom(ctx, target, command, result, inTransaction),
+}
+
 async function runKnexCommand<Target extends object, Source>(
 	ctx: KnexExecutionContext,
 	target: WriteTarget<Target, string>,
@@ -2050,20 +2069,7 @@ async function runKnexCommand<Target extends object, Source>(
 	if (typeof table !== 'string' || table.length === 0) {
 		throw new Error('Knex write target must carry a table name handle.')
 	}
-	switch (command.kind) {
-		case 'insert':
-			return runKnexInsert(ctx, table, command.rows, result)
-		case 'update':
-			return runKnexUpdate(ctx, table, command, result, inTransaction)
-		case 'delete':
-			return runKnexDeleteFull(ctx, table, command, result, inTransaction)
-		case 'deleteFrom':
-			return runKnexDeleteFrom(ctx, target, command, result, inTransaction)
-		case 'upsert':
-			return runKnexUpsert(ctx, table, command, result, inTransaction)
-		case 'mergeFrom':
-			return runKnexMergeFrom(ctx, target, command, result, inTransaction)
-	}
+	return knexCommandHandlers[command.kind](ctx, target, command, result, inTransaction)
 }
 
 async function runKnexInsert<Target extends object>(

@@ -466,6 +466,51 @@ export interface SyncQueryable<Entry> extends QueryableShape<Entry, false, SyncQ
 		selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
 	): SyncQueryable<Output>
 }
+/**
+ * Sync extras that writable memory roots forward to their per-instance
+ * `SyncQueryable` pipeline instead of implementing by hand. `SyncMemTable`
+ * uses these signatures as-is; `MemTable` adapts the results to `Queryable`
+ * (see `MemTableExtras`). The single source for the method-name list;
+ * `idFct` forwarding tables derive from it.
+ */
+export const syncExtrasMethods = [
+	'reverse',
+	'append',
+	'prepend',
+	'skipWhile',
+	'takeWhile',
+	'skipLast',
+	'takeLast',
+	'chunk',
+	'zip',
+	'selectMany',
+] as const
+export type SyncExtrasMethod = (typeof syncExtrasMethods)[number]
+export type SyncMemTableExtras<Entry extends object> = Pick<SyncQueryable<Entry>, SyncExtrasMethod>
+/**
+ * Async-view counterparts of the sync extras: same names and parameters as
+ * {@link SyncMemTableExtras}, results lifted to the async `Queryable`
+ * flavour. Written out (rather than inferred) so generic methods like
+ * `zip`/`selectMany` keep their own type parameters identical to the
+ * hand-written declarations they replace.
+ */
+export type MemTableExtras<Entry extends object> = {
+	reverse(): Queryable<Entry>
+	append(entry: Entry): Queryable<Entry>
+	prepend(entry: Entry): Queryable<Entry>
+	skipWhile(predicate: Predicate<Entry>): Queryable<Entry>
+	takeWhile(predicate: Predicate<Entry>): Queryable<Entry>
+	skipLast(n: number): Queryable<Entry>
+	takeLast(n: number): Queryable<Entry>
+	chunk(size: number): Queryable<Entry[]>
+	zip<Other, Result>(
+		other: SyncQueryable<Other> | IterableRoot<Other>,
+		selector: (a: Entry, b: Other) => Result
+	): Queryable<Result>
+	selectMany<Output>(
+		selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
+	): Queryable<Output>
+}
 export type Ordering<Entry> = { selector: (entry: Entry) => any; direction: 'asc' | 'desc' }
 export function compareBy<Entry>(a: Entry, b: Entry, orders: Ordering<any>[]): number {
 	for (const { selector, direction } of orders) {
