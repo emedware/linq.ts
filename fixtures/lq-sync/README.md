@@ -16,6 +16,12 @@ external user — never through the `workspace:` protocol. Root
 gates (`check:publish`, `check:imports`, `typecheck`) ignore this directory.
 Its own `npm install` creates a fixture-local `node_modules` + lockfile.
 
+Baseline after the slim-sync-bundle diet: `dist/bundle.js` is 74214 B raw
+(18097 B gzip), `dist/bundle.min.js` 33012 B raw (8403 B gzip), down from
+100204 / 23546. Ceilings live in `scripts/report-sizes.mjs` (raw + gzip)
+and `test/bundle.test.mjs` (raw) with ~10% headroom; `npm run sizes -- --check`
+fails on breach.
+
 ## Setup (clean-machine)
 
 ```sh
@@ -27,3 +33,9 @@ sh fixtures/lq-sync/refresh.sh
 Inside `fixtures/lq-sync` the same via npm: `npm run build` (typecheck),
 `npm run bundle` (rollup plain + min), `npm run sizes` (bytes + gzip),
 `npm test` (content + execution assertions).
+
+`pnpm run bundle` from this dir also works: a fixture-local
+`pnpm-workspace.yaml` (`packages: []` + version-pinned `file:./vendor/*.tgz`
+overrides) stops pnpm walking up to the repo root workspace, where the
+tarball-rewritten `@linq.ts/core: 0.1.0` dep would otherwise resolve from
+the npm registry (never published) with `ERR_PNPM_FETCH_404`.

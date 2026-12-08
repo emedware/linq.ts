@@ -2,7 +2,6 @@
 
 ## Before publish
 
-- sync could still wish to have a RO version???
 - google sheet dogfood finish & smooth
 - optimize so that simple R-O array fun (with lq-bundle plugin) can be worth - have a fixture (dogfood) doing that for bundle size increase calculation
 

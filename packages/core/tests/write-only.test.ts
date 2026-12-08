@@ -1,4 +1,5 @@
 import { expect } from 'chai'
+import { MemStore } from '../src/mem'
 import { from } from '../src/mem-linq'
 import type { Queryable } from '../src/query'
 import {
@@ -412,7 +413,6 @@ describe('write-only queryable guards (2.1 core)', () => {
 	}
 
 	it('from() rejects fresh and completed write-only queryables', async () => {
-		const { from } = await import('../src/mem-linq')
 		const fresh = writeCmd()
 		expect(() => from(fresh as unknown as never)).to.throw(/write-only queryable/)
 		const done = writeCmd([{ n: 5 }])
@@ -489,7 +489,6 @@ describe('write-only queryable guards (2.1 core)', () => {
 	})
 
 	it('mergeFrom source rejects write-only commands before mutation', async () => {
-		const { MemStore } = await import('../src/mem')
 		const target = MemStore.instance.from([{ n: 1 }])
 		const cmd = writeCmd([{ n: 2 }])
 		let err: unknown = null

@@ -170,7 +170,7 @@ export class GoogleSheetsStore extends AStore<string> implements QueryProvider {
 		return { spreadsheetId: this.opts.spreadsheetId, transport: this.transport, table, keys }
 	}
 	beginScopedTransaction(
-		_targets: readonly import('@linq.ts/core/provide').WriteTarget<object, string>[]
+		_targets: readonly WriteTarget<object, string>[]
 	): Promise<GoogleSheetsTransaction> {
 		return Promise.reject(
 			new SheetsError(

@@ -53,6 +53,13 @@ export interface LqPluginOptions {
 	 * Accepts `'mem'` (also used for `@linq.ts/core/sync` closure roots).
 	 */
 	allowValuePlaceholders?: AnalyzeOptions['allowValuePlaceholders']
+	/** Emit flavor: `'async'` (default) targets `constructLqEmitWrite` +
+	 * bare-`from` with `@linq.ts/lq/emit` + `@linq.ts/core` imports;
+	 * `'sync'` targets `constructLqEmitWriteSync` + `__from` with
+	 * `@linq.ts/lq/emit-sync` + `@linq.ts/core/sync` imports, so sync
+	 * bundles never retain the async write class.
+	 */
+	flavor?: AnalyzeOptions['flavor']
 }
 
 export interface LqCompiledTemplate {
@@ -301,7 +308,7 @@ export function compileBody(body: string, options: AnalyzeOptions = {}): string 
 		} catch {
 			return null
 		}
-		return emitWriteCall(writeAnalysis, exprs)
+		return emitWriteCall(writeAnalysis, exprs, options)
 	}
 	const analysis = analyzeStructure(marked, exprs.length, options)
 	if (!analysis) return null
@@ -311,7 +318,7 @@ export function compileBody(body: string, options: AnalyzeOptions = {}): string 
 	} catch {
 		return null
 	}
-	return emitMethodCalls(analysis, marked, exprs)
+	return emitMethodCalls(analysis, marked, exprs, options)
 }
 
 function analysisPlaceholders(analysis: LqAnalysis, count: number): unknown[] {
@@ -367,8 +374,10 @@ export function lqPlugin(options: LqPluginOptions = {}): {
 				throw new Error(errors.join(NL2))
 			}
 			if (mode === 'compile') {
+				const flavor = options.flavor ?? 'async'
 				const compiled = compileSource(code, id, tag, {
 					allowValuePlaceholders: options.allowValuePlaceholders,
+					flavor,
 				})
 				if (compiled.length === 0) return null
 				let result = code
@@ -376,6 +385,9 @@ export function lqPlugin(options: LqPluginOptions = {}): {
 					const c = compiled[k]
 					result = result.slice(0, c.start) + c.code + result.slice(c.end)
 				}
+				const sync = flavor === 'sync'
+				const emitModule = sync ? '@linq.ts/lq/emit-sync' : '@linq.ts/lq/emit'
+				const fromModule = sync ? '@linq.ts/core/sync' : '@linq.ts/core'
 				// Write emissions call the `lq/emit` helpers: splice a guarded
 				// import so emitted files keep working without hand edits.
 				// Probe the *transformed* result for an existing helper import
@@ -384,14 +396,19 @@ export function lqPlugin(options: LqPluginOptions = {}): {
 				// plain-iterable sources; it is guarded the same way.
 				if (compiled.some((c) => c.write) && !/__lqEmit/.test(result)) {
 					const anchor = result.match(/^\s*import[^\n]*\n/)
-					const stmt = `import * as __lqEmit from '@linq.ts/lq/emit';\nconst __emit = __lqEmit;\n`
+					const stmt = `import * as __lqEmit from '${emitModule}';\nconst __emit = __lqEmit;\n`
 					result = anchor
 						? result.slice(0, anchor[0].length) + stmt + result.slice(anchor[0].length)
 						: stmt + result
 				}
-				if (/__from\(/.test(result) && !/from ['"]@linq\.ts\/core['"]/.test(result)) {
+				if (
+					/__from\(/.test(result) &&
+					!new RegExp(`from ['"]${fromModule.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]`).test(
+						result
+					)
+				) {
 					const anchor = result.match(/^\s*import[^\n]*\n/)
-					const stmt = `import { from as __from } from '@linq.ts/core';\n`
+					const stmt = `import { from as __from } from '${fromModule}';\n`
 					result = anchor
 						? result.slice(0, anchor[0].length) + stmt + result.slice(anchor[0].length)
 						: stmt + result

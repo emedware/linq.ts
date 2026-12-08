@@ -1,0 +1,15 @@
+# pnpm isolation: this fixture is NOT part of the repo workspace (root
+# pnpm-workspace.yaml has no fixtures/* entry) and installs from ./vendor
+# tarballs via npm. Without this file, `pnpm run refresh`/`pnpm run bundle`
+# walks up to the repo root workspace, where `pnpm install`
+# (verify-deps-before-run) tries to resolve the tarballs' rewritten
+# `@linq.ts/core: 0.1.0` dep from the npm registry (never published) ->
+# ERR_PNPM_FETCH_404.
+# This empty packages list + version-pinned file: override keeps a stray
+# `pnpm install` / `pnpm run ...` on the local tarballs.
+# NOTE: pnpm v12 auto-adds a managed `minimumReleaseAgeExclude` stanza on
+# install; keep this file minimal and do not hand-edit that stanza.
+packages: []
+overrides:
+  "@linq.ts/core@0.1.0": "file:./vendor/linq.ts-core-0.1.0.tgz"
+  "@linq.ts/lq@0.1.0": "file:./vendor/linq.ts-lq-0.1.0.tgz"

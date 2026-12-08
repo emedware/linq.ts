@@ -29,7 +29,8 @@ import { lqPlugin } from '@linq.ts/lq/plugin'
 export default {
   input: 'src/main.ts',
   output: [{ file: 'dist/bundle.js', format: 'es' }],
-  plugins: [lqPlugin({ mode: 'compile' })],
+  // Sync builds: flavor 'sync' emits the sync helper + sync from import.
+  plugins: [lqPlugin({ mode: 'compile', flavor: 'sync' })],
 }
 ```
 
@@ -56,6 +57,11 @@ await build({
   import (see §2).
 - `tag` (default `'lq'`): match a custom/global tag name
   (`lqPlugin({ mode: 'compile', tag: 'linq' })` compiles `` linq`...` ``).
+- `flavor` (default `'async'`): `'sync'` emits `constructLqEmitWriteSync` +
+  `__from` (guarded `@linq.ts/lq/emit-sync` + `@linq.ts/core/sync` imports)
+  so sync bundles never retain the async write class (`WriteOnlyQueryable`,
+  `MemQueryable`, promise machinery). Use `'sync'` for sync-bundle builds
+  like `fixtures/lq-sync`.
   Generic calls (`` lq<Row>`...` ``) work with any tag.
 
 Verify wiring with an invalid template: the build must fail naming the
@@ -125,7 +131,11 @@ Notes:
 - Compiled writes are parser-free via direct-verb emission (no
   `constructLqWrite` import): placeholder expressions evaluate once at
   construction, guards run at execution, unanalyzable shapes fall back to
-  the runtime tag.
+  the runtime tag. Sync builds (`flavor: 'sync'`) emit
+  `constructLqEmitWriteSync` (non-thenable `SyncWriteOnlyQueryable`) and
+  route base detection through the injected sync `__from` from
+  `@linq.ts/core/sync` — fix plain-iterable read sources and keep the async
+  write class out of the bundle.
 - Version note: when the real sync `lq` entry lands (`add-sync-lq`,
   e.g. `lqSync` + `constructLqWriteSync`), prefer it over this typing-level
   pattern — the global declaration shape stays the same, only the tag type

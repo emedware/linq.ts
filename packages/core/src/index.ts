@@ -17,9 +17,10 @@ export type {
 	WriteCommandSource,
 	WriteTarget,
 } from './cud'
-export type { MemHandle, SyncMemTable } from './mem'
-export { fromScalar, MemStore, mem, SyncMemStore, scalarCollectionKind } from './mem'
+export { MemStore, mem } from './mem'
 export { DirectQueryable, empty, from, MemQueryable, range, repeat } from './mem-linq'
+export type { MemHandle, SyncMemTable } from './mem-sync'
+export { fromScalar, SyncMemStore, scalarCollectionKind } from './mem-sync'
 export type { Await, SameFlavor } from './query'
 export {
 	asPredicate,
@@ -58,7 +59,6 @@ export * from './store'
 export * from './table'
 export type {
 	PendingWriteOptions,
-	SyncWriteOnlyQueryable,
 	WriteCommandOptions,
 	WriteExecutor,
 	WriteResultMode,
@@ -68,6 +68,7 @@ export {
 	cloneSnapshot,
 	isWriteOnlyQueryable,
 	normalizeWriteOptions,
+	SyncWriteOnlyQueryable,
 	WRITE_ONLY_QUERYABLE,
 	WriteOnlyQueryable,
 	writeOptions,

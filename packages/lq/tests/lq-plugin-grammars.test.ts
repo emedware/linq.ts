@@ -1,9 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { from, mem } from '@linq.ts/core'
+import { from as syncFrom } from '@linq.ts/core/sync'
 import { expect } from 'chai'
 import * as lqEmit from '../src/emit'
+import * as lqEmitSync from '../src/emit-sync'
 import { GRAMMAR_DEF } from '../src/grammar-def'
 import { getMonarchDef, getTextMateGrammar, getTreeSitterRules } from '../src/grammars'
+import lq from '../src/index'
 import { parseLqBody } from '../src/parser'
 import {
 	compileBody,
@@ -139,7 +142,6 @@ describe('lq-build-plugin', () => {
 		expect(rows).to.deep.equal([{ id: 1, age: 34 }])
 		const rowsR = [{ id: 1, age: 20 }]
 		const tR = mem.from(rowsR)
-		const lq = (await import('../src/index')).default
 		const rt = lq`update u in ${tR} where u.id === ${1} select { age: 34 }`
 		expect(await rt.count()).to.equal(1)
 		expect(rowsR).to.deep.equal([{ id: 1, age: 34 }])
@@ -187,8 +189,41 @@ describe('lq-build-plugin', () => {
 		expect(compiledFile.code).to.not.include('constructLqWrite')
 		void compiled
 	})
+	it('sync flavor emits constructLqEmitWriteSync with sync result modes', () => {
+		// Sync write templates compile to the sync helper (no async class,
+		// non-thenable, sync dispatch) with identical result-mode semantics.
+		const body = 'update u in ${t} where u.id === ${id} select { age: 34 }'
+		const code = compileBody(body, { flavor: 'sync' })
+		expect(code, 'sync write should compile').to.be.a('string')
+		expect(code).to.include('constructLqEmitWriteSync')
+		expect(code).to.not.include('constructLqWrite')
+		// Default flavor keeps the async helper.
+		expect(compileBody(body)).to.include('constructLqEmitWrite(')
+		const rows = [{ id: 1, age: 20 }]
+		const t = syncFrom(rows)
+		const execRun = new Function('t', 'id', '__emit', `return (${code as string})`) as (
+			t: unknown,
+			id: number,
+			e: typeof lqEmitSync
+		) => { count(): number; toArray(): { age: number }[] }
+		const cmd = execRun(t, 1, lqEmitSync)
+		expect((cmd as unknown as { then?: unknown }).then).to.equal(undefined)
+		expect(cmd.count()).to.equal(1)
+		expect(rows).to.deep.equal([{ id: 1, age: 34 }])
+		// rows-first shares one execution with later count-from-length.
+		const rows2 = [{ id: 1, age: 20 }]
+		const t2 = syncFrom(rows2)
+		const cmd2 = execRun(t2, 1, lqEmitSync)
+		expect(cmd2.toArray()).to.deep.equal([{ id: 1, age: 34 }])
+		expect(cmd2.count()).to.equal(1)
+		// count-first rejects later toArray with a result-mode error.
+		const rows3 = [{ id: 1, age: 20 }]
+		const t3 = syncFrom(rows3)
+		const cmd3 = execRun(t3, 1, lqEmitSync)
+		expect(cmd3.count()).to.equal(1)
+		expect(() => cmd3.toArray()).to.throw(/count mode/)
+	})
 	it('write compile covers source-driven update/delete with runtime parity', async () => {
-		const { default: lq } = await import('../src/index')
 		// Update: compiled and runtime construction each evaluate every
 		// referenced placeholder once with zero construction-time mutation.
 		const uBody =

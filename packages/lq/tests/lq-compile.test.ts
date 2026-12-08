@@ -1,7 +1,7 @@
 import { from } from '@linq.ts/core'
 import { expect } from 'chai'
 import lq from '../src/index'
-import { compileSource, validateSource } from '../src/plugin'
+import { compileBody, compileSource, validateSource } from '../src/plugin'
 
 // File samples embed raw lq`...` templates without nesting template literals (BT === '`').
 const BT = '/*`*/'.slice(2, 3)
@@ -300,8 +300,6 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 			{ name: 'a', age: 20 },
 			{ name: 'b', age: 30 },
 		]
-		const { compileBody } = await import('../src/plugin')
-		const { from: coreFrom } = await import('@linq.ts/core')
 		const code = compileBody('from u in ${users} where u.age > ${min} select { n: ${k} }', {
 			allowValuePlaceholders: true,
 		}) as string
@@ -320,11 +318,10 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 		const fn = new Function('from', 'users', 'min', 'k', `return (${code}).toArray()`) as (
 			...args: unknown[]
 		) => Promise<unknown[]>
-		const emitted = await fn(coreFrom, users, mkMin(), mkK())
+		const emitted = await fn(from, users, mkMin(), mkK())
 		expect(emitted).to.deep.equal([{ n: 7 }])
 		expect(minEvals).to.equal(1)
 		expect(kEvals).to.equal(1)
-		const { default: lq } = await import('../src/index')
 		const runtime = await lq<{
 			n: number
 		}>`from u in ${users} where u.age > ${25} select { n: ${7} }`.toArray()
@@ -335,7 +332,6 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 		// Without the opt-in, value placeholders fall back to the runtime tag
 		// (Knex lowers lambdas through `parsePredicate`, which rejects free
 		// identifiers — the runtime tag inlines them as `?` bindings instead).
-		const { compileBody } = require('../src/plugin') as typeof import('../src/plugin')
 		expect(compileBody('from u in ${users} where u.age > ${min} select u.name')).to.equal(null)
 		expect(
 			validateSource(lqFile('from u in ${users} where u.age > ${min} select u.name'), 'f.ts')

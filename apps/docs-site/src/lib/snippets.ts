@@ -665,7 +665,9 @@ export default {
 export default {
 	input: 'src/main.ts',
 	output: [{ file: 'dist/bundle.js', format: 'es' }],
-	plugins: [lqPlugin({ mode: 'compile' })],
+	// flavor: 'sync' emits constructLqEmitWriteSync + __from (sync entry),
+	// so sync bundles never retain the async write class.
+	plugins: [lqPlugin({ mode: 'compile', flavor: 'sync' })],
 }`,
 	},
 	'lq-global': {

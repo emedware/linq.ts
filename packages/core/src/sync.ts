@@ -7,11 +7,11 @@
 // Any other non-string iterable yields a read-only `SyncQueryable`.
 // Terminals (`toArray()`, `count()`, `first()`, ...) run synchronously.
 
-import { type MemHandle, SyncMemStore, type SyncMemTable } from './mem'
+import { type MemHandle, SyncMemStore, type SyncMemTable } from './mem-sync'
 import type { IterableRoot, SyncQueryable } from './query'
 
-export type { SyncMemTable } from './mem'
-export { fromScalar, SyncMemStore } from './mem'
+export type { SyncMemTable } from './mem-sync'
+export { fromScalar, SyncMemStore } from './mem-sync'
 export type { SyncQueryable } from './query'
 
 /** Shared sync store behind `sync.from(...)` writable roots. */

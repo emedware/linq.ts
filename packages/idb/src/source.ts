@@ -145,11 +145,9 @@ export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 		const decl = this.__decl
 		const whereParsed = this.leadingWheres().map((w) => w.parsed)
 		void decl
-		return this.collectWithParsed(whereParsed as import('@linq.ts/core/provide').DbValue[])
+		return this.collectWithParsed(whereParsed as DbValue[])
 	}
-	private async collectWithParsed(
-		whereParsed: import('@linq.ts/core/provide').DbValue[]
-	): Promise<unknown[]> {
+	private async collectWithParsed(whereParsed: DbValue[]): Promise<unknown[]> {
 		// validates declared
 		void this.__decl
 		const keyPath = this.keyPathField()
@@ -253,7 +251,7 @@ export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 		const candidates = await this.collectCandidates()
 		const whereOps = this.leadingWheres() as {
 			run: (row: never) => boolean
-			parsed: import('@linq.ts/core/provide').DbValue
+			parsed: DbValue
 		}[]
 		let rows: unknown[] = candidates
 		if (whereOps.length > 0) {

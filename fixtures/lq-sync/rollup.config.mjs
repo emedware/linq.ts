@@ -4,7 +4,7 @@ import terser from '@rollup/plugin-terser'
 import { defineConfig } from 'rollup'
 import { nodeResolve } from '@rollup/plugin-node-resolve'
 
-const compile = lqPlugin({ mode: 'compile' })
+const compile = lqPlugin({ mode: 'compile', flavor: 'sync' })
 const ts = () => typescript({ tsconfig: './tsconfig.json', module: 'ESNext' })
 // `nodeResolve` inlines `@linq.ts/*` tarball deps into the bundle so the
 // output is self-contained (no `import … from '@linq.ts/…'` left) — that is

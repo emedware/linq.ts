@@ -955,7 +955,14 @@ export function constructLqWrite<Output>(args: {
  * `constructLqEmitWrite` from `@linq.ts/lq/emit`, so compiled output
  * imports no `@linq.ts/lq` runtime and bundles no parser/desugar.
  */
-export function emitWriteCall(analysis: LqWriteAnalysis, exprs: string[]): string {
+export function emitWriteCall(
+	analysis: LqWriteAnalysis,
+	exprs: string[],
+	options: AnalyzeOptions = {}
+): string {
+	const sync = options.flavor === 'sync'
+	const helper = sync ? 'constructLqEmitWriteSync' : 'constructLqEmitWrite'
+	const fn = sync ? '' : 'async'
 	const NUL = String.fromCharCode(0)
 	const referenced = new Set<number>([analysis.targetIndex])
 	if (analysis.sourceIndex >= 0) referenced.add(analysis.sourceIndex)
@@ -991,14 +998,14 @@ export function emitWriteCall(analysis: LqWriteAnalysis, exprs: string[]): strin
 	if (analysis.op === 'insert' && analysis.sourceIndex < 0) {
 		const sel = inlineFrag(analysis.selectFrag as string)
 		build =
-			`(async (__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
+			`(${fn}(__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
 			` const __record = (() => (${sel}))();` +
 			` return { ...__o, kind: 'insert', rows: [__record] }; })`
 	} else if (analysis.op === 'insert') {
 		const sel = inlineFrag(analysis.selectFrag as string)
 		const preds = analysis.wheres.map(mkPred).join(', ')
 		build =
-			`(async (__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
+			`(${fn}(__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
 			` const __src = ${sVal};` +
 			` const __rows = (typeof __src.toArray === 'function' ? __src.toArray() : [...__src]);` +
 			` const __preds = [${preds}];` +
@@ -1020,7 +1027,7 @@ export function emitWriteCall(analysis: LqWriteAnalysis, exprs: string[]): strin
 				: ''
 		const scopeLit = analysis.wheres.length > 0 ? 'true' : 'false'
 		build =
-			`(async (__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
+			`(${fn}(__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
 			` __emit.assertLqWriteScope(${oplit}, ${scopeLit}, __o);` +
 			` return { ...__o, kind: ${oplit}, match: ${match}${patch} }; })`
 	} else {
@@ -1034,13 +1041,13 @@ export function emitWriteCall(analysis: LqWriteAnalysis, exprs: string[]): strin
 				: `((${scopeParams}) => ((${keyMatch})(${scopeParams}) && (${preds.map((p) => `(${p})(${scopeParams})`).join(' && ')})))`
 		if (analysis.op === 'delete') {
 			build =
-				`(async (__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
+				`(${fn}(__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
 				` const __m = __emit.readLqEmitMergeSource(${sVal}, ${oplit}, ${analysis.sourceIndex}, (r) => __from(r));` +
 				` return { ...__o, kind: 'deleteFrom', source: __m.passthrough, match: ${full} }; })`
 		} else {
 			const sel = inlineFrag(analysis.selectFrag as string)
 			build =
-				`(async (__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
+				`(${fn}(__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
 				` const __m = __emit.readLqEmitMergeSource(${sVal}, ${oplit}, ${analysis.sourceIndex}, (r) => __from(r));` +
 				` return { ...__o, kind: 'mergeFrom', source: __m.passthrough, match: ${full}, whenMatched: ((${scopeParams}) => (${sel})) }; })`
 		}
@@ -1048,8 +1055,8 @@ export function emitWriteCall(analysis: LqWriteAnalysis, exprs: string[]): strin
 	const vals = exprs.map((_, i) => (referenced.has(i) ? `__s.__v${i}` : 'undefined')).join(', ')
 	const needsFrom = analysis.sourceVar !== null && analysis.op !== 'insert'
 	return needsFrom
-		? `((__s, __from) => ((__v) => __emit.constructLqEmitWrite({ target: __v[${analysis.targetIndex}], command: ${build} }))([${vals}]))({ ${decls.join(', ')} }, __from)`
-		: `((__s) => ((__v) => __emit.constructLqEmitWrite({ target: __v[${analysis.targetIndex}], command: ${build} }))([${vals}]))({ ${decls.join(', ')} })`
+		? `((__s, __from) => ((__v) => __emit.${helper}({ target: __v[${analysis.targetIndex}], command: ${build} }))([${vals}]))({ ${decls.join(', ')} }, __from)`
+		: `((__s) => ((__v) => __emit.${helper}({ target: __v[${analysis.targetIndex}], command: ${build} }))([${vals}]))({ ${decls.join(', ')} })`
 }
 interface LqWriteDispatch {
 	supportsReturning(): boolean
@@ -2077,9 +2084,13 @@ export function analyzeStructure(
  * closure-executing roots (mem/sync, which run lambdas natively). Knex lowers
  * lambdas through `parsePredicate`, which rejects free identifiers — so the
  * strict gate (default) keeps those templates on the runtime tag, which
- * inlines values as `?` bindings. */
+ * inlines values as `?` bindings.
+ * `flavor` selects the emit target: `'async'` (default) emits
+ * `constructLqEmitWrite`/bare-`from` chains; `'sync'` emits
+ * `constructLqEmitWriteSync`/`__from` chains for sync bundles. */
 export interface AnalyzeOptions {
 	allowValuePlaceholders?: boolean
+	flavor?: 'async' | 'sync'
 }
 
 function analyzeStructureInner(
@@ -2634,7 +2645,13 @@ function outerUsedLater(clauses: { text: string }[], fromIdx: number, name: stri
  * Returns the chain text (`from(...)...select(...)`); the caller (plugin)
  * owns imports and the call wrapper.
  */
-export function emitMethodCalls(analysis: LqAnalysis, markedBody: string, exprs: string[]): string {
+export function emitMethodCalls(
+	analysis: LqAnalysis,
+	markedBody: string,
+	exprs: string[],
+	options: AnalyzeOptions = {}
+): string {
+	const sync = options.flavor === 'sync'
 	const letsMap = new Map<string, string>(Object.entries(analysis.lets))
 	const splice = (frag: string): string => {
 		const withLets = applyLets(frag, letsMap)
@@ -2642,9 +2659,16 @@ export function emitMethodCalls(analysis: LqAnalysis, markedBody: string, exprs:
 	}
 	const r0 = analysis.rangeVar
 	const baseExpr = exprs[analysis.sourceIndex]
-	const parts: string[] = [
-		`((__base) => ((__base !== null && typeof __base === 'object' && typeof __base.where === 'function' && typeof __base.select === 'function') ? __base : from(__base))`,
-	]
+	// Sync flavor routes base detection through the injected sync `__from`
+	// (guarded import from `@linq.ts/core/sync`); async keeps the bare
+	// `from` reference the runtime tag uses.
+	const parts: string[] = sync
+		? [
+				`((__base) => ((__base !== null && typeof __base === 'object' && typeof __base.where === 'function' && typeof __base.select === 'function') ? __base : __from(__base))`,
+			]
+		: [
+				`((__base) => ((__base !== null && typeof __base === 'object' && typeof __base.where === 'function' && typeof __base.select === 'function') ? __base : from(__base))`,
+			]
 	let scope: string[] = [r0]
 	type EmitJoinStash = {
 		mode: 'inner' | 'left' | 'groupJoin'

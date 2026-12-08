@@ -1,4 +1,5 @@
-import { WriteOnlyQueryable } from '@linq.ts/core'
+import { mem, WriteOnlyQueryable } from '@linq.ts/core'
+import { MemStore } from '@linq.ts/core/provide'
 import { expect } from 'chai'
 import { provider, type User } from './provider'
 
@@ -97,7 +98,6 @@ describe('knex write-only queryable guards (2.2)', () => {
 		// the source-driven write path is exercised here through mem under the
 		// same guard contract, while the knex placement (first statement of
 		// compileMergePlan, before SQL compilation) is covered by review.
-		const { MemStore } = await import('@linq.ts/core/provide')
 		let runs = 0
 		const cmd = new WriteOnlyQueryable<{ id: number }>({
 			runCount: async () => {
@@ -137,7 +137,6 @@ describe('knex native table binding (3.1/3.3 sqlite)', () => {
 	})
 
 	it('rejects foreign targets without mutation', async () => {
-		const { mem } = await import('@linq.ts/core')
 		const foreign = mem.from([{ id: 1 }])
 		const before = await provider.from<User>('users').count()
 		try {

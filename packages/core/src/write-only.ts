@@ -153,6 +153,39 @@ export function assertReadableQueryable(source: unknown, op: string): void {
 	}
 }
 
+/**
+ * Shared trap for write-only unsupported members: one thrower for both
+ * `WriteOnlyQueryable` and `SyncWriteOnlyQueryable`, preserving each
+ * flavor's byte-identical message (async mentions `await`, sync does not).
+ * The per-member stub methods stay — the `Queryable`/`SyncQueryable`
+ * interfaces require them — but every stub funnels through this single
+ * function instead of duplicating the message template per class.
+ */
+export function throwWriteOnlyUnsupported(op: string, flavor: 'async' | 'sync'): never {
+	throw new Error(
+		`${op} is not supported on a write-only queryable: ` +
+			(flavor === 'async'
+				? `consume it with count(), toArray(), or await (affected count).`
+				: `consume it with count() or toArray() (affected count/rows).`)
+	)
+}
+
+/** Shared result-mode rejection: rows requested after count mode captured no snapshots. */
+export function throwRowsAfterCount(): never {
+	throw new Error(
+		`toArray() after count() is not supported on a write-only queryable: ` +
+			`count mode captures no row snapshots. Consume a new command for rows.`
+	)
+}
+
+/** Shared predicate rejection: write commands count affected rows, never filter them. */
+export function throwWriteCountPredicate(): never {
+	throw new Error(
+		`count(predicate) is not supported on a write-only queryable: ` +
+			`the command already counted its affected rows; pass no predicate.`
+	)
+}
+
 export function cloneSnapshot<Entry>(row: Entry): Entry {
 	if (row !== null && typeof row === 'object') {
 		const sc = (globalThis as { structuredClone?: <T>(value: T) => T }).structuredClone
@@ -252,10 +285,7 @@ export class WriteOnlyQueryable<Entry> implements Queryable<Entry> {
 	}
 
 	private unsupported(op: string): never {
-		throw new Error(
-			`${op} is not supported on a write-only queryable: ` +
-				`consume it with count(), toArray(), or await (affected count).`
-		)
+		return throwWriteOnlyUnsupported(op, 'async')
 	}
 
 	private dispatch(mode: WriteResultMode): Promise<number | readonly Entry[]> {
@@ -295,19 +325,13 @@ export class WriteOnlyQueryable<Entry> implements Queryable<Entry> {
 		if (mode === 'count' && this.countResult !== null) return Promise.resolve(this.countResult)
 		if (mode === 'rows' && this.rowsResult !== null) return Promise.resolve(this.rowsResult)
 		if (mode === 'count' && this.rowsResult !== null) return Promise.resolve(this.rowsResult.length)
-		throw new Error(
-			`toArray() after count() is not supported on a write-only queryable: ` +
-				`count mode captures no row snapshots. Consume a new command for rows.`
-		)
+		throwRowsAfterCount()
 	}
 
 	private joinPending(mode: WriteResultMode): Promise<number | readonly Entry[]> {
 		if (this.mode === 'count' && mode === 'rows') {
 			return (this.pending as Promise<number>).then(() => {
-				throw new Error(
-					`toArray() after count() is not supported on a write-only queryable: ` +
-						`count mode captures no row snapshots. Consume a new command for rows.`
-				)
+				throwRowsAfterCount()
 			})
 		}
 		if (this.mode === 'rows' && mode === 'count') {
@@ -319,10 +343,7 @@ export class WriteOnlyQueryable<Entry> implements Queryable<Entry> {
 	/** Trigger (or share) count-mode execution. A predicate rejects — no filtering on writes. */
 	count(predicate?: Predicate<Entry>): Promise<number> {
 		if (predicate !== undefined) {
-			throw new Error(
-				`count(predicate) is not supported on a write-only queryable: ` +
-					`the command already counted its affected rows; pass no predicate.`
-			)
+			throwWriteCountPredicate()
 		}
 		const out = this.dispatch('count')
 		if (this.mode === 'rows' || (this.state !== 'running' && this.rowsResult !== null)) {
@@ -336,10 +357,7 @@ export class WriteOnlyQueryable<Entry> implements Queryable<Entry> {
 		const out = this.dispatch('rows')
 		return out.then((rows) => {
 			if (typeof rows === 'number') {
-				throw new Error(
-					`toArray() after count() is not supported on a write-only queryable: ` +
-						`count mode captures no row snapshots. Consume a new command for rows.`
-				)
+				throwRowsAfterCount()
 			}
 			// Detach on serve: caller mutation must not corrupt the cache.
 			return (rows as readonly Entry[]).map(cloneSnapshot)
@@ -640,10 +658,7 @@ export class SyncWriteOnlyQueryable<Entry> implements Omit<SyncQueryable<Entry>,
 		}
 	}
 	private unsupported(op: string): never {
-		throw new Error(
-			`${op} is not supported on a write-only queryable: ` +
-				`consume it with count() or toArray() (affected count/rows).`
-		)
+		return throwWriteOnlyUnsupported(op, 'sync')
 	}
 	private dispatch(mode: WriteResultMode): number | readonly Entry[] {
 		if (this.state === 'completed' || this.state === 'failed') return this.reuse(mode)
@@ -673,18 +688,12 @@ export class SyncWriteOnlyQueryable<Entry> implements Omit<SyncQueryable<Entry>,
 		if (mode === 'count' && this.countResult !== null) return this.countResult
 		if (mode === 'rows' && this.rowsResult !== null) return this.rowsResult
 		if (mode === 'count' && this.rowsResult !== null) return this.rowsResult.length
-		throw new Error(
-			`toArray() after count() is not supported on a write-only queryable: ` +
-				`count mode captures no row snapshots. Consume a new command for rows.`
-		)
+		throwRowsAfterCount()
 	}
 	/** Trigger (or share) count-mode execution. A predicate rejects — no filtering on writes. */
 	count(predicate?: Predicate<Entry>): number {
 		if (predicate !== undefined) {
-			throw new Error(
-				`count(predicate) is not supported on a write-only queryable: ` +
-					`the command already counted its affected rows; pass no predicate.`
-			)
+			throwWriteCountPredicate()
 		}
 		const out = this.dispatch('count')
 		if (typeof out === 'number') return out
@@ -694,10 +703,7 @@ export class SyncWriteOnlyQueryable<Entry> implements Omit<SyncQueryable<Entry>,
 	toArray(): Entry[] {
 		const out = this.dispatch('rows')
 		if (typeof out === 'number') {
-			throw new Error(
-				`toArray() after count() is not supported on a write-only queryable: ` +
-					`count mode captures no row snapshots. Consume a new command for rows.`
-			)
+			throwRowsAfterCount()
 		}
 		// Detach on serve: caller mutation must not corrupt the cache.
 		return (out as readonly Entry[]).map(cloneSnapshot)

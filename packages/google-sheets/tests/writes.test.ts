@@ -1,5 +1,6 @@
 import { expect } from 'chai'
 import type { SheetsError } from '../src/errors'
+import { keyString } from '../src/keys'
 import { GoogleSheetsStore } from '../src/provider'
 import { FakeSheetsTransport } from './fake-transport'
 
@@ -176,7 +177,7 @@ describe('sheets table-local writes', () => {
 		const found = await t.findRowMetadata(
 			'ss1',
 			'linq.ts/row-id',
-			[(await import('../src/keys')).keyString({ id: 2 }, ['id'])].map((k) => `u:${k}`)
+			[keyString({ id: 2 }, ['id'])].map((k) => `u:${k}`)
 		)
 		t.deleteMetaForTest(found.map((f) => f.metadataId))
 		try {

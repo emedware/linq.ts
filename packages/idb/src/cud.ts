@@ -5,6 +5,7 @@ import {
 	type WriteCommand,
 	type WriteTarget,
 } from '@linq.ts/core/provide'
+import type { IdbDatabase } from './idb'
 import { closeDatabase, openDatabase, requestToPromise, txPromise } from './idb'
 import type { IndexedDbConfig, IndexedDbStoreDecl } from './types'
 
@@ -52,10 +53,7 @@ function keyOfRow(
 	if (Array.isArray(keyPath)) return keyPath.map((k) => row[k])
 	return row[keyPath]
 }
-async function readAll(
-	db: import('./idb').IdbDatabase,
-	storeName: string
-): Promise<Record<string, unknown>[]> {
+async function readAll(db: IdbDatabase, storeName: string): Promise<Record<string, unknown>[]> {
 	const tx = db.transaction(storeName, 'readonly')
 	const store = tx.objectStore(storeName)
 	return requestToPromise<Record<string, unknown>[]>((resolve, reject) => {
@@ -157,7 +155,7 @@ export async function runIdbCommand<Target extends object, Source>(
 	}
 }
 async function runInsert<Target extends object>(
-	db: import('./idb').IdbDatabase,
+	db: IdbDatabase,
 	storeName: string,
 	rows: readonly Target[],
 	result: 'count' | 'rows'
@@ -179,7 +177,7 @@ async function runInsert<Target extends object>(
 	return result === 'count' ? stored.length : stored.map(cloneRow)
 }
 async function runUpdate<Target extends object>(
-	db: import('./idb').IdbDatabase,
+	db: IdbDatabase,
 	storeName: string,
 	decl: IndexedDbStoreDecl,
 	match: Match<Target>,
@@ -257,7 +255,7 @@ async function materializeIdbDeleteSource<Target extends object, Source>(
 }
 
 async function runDeleteFromPlanned<Target extends object, Source>(
-	db: import('./idb').IdbDatabase,
+	db: IdbDatabase,
 	storeName: string,
 	decl: IndexedDbStoreDecl,
 	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>,
@@ -330,7 +328,7 @@ async function runDeleteFromPlanned<Target extends object, Source>(
 }
 
 async function runDelete<Target extends object>(
-	db: import('./idb').IdbDatabase,
+	db: IdbDatabase,
 	storeName: string,
 	match: Match<Target>,
 	expected: 'one' | undefined,

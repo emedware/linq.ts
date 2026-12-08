@@ -1,5 +1,7 @@
 import { from as fromArray } from '@linq.ts/core'
 import { expect } from 'chai'
+import knex from 'knex'
+import { KnexStore } from '../../knex/src/index'
 import { arrayDepartments, arrayUsers } from '../../knex/tests/parity-fixture'
 import type { Department, User } from '../../knex/tests/provider'
 import { clearQueries, executedQueries, provider } from '../../knex/tests/provider'
@@ -121,8 +123,7 @@ describe('lq knex parity', () => {
 
 	describe('lq CUD knex/idb integration (4.5 scoped)', () => {
 		it('knex sqlite: delete executes once and count/await share the result', async () => {
-			const knexMod = await import('knex')
-			const makeKnex = (knexMod.default ?? knexMod) as unknown as (cfg: unknown) => {
+			const makeKnex = (knex.default ?? knex) as unknown as (cfg: unknown) => {
 				schema: {
 					createTable(
 						name: string,
@@ -135,7 +136,6 @@ describe('lq knex parity', () => {
 				}
 				destroy(): Promise<void>
 			}
-			const { KnexStore } = await import('../../knex/src/index')
 			const db = makeKnex({
 				client: 'sqlite3',
 				connection: { filename: ':memory:' },

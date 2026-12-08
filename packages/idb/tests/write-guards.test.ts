@@ -1,5 +1,7 @@
 import { WriteOnlyQueryable } from '@linq.ts/core'
 import { expect } from 'chai'
+import lq from '../../lq/src/index'
+import { materializeOther } from '../src/ops'
 import { makeProvider, seed, type User } from './helpers'
 
 function writeCmd(rows: User[] = []) {
@@ -74,7 +76,6 @@ describe('idb write-only queryable guards (2.3)', () => {
 		// Belt-and-braces: even a closure built around a write source
 		// (bypassing composition guards) rejects inside materializeOther
 		// before any toArray execution.
-		const { materializeOther } = await import('../src/ops')
 		let runs = 0
 		const cmd = new WriteOnlyQueryable<User>({
 			runCount: async () => {
@@ -140,8 +141,6 @@ describe('idb write-only queryable guards (2.3)', () => {
 
 describe('lq CUD idb integration (4.5 scoped)', () => {
 	it('insert/update/delete round-trip through LQ writes', async () => {
-		const { makeProvider, seed } = await import('./helpers')
-		const { default: lq } = await import('../../lq/src/index')
 		const provider = makeProvider()
 		await seed(provider)
 		const t = provider.store<{ id: number; name: string; age: number; department: string }>('users')

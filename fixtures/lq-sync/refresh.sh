@@ -19,4 +19,5 @@ npm install
 npm run build
 npm run bundle
 npm run sizes
+npm run sizes -- --check
 npm test

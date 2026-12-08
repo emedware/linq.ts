@@ -24,6 +24,11 @@
 			"import": "./dist/emit.js",
 			"require": "./dist/emit.cjs"
 		},
+		"./emit-sync": {
+			"types": "./dist/emit-sync.d.ts",
+			"import": "./dist/emit-sync.js",
+			"require": "./dist/emit-sync.cjs"
+		},
 		"./sync-types": {
 			"types": "./dist/sync-types.d.ts",
 			"import": "./dist/sync-types.js",

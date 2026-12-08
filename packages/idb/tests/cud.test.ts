@@ -1,5 +1,6 @@
 import './setup'
 import { expect } from 'chai'
+import { IndexedDbStore } from '../src/index'
 import { makeProvider, SEED, seed, type User } from './helpers'
 
 describe('idb: writes + schema + missing global', () => {
@@ -29,7 +30,6 @@ describe('idb: writes + schema + missing global', () => {
 		expect(await provider.from<User>('users').count()).to.equal(4)
 	})
 	it('deleteFrom removes only source hits in one store transaction', async () => {
-		const { IndexedDbStore } = await import('../src/index')
 		const provider = new IndexedDbStore({
 			dbName: `df-${Date.now()}-${Math.random()}`,
 			version: 1,
@@ -62,7 +62,6 @@ describe('idb: writes + schema + missing global', () => {
 		expect(await provider.from<User>('users').count()).to.equal(2)
 	})
 	it('deleteFrom whole-table guard leaves the store untouched', async () => {
-		const { IndexedDbStore } = await import('../src/index')
 		const provider = new IndexedDbStore({
 			dbName: `df-${Date.now()}-${Math.random()}`,
 			version: 1,
@@ -116,7 +115,6 @@ describe('idb: writes + schema + missing global', () => {
 		g.indexedDB = undefined
 		g.IDBKeyRange = undefined
 		try {
-			const { IndexedDbStore } = await import('../src/index')
 			const p = new IndexedDbStore({ dbName: 'x', stores: { users: { keyPath: 'id' } } })
 			try {
 				await p.from<{ id: number }>('users').toArray()

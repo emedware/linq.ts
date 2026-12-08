@@ -1,6 +1,7 @@
 import {
 	AExecutor,
 	AStore,
+	type ATable,
 	assertReadableQueryable,
 	assertWriteAllowed,
 	type IterableRoot,
@@ -75,7 +76,7 @@ export class IndexedDbStore extends AStore<string> implements QueryProvider {
 		return Promise.resolve(new IndexedDbTransaction(this, this.config))
 	}
 	beginScopedTransaction(
-		targets: readonly import('@linq.ts/core/provide').WriteTarget<object, string>[]
+		targets: readonly WriteTarget<object, string>[]
 	): Promise<IndexedDbTransaction> {
 		for (const target of targets) {
 			if (target == null || typeof target !== 'object' || !('handle' in target)) {
@@ -102,7 +103,7 @@ export class IndexedDbStore extends AStore<string> implements QueryProvider {
 		command: WriteCommand<Target, Source>,
 		result: 'count' | 'rows'
 	): Promise<number | readonly Target[]> {
-		this.guardTarget(target as import('@linq.ts/core/provide').ATable<Target, string>, command)
+		this.guardTarget(target as ATable<Target, string>, command)
 		if (command.kind === 'mergeFrom') {
 			assertReadableQueryable(command.source, 'mergeFrom')
 			throw new Error(
@@ -114,7 +115,7 @@ export class IndexedDbStore extends AStore<string> implements QueryProvider {
 		>
 	}
 	override async execute<Target extends object, Source>(
-		target: import('@linq.ts/core/provide').ATable<Target, string>,
+		target: ATable<Target, string>,
 		command: WriteCommand<Target, Source>
 	): Promise<number> {
 		this.guardTarget(target, command)
@@ -127,7 +128,7 @@ export class IndexedDbStore extends AStore<string> implements QueryProvider {
 		return runIdbCommand(this.config, target, command, 'count') as Promise<number>
 	}
 	private guardTarget<Target extends object, Source>(
-		t: import('@linq.ts/core/provide').ATable<Target, string>,
+		t: ATable<Target, string>,
 		c: WriteCommand<Target, Source>
 	): void {
 		const store: AStore<string> = t.store

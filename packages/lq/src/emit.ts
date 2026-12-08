@@ -23,14 +23,7 @@ export function assertLqWriteTarget(targetValue: unknown, op: string, targetIdx:
 		)
 	}
 	if (!isTable(targetValue)) {
-		const got =
-			targetValue === null
-				? 'null'
-				: Array.isArray(targetValue)
-					? 'Array'
-					: typeof targetValue === 'object'
-						? ((targetValue as object).constructor?.name ?? 'object')
-						: typeof targetValue
+		const got = gotLqValueLabel(targetValue)
 		throw new Error(
 			`lq ${op}: write target \${${targetIdx}} must be a writable engine root with a write-target binding (got ${got}); ` +
 				`compose it via directCrud(provider).from(...)/table(...)/store(...).`
@@ -41,6 +34,20 @@ export function assertLqWriteTarget(targetValue: unknown, op: string, targetIdx:
 /** Reject write-only queryables as read sources (mirrors `assertReadableQueryable`). */
 export function assertLqReadableSource(source: unknown, op: string, _label = 'source'): void {
 	assertReadableQueryable(source, `lq ${op}`)
+}
+
+/**
+ * Shared `got <kind>` label for emit diagnostics: `null`, `Array`,
+ * `Array(n)`, constructor name, or `typeof`. One helper instead of three
+ * inline chains, with byte-identical labels.
+ */
+export function gotLqValueLabel(value: unknown, withLength: true): string
+export function gotLqValueLabel(value: unknown, withLength?: false): string
+export function gotLqValueLabel(value: unknown, withLength = false): string {
+	if (value === null) return 'null'
+	if (Array.isArray(value)) return withLength ? `Array(${(value as unknown[]).length})` : 'Array'
+	if (typeof value === 'object') return (value as object).constructor?.name ?? 'object'
+	return typeof value
 }
 
 /**
@@ -60,14 +67,7 @@ export function readLqEmitSource(sourceValue: unknown, op: string, sourceIdx: nu
 	) {
 		return [...(sourceValue as Iterable<unknown>)]
 	}
-	const got =
-		sourceValue === null
-			? 'null'
-			: Array.isArray(sourceValue)
-				? `Array(${(sourceValue as unknown[]).length})`
-				: typeof sourceValue === 'object'
-					? ((sourceValue as object).constructor?.name ?? 'object')
-					: typeof sourceValue
+	const got = gotLqValueLabel(sourceValue, true)
 	throw new Error(
 		`lq ${op}: insertion source \${${sourceIdx}} must be Entry[] | SubQueryable | Queryable (got ${got})`
 	)
@@ -107,14 +107,7 @@ export function readLqEmitMergeSource<Source>(
 	) {
 		return { passthrough: wrapRows([...(sourceValue as Iterable<Source>)]) }
 	}
-	const got =
-		sourceValue === null
-			? 'null'
-			: Array.isArray(sourceValue)
-				? `Array(${(sourceValue as unknown[]).length})`
-				: typeof sourceValue === 'object'
-					? ((sourceValue as object).constructor?.name ?? 'object')
-					: typeof sourceValue
+	const got = gotLqValueLabel(sourceValue, true)
 	throw new Error(
 		`lq ${op}: source \${${sourceIdx}} must be Entry[] | SubQueryable | Queryable (got ${got})`
 	)

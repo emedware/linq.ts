@@ -67,8 +67,9 @@
 	and its test asserts both bundles hold the expected numbers and carry no parser markers (<code>
 		desugar
 	</code>, <code>constructLqWrite</code>, <code>acorn</code>). Current sizes:
-	<code>dist/bundle.js 97,398 bytes (gzip 22,749)</code>,
-	<code>dist/bundle.min.js 33,231 bytes (gzip 8,201)</code>. Re-verify with
+	<code>dist/bundle.js 74,214 bytes (gzip 18,097)</code>,
+	<code>dist/bundle.min.js 33,012 bytes (gzip 8,403)</code> (ceilings in
+	<code>scripts/report-sizes.mjs</code> + <code>test/bundle.test.mjs</code>). Re-verify with
 	<code>sh fixtures/lq-sync/refresh.sh</code>
 	(repacks tarballs, clean <code>npm install</code>, build + bundle + test).
 </p>

@@ -1,7 +1,14 @@
 import { defineConfig } from 'tsdown'
 
 export default defineConfig({
-	entry: ['src/index.ts', 'src/plugin.ts', 'src/grammars.ts', 'src/emit.ts', 'src/sync-types.ts'],
+	entry: [
+		'src/index.ts',
+		'src/plugin.ts',
+		'src/grammars.ts',
+		'src/emit.ts',
+		'src/emit-sync.ts',
+		'src/sync-types.ts',
+	],
 	format: ['esm', 'cjs'],
 	dts: true,
 	clean: true,
