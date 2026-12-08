@@ -443,6 +443,13 @@ export class SheetsQueryable<Entry> implements Queryable<Entry> {
 			},
 		])
 	}
+	selectMany<Output>(
+		_selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
+	): Queryable<Output> {
+		throw new Error(
+			'selectMany() is not supported on Google Sheets: there is no nested collection per row — use join or materialize with toArray() first'
+		)
+	}
 	orderBy(selector: (entry: Entry) => unknown): Queryable<Entry> {
 		return this.cloneWith({
 			kind: 'order',

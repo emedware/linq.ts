@@ -195,7 +195,11 @@ function checkIdents(
 	clauseIndex: number,
 	kind: string
 ): void {
-	const masked = maskStrings(fragment)
+	// Value placeholders (`\0N\0`) are runtime-bound expressions, not
+	// identifiers: mask them before ident collection AND the acorn parse probe
+	// (mirrors checkWriteSelectObject). Free variables stay rejected: only
+	// range/let/extra/JS-global names pass.
+	const masked = maskStrings(maskValuePlaceholders(fragment))
 	const stripped = masked.replace(/\0\d+\0/g, '  ')
 	for (const name of collectIdents(stripped)) {
 		if (rangeVars.has(name) || letVars.has(name) || extra.has(name) || JS_GLOBALS.has(name))
@@ -209,7 +213,7 @@ function checkIdents(
 		)
 	}
 	try {
-		parse(`(function(){ return (${fragment}); })`, { ecmaVersion: 2020 })
+		parse(`(function(){ return (${maskValuePlaceholders(fragment)}); })`, { ecmaVersion: 2020 })
 	} catch (e) {
 		fail(clauseIndex, kind, fragment, `expression does not parse (${(e as Error).message})`)
 	}
@@ -281,6 +285,17 @@ function noMarkers(fragment: string, clauseIndex: number, kind: string): void {
 	}
 }
 
+/**
+ * Length-preserving mask of NUL value-placeholder sentinels (`\0N\0`): each
+ * marker becomes `0`…`0` (same length) so acorn offsets stay identical and
+ * AST-safe rewrites (`applyLets`, `checkIdents`, receiver expansion) keep
+ * working. Use for parse probes only — emission still splices the verbatim
+ * `${...}` expressions.
+ */
+function maskValuePlaceholders(fragment: string): string {
+	return fragment.replace(/\0\d+\0/g, (m) => '0'.repeat(m.length))
+}
+
 function isSelectManyTarget(srcText: string): boolean {
 	return /\.[A-Za-z_][A-Za-z0-9_]*$/.test(srcText.trim())
 }
@@ -327,8 +342,8 @@ export interface LqWriteHead {
 }
 
 export type LqEmitOp =
-	| { type: 'where' }
-	| { type: 'orderby'; keys: LqOrderKey[] }
+	| { type: 'where'; text?: string }
+	| { type: 'orderby'; keys: LqOrderKey[]; text?: string }
 	| { type: 'select'; selectFrag: string }
 	| { type: 'pass' }
 	| { type: 'let'; name: string }
@@ -557,9 +572,17 @@ export function validateWriteTemplate(body: string, values: unknown[]): void {
 		// Object-literal requirement lives on the runtime path itself (not
 		// only in `analyzeWriteStructure`): validates emission inputs and
 		// keeps the runtime diagnostic identical to the build diagnostic.
-		// `isBareRangeRef` exempts `select <rangeVar>` (clone-row insert).
+		// Exemptions: bare `select <rangeVar>` (clone-row insert) and scalar
+		// projections (`select e` / `select e.n`) for scalar targets
+		// (`Set<number>` et al — kind checked at execution, not here: the
+		// plugin is provider-blind and stubs are untyped).
 		const rawFrag = shape.selectFrag.trim()
-		if (!rawFrag.startsWith('{') && !isBareRangeRef(rawFrag, scopeVars)) {
+		const isScalarSelect =
+			!rawFrag.startsWith('{') &&
+			(spec.op === 'insert'
+				? isScalarSelectable(rawFrag, scopeVars)
+				: isBareRangeRef(rawFrag, scopeVars))
+		if (!rawFrag.startsWith('{') && !isScalarSelect) {
 			fail(
 				1,
 				'select',
@@ -569,6 +592,16 @@ export function validateWriteTemplate(body: string, values: unknown[]): void {
 		}
 	}
 	void spec
+}
+
+/** Scalar-select admissibility for insert: bare range ref (`select e`, the
+ * clone-row shape) or a member path off a visible range var (`select e.n`).
+ * Whether the target is actually scalar is execution-checked
+ * (`assertScalarInsertable`); the gate only admits the shape. */
+function isScalarSelectable(fragment: string, scopeVars: ReadonlySet<string>): boolean {
+	const t = fragment.trim()
+	if (isBareRangeRef(t, scopeVars)) return true
+	return /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$/.test(t)
 }
 
 /** Single-placeholder check shared by all write-head target/source positions. */
@@ -768,8 +801,14 @@ function validateWriteClauses(
 	// Scalar `select e` diagnoses as the object-literal requirement on its own
 	// clause — never as the generic "query must start with …" head error that
 	// `parseWriteTemplate`'s fallback probe would otherwise surface.
+	// Insert-only: scalar selects (`select e` / `select e.n`) pass through
+	// for scalar targets — kind-mismatch (scalar rows into an object table)
+	// is execution-checked (`assertScalarInsertable`), not a build error.
 	if (op === 'update' || op === 'insert') {
-		const needsObjectSelect = selectFrag === null || !selectFrag.trim().startsWith('{')
+		const isScalar =
+			op === 'insert' && selectFrag !== null && isScalarSelectable(selectFrag, scopeVars)
+		const needsObjectSelect =
+			selectFrag === null || (!selectFrag.trim().startsWith('{') && !isScalar)
 		if (needsObjectSelect) {
 			if (selectFrag === null)
 				fail(
@@ -1260,6 +1299,13 @@ async function runSourceDrivenDelete(
 }
 function evalLqInsertRecord(selectFrag: string, values: unknown[]): Record<string, unknown> {
 	const inlinedFrag = inlinePlaceholders(selectFrag, values, 1, 'select')
+	if (!inlinedFrag.trim().startsWith('{')) {
+		// Scalar target (`Set<number>`): no object shape to validate — the
+		// runner kind-checks (`assertScalarInsertable`). parseObject would
+		// reject the fragment; skip it, mirror the compiled emit path.
+		const lambda = makeLambda([], `(${inlinedFrag})`) as () => Record<string, unknown>
+		return lambda() as Record<string, unknown>
+	}
 	const lambda = makeLambda([], `(${inlinedFrag})`) as () => Record<string, unknown>
 	try {
 		parseObject(lambda as (entry: never) => Record<string, unknown>)
@@ -1305,6 +1351,28 @@ async function readLqInsertSource(
 	const project = makeLambda([sourceVar], `(${inlinedSelect})`) as (
 		row: unknown
 	) => Record<string, unknown>
+	if (!inlinedSelect.trim().startsWith('{')) {
+		// Scalar select into a scalar target: same skip as evalLqInsertRecord.
+		const projected: Record<string, unknown>[] = []
+		for (const row of rows) {
+			let keep = true
+			for (const frag of wheres) {
+				const inlinedWhere = inlinePlaceholders(frag, values, 2, 'where')
+				const pred = makeLambda([sourceVar], inlinedWhere) as (row: unknown) => boolean
+				try {
+					parsePredicate(pred as (entry: never) => boolean)
+				} catch (e) {
+					throw wrapParseError(e, 2, 'where', frag)
+				}
+				if (!pred(row)) {
+					keep = false
+					break
+				}
+			}
+			if (keep) projected.push(project(row))
+		}
+		return projected
+	}
 	try {
 		parseObject(project as (entry: never) => Record<string, unknown>)
 	} catch (e) {
@@ -1492,6 +1560,8 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
 	// ---- structural validation pass (no provider needed) ----
 	const rangeVars = new Set<string>()
 	const lets = new Map<string, string>()
+	/** Range-var-colliding `let` names shadowed to their fresh name. */
+	const letRenames = new Map<string, string>()
 	let fromCount = 0
 	let selectSeen = false
 	let chainJoinCount = 0
@@ -1519,8 +1589,17 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
 		[k: string]: unknown
 	}
 	const ops: Op[] = []
-	for (const clause of clauses) {
-		const { index, kind, text } = clause
+	for (const rawClause of clauses) {
+		const { index, kind } = rawClause
+		// Alpha-renamed lets shadow: later mentions of a colliding name resolve
+		// to the fresh name (both execution and compile emission agree). A
+		// `let` clause defines its name here — only its rhs is rewritten, so a
+		// repeated colliding `let` shadows again (`u$2`) instead of overwriting.
+		const letDef = kind === 'let' ? splitLetFragment(rawClause.text.trim()) : null
+		const text =
+			letDef === null
+				? applyLetRenames(rawClause.text, letRenames)
+				: `${letDef.name} = ${applyLetRenames(letDef.expr, letRenames)}`
 		const frag = text.trim()
 		if (kind === 'from') {
 			fromCount++
@@ -1608,13 +1687,9 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
 						text,
 						'subqueries (`from … select` inside an expression) are not supported — materialize with toArray() first, then query the rows'
 					)
-				if (fromCount > 2)
-					fail(
-						index,
-						kind,
-						text,
-						'a third `from` is not supported — chain `.selectMany()` in method syntax instead'
-					)
+				// Third and later `from <v> in <outer>.<member>` chain as
+				// `selectMany` (same as the second `from`); any other shape
+				// still fails below (placeholder source, unknown member).
 				const selParts = splitFromFragment(frag)
 				if (!selParts) fail(index, kind, text, 'expected `from <var> in <outer>.<member>`')
 				const srcIdx = sourcePlaceholderIndex(selParts.source)
@@ -1680,13 +1755,18 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
 			if (selectSeen) fail(index, kind, text, 'no clause may follow the terminal `select`')
 			const s = splitLetFragment(frag)
 			if (!s) fail(index, kind, text, 'expected `let <name> = <expr>`')
-			if (rangeVars.has(s.name))
-				fail(index, kind, text, `let name '${s.name}' shadows a range variable`)
+			// Range-var collision alpha-renames the let (`name$1`, ...); later
+			// mentions of the name resolve to the let (shadowing), so execution
+			// and compile emission agree. Unparseable rhs stays a build error.
+			const stored = freshLetName(s.name, rangeVars, lets)
 			noMarkers(s.expr, index, kind)
-			checkIdents(applyLets(s.expr, lets), rangeVars, lets, new Set(), index, kind)
+			const expandedRhs = expandLetsFixpoint(applyLets(s.expr, lets), lets)
+			if (expandedRhs === null)
+				fail(index, kind, text, `let name '${s.name}' has a cyclic definition — rename it`)
+			checkIdents(expandedRhs, rangeVars, lets, new Set(), index, kind)
 			if (groupIntoKey !== null) {
 				const usesGroup = [...rangeVars].some(
-					(v) => v !== s.name && mentionsIdent(applyLets(s.expr, lets), v)
+					(v) => v !== stored && mentionsIdent(expandedRhs as string, v)
 				)
 				if (usesGroup)
 					fail(
@@ -1696,8 +1776,9 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
 						'`let` may not reference a `group ... into` continuation — project with `select` first'
 					)
 			}
-			lets.set(s.name, `(${applyLets(s.expr, lets)})`)
-			ops.push({ type: 'let', clauseIndex: index, text, name: s.name })
+			lets.set(stored, `(${expandedRhs as string})`)
+			if (stored !== s.name) letRenames.set(s.name, stored)
+			ops.push({ type: 'let', clauseIndex: index, text, name: stored })
 			continue
 		}
 		if (kind === 'where') {
@@ -1971,9 +2052,13 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
  * (member-path or placeholder sources beyond the base, unsupported shapes)
  * so compile mode can fall back to the runtime tag.
  */
-export function analyzeStructure(body: string, valuesLength: number): LqAnalysis | null {
+export function analyzeStructure(
+	body: string,
+	valuesLength: number,
+	options: AnalyzeOptions = {}
+): LqAnalysis | null {
 	try {
-		return analyzeStructureInner(body, valuesLength)
+		return analyzeStructureInner(body, valuesLength, options)
 	} catch {
 		// Any desugar validation error means: not statically analyzable.
 		return null
@@ -1987,7 +2072,21 @@ export function analyzeStructure(body: string, valuesLength: number): LqAnalysis
  * it accepts, `desugar` also accepts — the plugin double-checks by running
  * `desugar` with stub values, so emission never diverges from runtime.
  */
-function analyzeStructureInner(body: string, valuesLength: number): LqAnalysis | null {
+/** Compile-analysis options. `allowValuePlaceholders` widens the parse probe
+ * so value placeholders (`\0N\0`, e.g. `where u.age > ${min}`) compile for
+ * closure-executing roots (mem/sync, which run lambdas natively). Knex lowers
+ * lambdas through `parsePredicate`, which rejects free identifiers — so the
+ * strict gate (default) keeps those templates on the runtime tag, which
+ * inlines values as `?` bindings. */
+export interface AnalyzeOptions {
+	allowValuePlaceholders?: boolean
+}
+
+function analyzeStructureInner(
+	body: string,
+	valuesLength: number,
+	options: AnalyzeOptions = {}
+): LqAnalysis | null {
 	const parsed = parseLqBody(body, valuesLength)
 	if (parsed.clauses.length === 0 || parsed.clauses[0].kind !== 'from') return null
 	const rangeVars = new Set<string>()
@@ -2004,19 +2103,36 @@ function analyzeStructureInner(body: string, valuesLength: number): LqAnalysis |
 	let sourceIndex = -1
 	let fromCount = 0
 	let selectSeen = false
-	/** selectInto/groupInto seen with a later clause pending: compile falls back (runtime tag). */
-	let deferredInto = false
+	/** `group ... into g` seen with a later clause pending: key-pushdown/alias
+	 * lowering is runtime-only, so compile falls back (runtime tag). `select ...
+	 * into g` continuations (`where`, member `from`) emit as chained calls. */
+	let groupIntoPending = false
+	/** `select ... into` continuations seen (nested `into` chains supported). */
+	let selectIntoCount = 0
+	// Value placeholders (`\0N\0`) mask to `0` for the probe (mirrors
+	// `checkWriteSelectObject`) when `allowValuePlaceholders` is set; emission
+	// splices the verbatim `${...}` exprs. Strict by default: Knex lowers
+	// lambdas through `parsePredicate` (free identifiers rejected), so only
+	// closure-executing roots (mem/sync) opt in.
+	const probeText = (frag: string): string =>
+		options.allowValuePlaceholders ? maskValuePlaceholders(frag) : frag
 	const parseable = (frag: string): boolean => {
 		try {
-			parse(`(function(){ return (${frag}); })`, { ecmaVersion: 2020 })
+			parse(`(function(){ return (${probeText(frag)}); })`, { ecmaVersion: 2020 })
 			return true
 		} catch {
 			return false
 		}
 	}
-	for (const clause of parsed.clauses) {
-		const { index, kind, text } = clause
+	const analysisRenames = new Map<string, string>()
+	for (const rawClause of parsed.clauses) {
+		const { index, kind } = rawClause
 		void index
+		const rawLetDef = kind === 'let' ? splitLetFragment(rawClause.text.trim()) : null
+		const text =
+			rawLetDef === null
+				? applyLetRenames(rawClause.text, analysisRenames)
+				: `${rawLetDef.name} = ${applyLetRenames(rawLetDef.expr, analysisRenames)}`
 		const frag = text.trim()
 		if (kind === 'from') {
 			fromCount++
@@ -2056,7 +2172,7 @@ function analyzeStructureInner(body: string, valuesLength: number): LqAnalysis |
 					.trim()
 					.match(/^([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)$/)
 				if (!mm || !rangeVars.has(mm[1])) return null
-				if (outerUsedLater(parsed.clauses, parsed.clauses.indexOf(clause), mm[1])) return null
+				if (outerUsedLater(parsed.clauses, parsed.clauses.indexOf(rawClause), mm[1])) return null
 				ops.push({
 					type: 'selectMany',
 					rangeVar: selParts.rangeVar,
@@ -2070,25 +2186,30 @@ function analyzeStructureInner(body: string, valuesLength: number): LqAnalysis |
 		if (kind === 'let') {
 			if (selectSeen) return null
 			const s = splitLetFragment(frag)
-			if (!s || rangeVars.has(s.name) || !parseable(s.expr)) return null
-			lets[s.name] = s.expr
-			ops.push({ type: 'let', name: s.name })
+			if (!s) return null
+			const letsMap = new Map<string, string>(Object.entries(lets))
+			const stored = freshLetName(s.name, rangeVars, letsMap)
+			const expandedRhs = expandLetsFixpoint(applyLets(s.expr, letsMap), letsMap)
+			if (expandedRhs === null || !parseable(expandedRhs)) return null
+			lets[stored] = `(${expandedRhs})`
+			if (stored !== s.name) analysisRenames.set(s.name, stored)
+			ops.push({ type: 'let', name: stored })
 			continue
 		}
 		if (kind === 'where') {
 			if (selectSeen || !parseable(expandLets(frag, lets))) return null
-			// `where` after any `into` continuation is runtime-only (alias
-			// lowering / key-pushdown): fall back to the runtime tag.
-			// `where` before the `into` still compiles (deferredInto false).
-			if (deferredInto) return null
-			ops.push({ type: 'where' })
+			// `where` after `group ... into` is runtime-only (key-pushdown):
+			// fall back to the runtime tag. `where` after `select ... into`
+			// emits as a chained call on the into scope.
+			if (groupIntoPending) return null
+			ops.push({ type: 'where', text: frag })
 			continue
 		}
 		if (kind === 'join') {
 			if (selectSeen) return null
 			// `join` after an `into` continuation: the executor rebases keys
 			// through the into-expression — runtime-only, so fall back.
-			if (deferredInto) return null
+			if (groupIntoPending || selectIntoCount > 0) return null
 			const s = splitJoinFragment(frag)
 			if (!s) return null
 			const srcIdx = sourcePlaceholderIndex(s.srcText)
@@ -2134,17 +2255,24 @@ function analyzeStructureInner(body: string, valuesLength: number): LqAnalysis |
 			if (s.intoVar) {
 				rangeVars.clear()
 				rangeVars.add(s.intoVar)
-				deferredInto = true
+				groupIntoPending = true
 			} else {
 				selectSeen = true
 			}
 			continue
 		}
 		if (kind === 'orderby') {
-			if (selectSeen || ops.some((o) => o.type === 'orderby' || o.type === 'select')) return null
+			// Double `orderby` keeps the last key list (replace semantics,
+			// mirroring the runtime): drop the earlier `orderby` op. A second
+			// `orderby` is still one clause -> one op, so the `clauses[k+1]`
+			// indexing in `emitMethodCalls` stays aligned.
+			if (selectSeen || ops.some((o) => o.type === 'select')) return null
+			for (let i = ops.length - 1; i >= 0; i--) {
+				if (ops[i].type === 'orderby') ops.splice(i, 1)
+			}
 			// `orderby` after an `into` continuation keeps runtime-only
 			// ordering semantics (alias/aggregate lowering): fall back.
-			if (deferredInto) return null
+			if (groupIntoPending || selectIntoCount > 0) return null
 			const keys = splitOrderbyKeys(frag)
 			if (
 				keys.length === 0 ||
@@ -2152,7 +2280,7 @@ function analyzeStructureInner(body: string, valuesLength: number): LqAnalysis |
 				keys.some((k) => !parseable(expandLets(k.key, lets)))
 			)
 				return null
-			ops.push({ type: 'orderby', keys })
+			ops.push({ type: 'orderby', keys, text: frag })
 			continue
 		}
 		if (kind === 'select') {
@@ -2179,10 +2307,11 @@ function analyzeStructureInner(body: string, valuesLength: number): LqAnalysis |
 				)
 					return null
 				selectSeen = false
+				selectIntoCount++
 				ops.push({ type: 'selectInto', expr: normalizedExpr, intoVar })
 				rangeVars.clear()
 				rangeVars.add(intoVar)
-				deferredInto = true
+				// (selectIntoCount++ already applied above; groupInto untouched)
 			} else {
 				let normalized: string
 				try {
@@ -2218,8 +2347,94 @@ function expandLets(fragment: string, lets: Record<string, string>): string {
 	return applyLets(fragment, map)
 }
 
+/**
+ * Fresh `let` name on range-var collision (`name`, `name$1`, ...): first
+ * candidate taken by neither the live range vars nor the defined lets.
+ */
+export function freshLetName(
+	name: string,
+	rangeVars: ReadonlySet<string>,
+	lets: ReadonlyMap<string, string>
+): string {
+	if (!rangeVars.has(name) || lets.has(name)) return name
+	let i = 1
+	while (rangeVars.has(`${name}$${i}`) || lets.has(`${name}$${i}`)) i++
+	return `${name}$${i}`
+}
+
+/**
+ * Whole-body `let` fixpoint expansion: substitute defined lets into every rhs
+ * until stable (order-independent use), then into `fragment`. Returns null
+ * when names still resolve to a cycle (`a` -> `b` -> `a`) so callers fail
+ * with their clause context instead of emitting a self-reference.
+ */
+export function expandLetsFixpoint(
+	fragment: string,
+	lets: ReadonlyMap<string, string>
+): string | null {
+	let out = fragment
+	const cap = lets.size + 1
+	for (let i = 0; i < cap; i++) {
+		const next = applyLets(out, lets)
+		if (next === out) return out
+		out = next
+	}
+	return null
+}
+
 function wordChar(ch: string): boolean {
 	return /[A-Za-z0-9_]/.test(ch)
+}
+
+/**
+ * Apply pending `let` alpha-renames to a clause fragment (shadowing
+ * semantics): bare mentions of a colliding name become the fresh name.
+ * Marker-aware: NUL spans mask to spaces so acorn offsets stay aligned.
+ */
+export function applyLetRenames(fragment: string, renames: ReadonlyMap<string, string>): string {
+	if (renames.size === 0) return fragment
+	const masked = maskStrings(maskValuePlaceholders(fragment))
+	let out = fragment
+	// Edits computed on the masked text apply 1:1 to the original (same length).
+	for (const [orig, fresh] of renames) {
+		try {
+			const ast = parse(`(${masked})`, { ecmaVersion: 2020 })
+			type Edit = { start: number; end: number; text: string }
+			const edits: Edit[] = []
+			const walk = (node: unknown, parent: unknown): void => {
+				if (node === null || typeof node !== 'object') return
+				const n = node as Record<string, unknown>
+				if (n.type === 'Identifier' && (n.name as string) === orig) {
+					const par = parent as Record<string, unknown> | null
+					const isMemberProp =
+						par !== null &&
+						par.type === 'MemberExpression' &&
+						(par.property as unknown) === node &&
+						(par.computed as unknown) !== true
+					const isObjKey =
+						par !== null &&
+						par.type === 'Property' &&
+						(par.key as unknown) === node &&
+						(par.computed as unknown) !== true
+					if (!isMemberProp && !isObjKey) {
+						const id = n as unknown as { start: number; end: number }
+						edits.push({ start: id.start, end: id.end, text: fresh })
+					}
+				}
+				for (const v of Object.values(n)) {
+					if (Array.isArray(v)) {
+						for (const x of v) walk(x, node)
+					} else if (v !== null && typeof v === 'object') walk(v, node)
+				}
+			}
+			walk(ast, null)
+			edits.sort((a, b) => b.start - a.start)
+			for (const e of edits) out = out.slice(0, e.start - 1) + e.text + out.slice(e.end - 1)
+		} catch {
+			return fragment
+		}
+	}
+	return out
 }
 
 /** Word-boundary identifier hit outside string literals. */
@@ -2449,11 +2664,11 @@ export function emitMethodCalls(analysis: LqAnalysis, markedBody: string, exprs:
 		const clauseText = op.type === 'select' ? op.selectFrag : clauses[k + 1].text.trim()
 		if (op.type === 'let') continue
 		if (op.type === 'where') {
-			parts.push(`.where((${scope[0]}) => (${splice(clauseText)}))`)
+			parts.push(`.where((${scope[0]}) => (${splice(op.text ?? clauseText)}))`)
 			continue
 		}
 		if (op.type === 'orderby') {
-			const keys = splitOrderbyKeys(clauseText)
+			const keys = splitOrderbyKeys(op.text ?? clauseText)
 			keys.forEach((kk, ki) => {
 				const method =
 					ki === 0

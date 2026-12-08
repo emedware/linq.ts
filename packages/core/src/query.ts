@@ -370,6 +370,14 @@ interface QueryableShape<Entry, Async extends boolean, Self> {
 		resultSelector: (key: Key, entries: SameFlavor<false, Entry>) => Result
 	): SameFlavor<Async, Result>
 	/**
+	 * In-memory flat-map over a nested collection per row (`x.tags`).
+	 * Memory-only: SQL providers throw (no nested table per row — use `join`
+	 * or materialize with `toArray()` first).
+	 */
+	selectMany<Output>(
+		selector: (entry: Entry) => SameFlavor<false, Output> | Output[] | Iterable<Output>
+	): SameFlavor<Async, Output>
+	/**
 	 * Keyed fold. SQL engines can only fold `SUM/COUNT/AVG/MIN/MAX` server-side;
 	 * an arbitrary `func` needs the grouped aggregates downloaded first.
 	 * TODO(compute-at-home): lower to `groupBy` + aggregates, run `func` client-side.

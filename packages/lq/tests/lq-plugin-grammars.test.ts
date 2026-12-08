@@ -86,12 +86,24 @@ describe('lq-build-plugin', () => {
 		expect(await fn(from, users)).to.deep.equal(['b'])
 	})
 	it('compile mode falls back to the runtime tag when not statically analyzable', () => {
-		// Double orderby replaces (runtime semantics) but has no single-chain emission:
-		// validation passes, yet compile leaves it for the runtime tag.
+		// `where` after a `group ... into` keeps runtime-only key-pushdown
+		// semantics: validation passes, yet compile leaves it for the runtime tag.
 		const plugin = lqPlugin({ mode: 'compile' })
-		const src = lqFile('from u in ${users} orderby u.age orderby u.name select u.name')
+		const src = lqFile(
+			'from u in ${users} group u by u.deptId into g where g.key > 1 select { dept: g.key, n: g.count() }'
+		)
 		expect(validateSource(src, 'f.ts')).to.deep.equal([])
 		expect((plugin.transform as (c: string, id: string) => unknown)(src, 'f.ts')).to.equal(null)
+	})
+
+	it('compile mode emits double orderby as the last key list (replace)', () => {
+		const plugin = lqPlugin({ mode: 'compile' })
+		const out = (plugin.transform as (c: string, id: string) => unknown)(
+			lqFile('from u in ${users} orderby u.age orderby u.name select u.name'),
+			'f.ts'
+		) as { code: string }
+		expect(out.code).to.include('.orderBy((u) => (u.name))')
+		expect(out.code).to.not.include('u.age')
 	})
 	it('write validation uses the shared write path with runtime-identical diagnostics', () => {
 		expect(validateSource(lqFile('delete u in ${t}'), 'f.ts')).to.deep.equal([])

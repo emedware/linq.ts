@@ -1,7 +1,6 @@
 import { expect } from 'chai'
-import { MemStore } from '../src/mem'
-import type { SyncQueryable } from '../src/query'
-import { from as syncFrom } from '../src/sync'
+import { fromScalar, MemStore } from '../src/mem'
+import { from as syncFrom, fromScalar as syncFromScalar } from '../src/sync'
 import { SyncWriteOnlyQueryable, writeOptionsSync } from '../src/write-only'
 
 interface Child {
@@ -108,10 +107,28 @@ describe('sync-cud parity', () => {
 		).to.equal(1)
 	})
 
-	it('read-only roots stay read-only', () => {
-		const q: SyncQueryable<number> = syncFrom([1, 2, 3])
-		expect((q as unknown as { update?: unknown }).update).to.equal(undefined)
-		expect((q as unknown as { insert?: unknown }).insert).to.equal(undefined)
+	it('scalar collections are scalar tables; non-uniform stays read-only', () => {
+		const q = fromScalar([1, 2, 3])
+		expect((q as unknown as { insert?: unknown }).insert).to.be.a('function')
+		const mixed = syncFrom([1, 'a'] as unknown as number[])
+		expect((mixed as unknown as { insert?: unknown }).insert).to.equal(undefined)
+		const withNull = syncFrom([1, null] as unknown as number[])
+		expect((withNull as unknown as { insert?: unknown }).insert).to.equal(undefined)
+	})
+
+	it('scalar insert appends homogeneous rows, rejects kind mismatch', () => {
+		const target = new Set<number>()
+		const t = syncFromScalar(target)
+		expect(t.insert([2, 4] as never[]) as unknown as number).to.equal(2)
+		expect([...target]).to.deep.equal([2, 4])
+		expect(() =>
+			(t as unknown as { insert: (r: unknown[]) => number }).insert([{ n: 1 }])
+		).to.throw(/scalar table accepts only scalar rows/)
+		const objTarget = new Set<{ n: number }>([{ n: 1 }])
+		const ot = syncFrom(objTarget)
+		expect(() => (ot as unknown as { insert: (r: unknown[]) => number }).insert([2])).to.throw(
+			/scalar rows into an object table/
+		)
 	})
 
 	it('sync write-only queryable: rows-then-count reuse, count-then-rows rejection, failure retention', () => {

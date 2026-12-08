@@ -447,6 +447,11 @@ export class WriteOnlyQueryable<Entry> implements Queryable<Entry> {
 	): Queryable<Result> {
 		return this.unsupported('groupJoin')
 	}
+	selectMany<Output>(
+		_selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
+	): Queryable<Output> {
+		return this.unsupported('selectMany')
+	}
 	orderBy(_selector: (entry: Entry) => unknown): Queryable<Entry> {
 		return this.unsupported('orderBy')
 	}
@@ -585,7 +590,7 @@ export class WriteOnlyQueryable<Entry> implements Queryable<Entry> {
  * differs: terminals run the `WriteExecutor<Entry, false>` synchronously
  * instead of joining a promise. Sync sources are deliberately non-thenable.
  */
-export class SyncWriteOnlyQueryable<Entry> implements SyncQueryable<Entry> {
+export class SyncWriteOnlyQueryable<Entry> implements Omit<SyncQueryable<Entry>, 'selectMany'> {
 	/** Capability marker (see {@link WRITE_ONLY_QUERYABLE}). */
 	readonly [WRITE_ONLY_QUERYABLE] = true as const
 	/** Type-only entry witness shared with queryables. */
@@ -734,12 +739,6 @@ export class SyncWriteOnlyQueryable<Entry> implements SyncQueryable<Entry> {
 	): SyncQueryable<Result> {
 		return this.unsupported('zip')
 	}
-	selectMany<Output>(
-		_selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
-	): SyncQueryable<Output> {
-		return this.unsupported('selectMany')
-	}
-
 	first(_predicate?: Predicate<Entry>): Entry {
 		throw this.unsupported('first')
 	}

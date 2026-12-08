@@ -11,19 +11,22 @@ import { type MemHandle, SyncMemStore, type SyncMemTable } from './mem'
 import type { IterableRoot, SyncQueryable } from './query'
 
 export type { SyncMemTable } from './mem'
-export { SyncMemStore } from './mem'
+export { fromScalar, SyncMemStore } from './mem'
 export type { SyncQueryable } from './query'
 
 /** Shared sync store behind `sync.from(...)` writable roots. */
 export const syncStore = SyncMemStore.instance
 
-/** Sync root: writable table for object collections, read-only source otherwise. */
-export function from<Entry extends object>(source: MemHandle<Entry>): SyncMemTable<Entry>
-export function from<Entry>(source: IterableRoot<Entry>): SyncQueryable<Entry>
+/** Sync root: writable table for object collections, read-only source otherwise.
+ * Scalar tables via `fromScalar` (mem/sync shared in `mem.ts`). */
+export function from<Entry>(source: MemHandle<Entry>): SyncMemTable<Entry & object>
+export function from<Entry>(source: never): SyncMemTable<Entry & object> | SyncQueryable<Entry>
+// implementation signature covers all overloads
+export function from(
+	source: MemHandle<unknown> | Iterable<unknown>
+): SyncMemTable<object> | SyncQueryable<never>
 export function from<Entry extends object>(
-	source: IterableRoot<Entry>
+	source: MemHandle<never> | IterableRoot<Entry>
 ): SyncMemTable<Entry> | SyncQueryable<Entry> {
-	return SyncMemStore.instance.from(source as never) as
-		| SyncMemTable<Entry & object>
-		| SyncQueryable<Entry>
+	return SyncMemStore.instance.from(source as never) as SyncMemTable<Entry> | SyncQueryable<Entry>
 }

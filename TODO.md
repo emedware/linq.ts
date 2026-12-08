@@ -22,25 +22,90 @@
 - review EFlight
 - find a way to give whole predicates in placeholders ?
 
-## lq fallbacks
+## lq fallbacks (compile coverage: what stays on the runtime tag)
 
-1. **Anything that fails runtime validation.** The analysis runs the same clause splitter/sequence checks; any desugar error means `null`. So invalid queries "fall back" in the sense that validation errors surface at build time from `validateSource`, and compile leaves them alone. Valid-but-unemittable shapes below are the interesting ones.
-2. **Value placeholders in expression position** — `where u.age > ${min}`, `select { n: ${k} }`. The static gate rejects NUL markers (only whole-`in ${src}` source placeholders allowed); covered by an explicit test (`lq-compile.test.ts:217`: both receiver-shorthand and plain-object forms validate clean, emit nothing, runtime rows match).
-3. **Second `from` that isn't a member access** — `from c in ${a} from o in ${b}` only compiles as `from o in c.orders` (`outer.member` shape); anything else (placeholder source, reused outer var later) → fallback.
-4. **Third `from`, or any clause after a terminal `select`** → fallback.
-5. **`let` before a second `from`; `let` whose name collides with a range var; `let` with an unparseable expression** → fallback (runtime handles them).
-6. **Double `orderby`** (`orderby a orderby b`) — runtime replaces semantics; no single-chain emission, so compile skips it (explicit test in `lq-plugin-grammars.test.ts:87`).
-7. **`orderby`/`where`/`join` after an `into` continuation** (`select … into g …`, `group … into g …`) — alias/aggregate lowering and key-pushdown are runtime-only → fallback. (`where`/`orderby` *before* the `into` still compile.)
-8. **Join with a non-placeholder or member-path source, chained joins before the pending select, left-join shape mismatches** (group var mismatch, `fromCount > 2`) → fallback.
-9. **Unparseable fragments** — any `where`/`orderby` key/`select`/`let`-rhs/`join`-key fragment that doesn't parse as JS after `let`-expansion → fallback (conservatively keeps runtime behavior).
-10. **`select` with duplicate output keys or an unresolvable receiver** (`u.{…}` where `u` isn't a visible range var) → fallback.
-11. **No terminal `select`, or last op isn't `select`/`group`** → fallback.
+`compile` emits verbatim method calls; anything below keeps the `lq` tag
+(and its `desugar`/`acorn` runtime). Invalid shapes fail the build instead —
+a fallback is a *valid* template the emitter skips.
 
-**Writes** (`analyzeWriteStructure` → `null` → runtime tag with `constructLqWrite`):
+### Value placeholders in expressions (opt-in)
 
-- Scalar `select e` (the one you just hit), `delete` with any `select`, missing terminal object `select`, `orderby`/`join`/`group`/`let`/second-`from` inside a write template, source-driven update/delete without `on … equals …` keys.
-- Non-primitive value placeholders in expression position (same rule as reads — caught at emission validation, falls back rather than half-compiling).
+- `where u.age > ${min}`, `select { n: ${k} }`, and any fragment with a NUL
+  marker outside a whole-`in ${src}` source.
+- Default: fallback (knex lowers lambdas through `parsePredicate`, which
+  rejects free identifiers). Opt in per mem/sync app with
+  `lqPlugin({ allowValuePlaceholders: true })`; the stub re-run stays
+  authoritative.
 
-**Belt-and-braces in `compileBody` itself** (`plugin.ts:260-292`): even after analysis succeeds, it re-runs `validateWriteTemplate` with stub targets (writes) or `desugar` with stub sources (reads) — any throw → `null`. So emission can never diverge from what the runtime tag would do; that's the "never silently diverging" guarantee in the spec.
+### Second `from` that isn't `from <v> in <outer>.<member>`
 
-Net: the fallback set = **anything with value placeholders in expressions, post-`into` query surgery, multi-source shapes beyond one member-`from`, and write shapes outside the strict head/filter/object-select grammar**. Everything else compiles to parser-free output.
+- Placeholder source (`from o in ${b}`), bare member (`from o in orders`),
+  non-member expression, or outer not a visible range var.
+- `from o in c.orders` where `c` is used by a later clause (pair-carry only
+  lowers when the outer dies at that clause).
+
+### Joins
+
+- Join source not exactly one `${...}` placeholder, or a member-path source
+  (only the second-`from` form takes member paths).
+- Unparseable `on`/`equals` keys; `join ... into g` where `g` collides with a
+  range var; chained joins before the pending select (`fromCount > 2`).
+- `join` after any `into` continuation; `DefaultIfEmpty` with a group-var
+  mismatch, an unparseable default, or without a pending `join ... into`.
+
+### `into` continuations (`group ... into g`, `select ... into g`)
+
+- `where` / `orderby` / `join` after `group ... into` (key-pushdown and
+  alias/aggregate lowering are runtime-only). `where` after `select ... into`
+  emits; everything else after it falls back.
+- `orderby` after any `into` (alias/aggregate lowering is runtime-only).
+
+### Fragments that don't parse as JS
+
+- Any `where` / `orderby` key / `select` / `let`-rhs / join-key / `into`
+  expression that fails `parse()` after `let`-expansion (conservatively keeps
+  runtime behavior instead of emitting a broken lambda).
+- Cyclic `let` bindings (`a` → `b` → `a`): fixpoint expansion gives up, falls
+  back.
+
+### Structural
+
+- No terminal `select` / last op isn't `select` / bare `group` (runtime
+  accepts, emitter needs a projection to lower).
+- First clause isn't `from`; empty template.
+- Clause after a terminal `select` that isn't a member `from` continuation.
+- Second `from` after a terminal `select`.
+- Stub re-run divergence: analysis accepted but `desugar`/validation with
+  stub values throws (e.g. knex-untranslatable lambda, scalar `select` on a
+  provider root) — belt-and-braces `null`, never a diverging emit.
+
+### Writes
+
+- Non-primitive value placeholders in expression position (emission
+  validation rejects rather than half-compiling).
+- Scalar-select insert mismatch is an execution error, not a fallback
+  (see scalar tables below): scalar rows into an object table, or object
+  rows into a scalar table.
+- Everything else invalid fails the build: `delete` + `select`, missing
+  object `select`, `orderby`/`join`/`group`/`let`/2nd-`from` inside a write,
+  missing `on`/`equals` keys, scalar `select` for `update`.
+
+### Scalar tables (`Set<number>` et al — shipped)
+
+- `core` routing admits scalar collections as tables: `scalarCollectionKind`
+  probe (homogeneous `number|string|boolean|bigint`; mixed/nullish/empty stays
+  read-only) beside `isObjectCollection`. Types stay object-bound except via
+  `fromScalar` (mem/sync shared, returns `MemTable`/`SyncMemTable` over a
+  cast); knex/IDB/sheets keep `Entry extends object`; plain `from` keeps the
+  read-only root. Runners unchanged (`structuredClone` clones scalars);
+  `assertScalarInsertable` rejects kind mismatch at execution
+  (scalar↔object, heterogeneous rows).
+- lq gate accepts scalar selects (`select e` / `select e.n`) for insert only;
+  `update` keeps the object-literal rule. Runtime + compiled emit share the
+  skip-`parseObject` path (knex scalar still fails stub re-run → runtime).
+- Fixture `main.ts` is scalar end to end (`Set<number>` → `Set<number>`,
+  `where e % 2 === 0 select e`, `orderby n select n`) — 100,204 B / 34,345 B
+  min (gzip 23,546 / 8,553).
+- `selectMany` promoted to the `Queryable` interface (mem-only): mem runs it,
+  table delegates, knex/IDB/sheets stubs throw, write-only rejects. Chained
+  `.select().selectMany()` now typechecks on async roots.

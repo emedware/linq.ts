@@ -172,12 +172,64 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 		)
 	})
 
-	it('where after select into falls back to the runtime tag', async () => {
-		const src = lqFile(
-			'from u in ${users} where u.age > 25 select u.age into a where a > 30 select a'
+	it('where after select into compiles to a chained where', async () => {
+		await check(
+			'from u in ${users} where u.age > 20 select u.age into a where a > 25 select a',
+			{ users },
+			() =>
+				Promise.resolve(
+					from(users)
+						.where((u) => u.age > 20)
+						.select((u) => u.age)
+						.where((a) => a > 25)
+						.select((a) => a)
+						.toArray()
+				)
 		)
-		expect(validateSource(src, 'f.ts')).to.deep.equal([])
-		expect(compileSource(src, 'f.ts')).to.deep.equal([])
+	})
+
+	it('third from compiles to chained selectMany calls', async () => {
+		const customers = [
+			{ name: 'a', orders: [{ items: [1, 2] }, { items: [3] }] },
+			{ name: 'b', orders: [{ items: [4] }] },
+		]
+		await check(
+			'from c in ${customers} from o in c.orders from i in o.items select i',
+			{ customers },
+			() =>
+				Promise.resolve(
+					from(customers)
+						.selectMany((c) => c.orders)
+						.selectMany((o) => o.items)
+						.select((i) => i)
+						.toArray()
+				)
+		)
+	})
+
+	it('from after select into compiles to a chained selectMany', async () => {
+		const customers = [
+			{ name: 'a', orders: [{ total: 1 }, { total: 2 }] },
+			{ name: 'b', orders: [{ total: 3 }] },
+		]
+		await check(
+			'from c in ${customers} select { o: c.orders } into a from o in a.o select o.total',
+			{ customers },
+			() =>
+				Promise.resolve(
+					from(customers)
+						.select((c) => ({ o: c.orders }))
+						.selectMany((a) => a.o)
+						.select((o) => o.total)
+						.toArray()
+				)
+		)
+	})
+
+	it('placeholder-source second from stays a build error', () => {
+		expect(
+			validateSource(lqFile('from u in ${users} from o in ${orders} select o'), 'f.ts').join('\n')
+		).to.match(/only the first `from` takes/)
 	})
 
 	it('join after select into falls back to the runtime tag', async () => {
@@ -239,6 +291,83 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 		}>`from u in ${users} where u.age > ${min} select { name: u.name }`.toArray()
 		expect(short).to.deep.equal(expanded)
 		expect(expanded).to.deep.equal([{ name: 'b' }])
+	})
+
+	it('value placeholders compile on mem roots with single evaluation', async () => {
+		// `where u.age > ${min}` + `select { n: ${k} }`: verbatim splice, one
+		// evaluation each. Runs through the mem (closure-executing) path.
+		const users = [
+			{ name: 'a', age: 20 },
+			{ name: 'b', age: 30 },
+		]
+		const { compileBody } = await import('../src/plugin')
+		const { from: coreFrom } = await import('@linq.ts/core')
+		const code = compileBody('from u in ${users} where u.age > ${min} select { n: ${k} }', {
+			allowValuePlaceholders: true,
+		}) as string
+		expect(code, 'should compile').to.be.a('string')
+		let minEvals = 0
+		let kEvals = 0
+		const mkMin = (): number => {
+			minEvals++
+			return 25
+		}
+		const mkK = (): number => {
+			kEvals++
+			return 7
+		}
+		// eslint-disable-next-line @typescript-eslint/no-implied-eval
+		const fn = new Function('from', 'users', 'min', 'k', `return (${code}).toArray()`) as (
+			...args: unknown[]
+		) => Promise<unknown[]>
+		const emitted = await fn(coreFrom, users, mkMin(), mkK())
+		expect(emitted).to.deep.equal([{ n: 7 }])
+		expect(minEvals).to.equal(1)
+		expect(kEvals).to.equal(1)
+		const { default: lq } = await import('../src/index')
+		const runtime = await lq<{
+			n: number
+		}>`from u in ${users} where u.age > ${25} select { n: ${7} }`.toArray()
+		expect(emitted).to.deep.equal(runtime)
+	})
+
+	it('value placeholders keep the strict gate by default (knex-safe)', () => {
+		// Without the opt-in, value placeholders fall back to the runtime tag
+		// (Knex lowers lambdas through `parsePredicate`, which rejects free
+		// identifiers — the runtime tag inlines them as `?` bindings instead).
+		const { compileBody } = require('../src/plugin') as typeof import('../src/plugin')
+		expect(compileBody('from u in ${users} where u.age > ${min} select u.name')).to.equal(null)
+		expect(
+			validateSource(lqFile('from u in ${users} where u.age > ${min} select u.name'), 'f.ts')
+		).to.deep.equal([])
+	})
+
+	it('let alpha-rename on range-var collision compiles with parity', async () => {
+		// `let u = ...` shadows the range var: later mentions resolve to the let.
+		await check('from u in ${users} let u = u.age + 1 where u > 21 select u', { users }, () =>
+			Promise.resolve(
+				from(users)
+					.where((u) => u.age + 1 > 21)
+					.select((u) => u.age + 1)
+					.toArray()
+			)
+		)
+	})
+
+	it('double orderby keeps the last key list with parity', async () => {
+		const rows = [
+			{ name: 'b', age: 30 },
+			{ name: 'c', age: 20 },
+			{ name: 'a', age: 30 },
+		]
+		await check('from u in ${rows} orderby u.age orderby u.name select u.name', { rows }, () =>
+			Promise.resolve(
+				from(rows)
+					.orderBy((u) => u.name)
+					.select((u) => u.name)
+					.toArray()
+			)
+		)
 	})
 
 	it('joined receiver shorthand compiles to the ordinary join emission', async () => {

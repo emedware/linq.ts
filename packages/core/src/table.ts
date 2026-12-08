@@ -339,6 +339,11 @@ export abstract class AQueryTable<
 	): SameFlavor<Async, R> {
 		return this.source().groupBy(k, r as never) as SameFlavor<Async, R>
 	}
+	selectMany<Output>(
+		selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
+	): SameFlavor<Async, Output> {
+		return this.source().selectMany(selector as never) as SameFlavor<Async, Output>
+	}
 	aggregateBy<K, A>(
 		k: (e: Entry) => K,
 		s: A,

@@ -1,4 +1,4 @@
-import { from } from '@linq.ts/core'
+import { from, fromScalar } from '@linq.ts/core'
 import { expect } from 'chai'
 import lq from '../src/index'
 
@@ -48,14 +48,21 @@ describe('lq comprehension (Array)', () => {
 		}
 		expect((err as Error).message).to.match(/shadows a range variable/)
 	})
-	it('third from is an explicit non-goal', async () => {
-		let err: unknown = null
-		try {
-			await lq`from c in ${customers} from o in c.orders from t in o.total select t`.toArray()
-		} catch (e) {
-			err = e
-		}
-		expect((err as Error).message).to.match(/third `from` is not supported/)
+	it('third from chains selectMany over members', async () => {
+		const q = lq<number>`from c in ${customers} from o in c.orders from t in o.items select t`
+		const items = [
+			{ id: 1, name: 'Ann', orders: [{ items: [10, 20] }] },
+			{ id: 2, name: 'Bob', orders: [{ items: [5] }] },
+		]
+		const expected = await from(items)
+			.selectMany((c) => c.orders)
+			.selectMany((o) => o.items)
+			.select((t) => t)
+			.toArray()
+		expect(
+			await lq<number>`from c in ${items} from o in c.orders from t in o.items select t`.toArray()
+		).to.deep.equal(expected)
+		void q
 	})
 	it('let in join keys works via inline expansion', async () => {
 		const q = lq<{
@@ -313,5 +320,25 @@ describe('lq comprehension (Array)', () => {
 			// The diagnostic points at the original select text.
 			expect((err as Error).message, label).to.match(/`((u\.\{)|(\{))/)
 		}
+	})
+	it('scalar insert into a Set<number> appends evens', async () => {
+		const source = new Set([{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }])
+		const target = new Set<number>()
+		const targets = fromScalar(target)
+		const n =
+			await lq`insert in ${targets} from e in ${source} where e.n % 2 === 0 select e.n`.count()
+		expect(n).to.equal(2)
+		expect([...target]).to.deep.equal([2, 4])
+	})
+	it('scalar rows into an object table reject at execution', async () => {
+		const target = new Set<{ n: number }>([{ n: 1 }])
+		const targets = fromScalar(target)
+		let err: unknown = null
+		try {
+			await lq`insert in ${targets} from e in ${new Set([2])} select e`.count()
+		} catch (e) {
+			err = e
+		}
+		expect((err as Error)?.message ?? 'no error').to.match(/scalar rows into an object table/)
 	})
 })

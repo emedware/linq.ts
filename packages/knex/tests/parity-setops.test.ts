@@ -95,11 +95,13 @@ describe('query-language-parity: set operations', () => {
 		).toArray()
 		expect(inter.map((r) => r.name).sort()).to.deep.equal(['Alice', 'Charlie'])
 	})
-	it('memory-only sequence ops are not part of the SQL surface', async () => {
+	it('memory-only sequence ops throw (not absent) on the SQL surface', async () => {
 		// skipWhile/takeWhile/skipLast/takeLast/
-		// chunk/zip/append/prepend/selectMany live on SyncQueryable
+		// chunk/zip/append/prepend live on SyncQueryable
 		// (in-memory only) — Knex has no stubs for them, only real SQL errors
 		// where a relational equivalent exists (ofType guard, computed keys).
+		// selectMany exists on Queryable (chained mem emission) but throws on
+		// Knex: no nested table per row.
 		const q = provider.from<User>('users') as unknown as Record<string, unknown>
 		for (const op of [
 			'skipWhile',
@@ -110,10 +112,13 @@ describe('query-language-parity: set operations', () => {
 			'zip',
 			'append',
 			'prepend',
-			'selectMany',
 		]) {
 			expect(q[op], op).to.equal(undefined)
 		}
+		expect(q.selectMany, 'selectMany').to.be.a('function')
+		expect(() =>
+			(q.selectMany as (s: (u: User) => User[]) => unknown).call(q, (u) => [u])
+		).to.throw(/selectMany\(\) is not supported on Knex/)
 		// `reverse` stays on Queryable: ordered reversal flips the ORDER BY
 		// chain, it is not a positional op.
 		expect(typeof q.reverse).to.equal('function')

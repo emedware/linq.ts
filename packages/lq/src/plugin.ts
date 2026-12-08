@@ -14,6 +14,7 @@
  */
 import { type AExecutor, type AStore, ATable, MemStore } from '@linq.ts/core'
 import {
+	type AnalyzeOptions,
 	analyzeStructure,
 	analyzeWriteStructure,
 	desugar,
@@ -44,6 +45,14 @@ export {
 export interface LqPluginOptions {
 	mode?: 'validate-only' | 'compile'
 	tag?: string
+	/** Compile-mode roots that execute lambdas natively (closures OK).
+	 * When set, value placeholders in expression position compile; Knex
+	 * ({ default }) keeps the strict gate — its lambdas lower through
+	 * `parsePredicate`, which rejects free identifiers, so those templates
+	 * stay on the runtime tag (values inline as `?` bindings).
+	 * Accepts `'mem'` (also used for `@linq.ts/core/sync` closure roots).
+	 */
+	allowValuePlaceholders?: AnalyzeOptions['allowValuePlaceholders']
 }
 
 export interface LqCompiledTemplate {
@@ -274,7 +283,7 @@ export function validateSourceWithRanges(
  * Unsupported emission shapes (non-primitive value checks, dynamic-source
  * failures) fall back to the runtime tag.
  */
-export function compileBody(body: string): string | null {
+export function compileBody(body: string, options: AnalyzeOptions = {}): string | null {
 	// NOTE: structural analysis needs the sentinel-marked form
 	// (`markSourcePlaceholders`), NOT `splitPlaceholders`' brace form — see
 	// `validateBody`'s note. `emit*` splices the verbatim `exprs`, so only
@@ -294,7 +303,7 @@ export function compileBody(body: string): string | null {
 		}
 		return emitWriteCall(writeAnalysis, exprs)
 	}
-	const analysis = analyzeStructure(marked, exprs.length)
+	const analysis = analyzeStructure(marked, exprs.length, options)
 	if (!analysis) return null
 	try {
 		// Emitted lambdas must parse exactly as the runtime tag parses them.
@@ -316,10 +325,15 @@ function analysisPlaceholders(analysis: LqAnalysis, count: number): unknown[] {
 
 /** Compile every statically analyzable template in `source`. Write emissions
  * reference the `lq/emit` helpers, so the transform splices that import. */
-export function compileSource(source: string, id: string, tag = 'lq'): LqCompiledTemplate[] {
+export function compileSource(
+	source: string,
+	id: string,
+	tag = 'lq',
+	options: AnalyzeOptions = {}
+): LqCompiledTemplate[] {
 	const out: LqCompiledTemplate[] = []
 	for (const t of findLqTemplates(source, tag)) {
-		const chain = compileBody(t.body)
+		const chain = compileBody(t.body, options)
 		if (chain === null) continue
 		const { marked } = markSourcePlaceholders(t.body)
 		const head = parseLqBody(marked, 0).clauses[0]
@@ -353,7 +367,9 @@ export function lqPlugin(options: LqPluginOptions = {}): {
 				throw new Error(errors.join(NL2))
 			}
 			if (mode === 'compile') {
-				const compiled = compileSource(code, id, tag)
+				const compiled = compileSource(code, id, tag, {
+					allowValuePlaceholders: options.allowValuePlaceholders,
+				})
 				if (compiled.length === 0) return null
 				let result = code
 				for (let k = compiled.length - 1; k >= 0; k--) {

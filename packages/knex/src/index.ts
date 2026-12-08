@@ -755,6 +755,23 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		innerKey: (inner: Inner) => Key,
 		result: (outer: Entry, group: SyncQueryable<Inner>) => Result
 	): Queryable<Result> {
+		return this.groupJoinImpl(inner, outerKey, innerKey, result)
+	}
+
+	selectMany<Output>(
+		_selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
+	): Queryable<Output> {
+		throw new Error(
+			'selectMany() is not supported on Knex: there is no nested table per row — use join or materialize with toArray() first'
+		)
+	}
+
+	private groupJoinImpl<Inner, Key, Result>(
+		inner: Queryable<Inner> | IterableRoot<Inner> | string,
+		outerKey: (entry: Entry) => Key,
+		innerKey: (inner: Inner) => Key,
+		result: (outer: Entry, group: SyncQueryable<Inner>) => Result
+	): Queryable<Result> {
 		assertReadableQueryable(inner, 'groupJoin')
 		// Knex joins another table or a composed subquery: table names and
 		// KnexQueryable inners (plain or composed) work; in-memory rows need data.
@@ -1345,6 +1362,13 @@ class KnexClientRowsQueryable<T> implements Queryable<T> {
 			s.groupJoin(inner as unknown as SyncQueryable<Inner>, outerKey, innerKey, result)
 		) as unknown as Queryable<Result>
 	}
+	selectMany<Output>(
+		selector: (entry: T) => SyncQueryable<Output> | Output[] | Iterable<Output>
+	): Queryable<Output> {
+		return KnexClientRowsQueryable.fromSync(this, (s) =>
+			s.selectMany(selector)
+		) as unknown as Queryable<Output>
+	}
 	orderBy(selector: (entry: T) => any): Queryable<T> {
 		return KnexClientRowsQueryable.fromSync(this, (s) => s.orderBy(selector))
 	}
@@ -1859,6 +1883,11 @@ export class KnexTable<Entry extends object> extends ATable<Entry, string> {
 		result: (outer: Entry, group: SyncQueryable<Inner>) => Result
 	): Queryable<Result> {
 		return this.query.groupJoin(inner, outerKey, innerKey, result)
+	}
+	override selectMany<Output>(
+		selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
+	): Queryable<Output> {
+		return this.query.selectMany(selector)
 	}
 }
 /** Execution-scoped knex connection plus normalized dialect name. */

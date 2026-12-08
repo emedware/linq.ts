@@ -8,7 +8,7 @@ import type {
 } from './cud'
 import { AExecutor, guardScopedQuery } from './cud'
 import { DirectQueryable, empty, MemQueryable, range, repeat, setDefaultMemOwner } from './mem-linq'
-import type { IterableRoot, Predicate, Queryable, QueryProvider, SyncQueryable } from './query'
+import type { IterableRoot, Predicate, Queryable, SyncQueryable } from './query'
 import { assertIterableRoot, stableKey } from './query'
 import { AStore } from './store'
 import { AQueryTable, ATable } from './table'
@@ -249,6 +249,7 @@ function runArrayDirect<Target extends object, Source>(
 ): Promise<readonly Target[]> | readonly Target[] {
 	switch (command.kind) {
 		case 'insert': {
+			assertScalarInsertable(command, rows)
 			const stored = command.rows.map(cloneRow)
 			rows.push(...stored)
 			return stored.map(cloneRow)
@@ -420,6 +421,7 @@ function runSetDirect<Target extends object, Source>(
 	}
 	switch (command.kind) {
 		case 'insert': {
+			assertScalarInsertable(command, rows)
 			const stored = command.rows.map(cloneRow)
 			for (const row of stored) rows.add(row)
 			return stored.map(cloneRow)
@@ -562,7 +564,7 @@ export function runSetDeleteFromSync<Target extends object, Source>(
 /** Backing collection for a writable memory root: a live array or `Set`.
  * `runDirect` dispatches to the array or Set runner based on which one this is.
  */
-export type MemHandle<Entry extends object = object> = Entry[] | Set<Entry>
+export type MemHandle<Entry = unknown> = Entry[] | Set<Entry>
 /**
  * Runtime probe for a writable object collection: a live `Array`/`Set` whose
  * every row is a non-null object. Empty collections count as writable — with
@@ -582,6 +584,76 @@ function isObjectCollection(source: unknown): source is MemHandle<object> {
 	}
 	return false
 }
+
+/** Scalar-table kinds: one primitive kind per collection (mixed stays read-only). */
+type ScalarKind = 'number' | 'string' | 'boolean' | 'bigint'
+
+/**
+ * Runtime probe for a writable scalar collection: a live `Array`/`Set`
+ * whose rows are all primitives of a single kind. `null`/`undefined`/
+ * objects/mixed kinds stay read-only. Empty: kind unknown — routing falls
+ * back to the object-table path (status quo); table-ness sticks at creation,
+ * so a drained scalar table keeps the scalar kind it was born with.
+ */
+export function scalarCollectionKind(source: unknown): ScalarKind | null {
+	const rows = Array.isArray(source) || source instanceof Set ? (source as Iterable<unknown>) : null
+	if (rows === null) return null
+	let kind: ScalarKind | null = null
+	for (const row of rows) {
+		const t = typeof row
+		if (t !== 'number' && t !== 'string' && t !== 'boolean' && t !== 'bigint') return null
+		if (kind === null) kind = t
+		else if (kind !== t) return null
+	}
+	return kind
+}
+/** Scalar `Set` membership probe for scalar-table execution. */
+function scalarRowKind(row: unknown): 'number' | 'string' | 'boolean' | 'bigint' | null {
+	const t = typeof row
+	return t === 'number' || t === 'string' || t === 'boolean' || t === 'bigint' ? t : null
+}
+
+/**
+ * Kind-mismatch guard for scalar/object tables. Only fires when one side is
+ * scalar: scalar rows into an object table, or object rows into a scalar
+ * table. Object-into-object is the status quo (no check). Non-insert
+ * commands keep their own guards (`update`/`upsert` patches stay
+ * object-shaped; scalar tables reject them via their `Match`/`Patch` types).
+ */
+function assertScalarInsertable(
+	command: { kind: string; rows: readonly unknown[] },
+	target: readonly unknown[] | ReadonlySet<unknown>
+): void {
+	if (command.kind !== 'insert') return
+	const rows = command.rows
+	if (rows.length === 0) return
+	let rowKind: string | null = null
+	let rowIsScalar = true
+	for (const row of rows) {
+		const k = scalarRowKind(row)
+		if (k === null) {
+			rowIsScalar = false
+			break
+		}
+		rowKind ??= k
+		if (rowKind !== k)
+			throw new Error('lq insert: scalar rows must be homogeneous (one primitive kind).')
+	}
+	const existing: unknown[] =
+		target instanceof Set ? [...(target as ReadonlySet<unknown>)] : [...target]
+	const existingKind = existing.length > 0 ? scalarCollectionKind(existing) : null
+	if (!rowIsScalar && existingKind !== null) {
+		throw new Error(
+			`lq insert: scalar table accepts only scalar rows (number/string/boolean/bigint), got object; pass records into an object table instead.`
+		)
+	}
+	if (rowIsScalar && existing.length > 0 && existingKind === null) {
+		throw new Error(
+			'lq insert: scalar rows into an object table — the terminal `select` must be an object literal (`select { … }`) describing the record.'
+		)
+	}
+}
+
 /** Dispatch to the array or Set runner based on the backing collection. */
 function runDirect<Target extends object, Source>(
 	target: MemHandle<Target>,
@@ -700,7 +772,7 @@ export class MemTable<Entry extends object> extends ATable<Entry, MemHandle> {
  * await mem.execute(target, { kind: 'update', match: { id: 1 }, patch: { age: 26 } })
  * ```
  */
-export class MemStore extends AStore<MemHandle> implements QueryProvider {
+export class MemStore extends AStore<MemHandle> {
 	private constructor() {
 		super()
 	}
@@ -711,13 +783,26 @@ export class MemStore extends AStore<MemHandle> implements QueryProvider {
 		setDefaultMemOwner(MemStore.shared)
 		return MemStore.shared
 	}
-	from<Entry extends object>(source: MemHandle<Entry>): MemTable<Entry>
-	from<Entry>(source: IterableRoot<Entry>): Queryable<Entry>
-	from<Entry>(source: IterableRoot<Entry>): Queryable<Entry> {
+	from<Entry>(source: MemHandle<Entry>): MemTable<Entry & object>
+	from<Entry>(source: never): MemTable<Entry & object> | Queryable<Entry>
+	// implementation signature covers all overloads:
+	from(source: MemHandle<unknown> | Iterable<unknown>): MemTable<object>
+	from<Entry extends object>(
+		source: MemHandle<Entry> | IterableRoot<Entry>
+	): MemTable<Entry> | Queryable<Entry> {
 		if (isObjectCollection(source)) {
 			return new MemTable(source as MemHandle<object>, this) as unknown as Queryable<Entry>
 		}
-		return MemQueryable.from(source, this.owner)
+		if (scalarCollectionKind(source) !== null) {
+			// Scalar table: same MemTable runner (insert tolerates scalars;
+			// match/patch stay object-shaped, enforced at execution). One
+			// localized cast — MemTable runners clone via structuredClone,
+			// which handles primitives.
+			return new MemTable(source as unknown as MemHandle<object>, this) as unknown as MemTable<
+				Entry & object
+			>
+		}
+		return MemQueryable.from(source as IterableRoot<Entry>, this.owner)
 	}
 	range(start: number, count: number): Queryable<number> {
 		return range(start, count, this.owner)
@@ -839,11 +924,16 @@ export class SyncMemTable<Entry extends object>
 	}
 }
 
-/** Use the shared store for mutable object collections and query other iterables. */
-export function from<Entry extends object>(source: MemHandle<Entry>): MemTable<Entry>
-export function from<Entry>(source: IterableRoot<Entry>): Queryable<Entry>
-export function from<Entry>(source: IterableRoot<Entry>): Queryable<Entry> {
-	return MemStore.instance.from(source)
+/** Scalar-table roots (mem/sync shared): `Set<number>` et al get a table whose
+ * `insert` tolerates scalars. Read/write the live collection via
+ * `SyncMemStore` (sync) or `MemStore` (async) — same runners, guards, and
+ * clone discipline, only the materialization edge differs. */
+export function fromScalar<Entry>(source: MemHandle<Entry>): SyncMemTable<Entry & object>
+export function fromScalar<Entry>(source: never): SyncMemTable<Entry & object>
+export function fromScalar<Entry>(source: MemHandle<Entry>): SyncMemTable<Entry & object> {
+	return SyncMemStore.instance.from(source as MemHandle<object>) as unknown as SyncMemTable<
+		Entry & object
+	>
 }
 
 /**
@@ -866,15 +956,21 @@ export class SyncMemStore extends AExecutor<MemHandle, false> {
 	get owner(): AExecutor<MemHandle, false> {
 		return this
 	}
-	from<Entry extends object>(source: MemHandle<Entry>): SyncMemTable<Entry>
-	from<Entry>(source: IterableRoot<Entry>): SyncQueryable<Entry>
+	from<Entry>(source: MemHandle<Entry>): SyncMemTable<Entry & object>
+	from<Entry>(source: never): SyncMemTable<Entry & object> | SyncQueryable<Entry>
+	// implementation signature covers all overloads:
+	from(source: MemHandle<unknown> | Iterable<unknown>): SyncMemTable<object>
 	from<Entry extends object>(
-		source: IterableRoot<Entry>
-	): SyncMemTable<Entry> | SyncQueryable<Entry> {
+		source: MemHandle<Entry> | IterableRoot<Entry>
+	): SyncMemTable<Entry> | SyncQueryable<Entry> | SyncMemTable<Entry & object> {
 		if (isObjectCollection(source)) {
-			return new SyncMemTable(source as MemHandle<object>, this) as unknown as SyncMemTable<
-				Entry & object
-			>
+			return new SyncMemTable(source as MemHandle<object>, this) as unknown as SyncMemTable<Entry>
+		}
+		if (scalarCollectionKind(source) !== null) {
+			return new SyncMemTable(
+				source as unknown as MemHandle<object>,
+				this
+			) as unknown as SyncMemTable<Entry>
 		}
 		assertReadableQueryable(source, 'from')
 		assertIterableRoot(source as Iterable<Entry>, 'from')
@@ -958,13 +1054,16 @@ export class MemTransaction extends AExecutor<MemHandle> implements Transaction<
 	private stagingFor<Entry extends object>(
 		target: WriteTarget<Entry, MemHandle>
 	): Entry[] | Set<Entry> {
-		const live = target.handle
-		let copy = this.staged.get(live) as Entry[] | Set<Entry> | undefined
+		const live = target.handle as unknown
+		let copy = this.staged.get(live as MemHandle) as Entry[] | Set<Entry> | undefined
 		if (!copy) {
-			copy = Array.isArray(live)
-				? (Array.from(live, cloneRow) as Entry[])
-				: (new Set(Array.from(live, cloneRow)) as Set<Entry>)
-			this.staged.set(live, copy as MemHandle)
+			type AnyRow = Record<string, unknown> | number | string | boolean | bigint
+			const cloneAny = cloneRow as (row: AnyRow) => AnyRow
+			const liveUnknown = live as unknown
+			copy = Array.isArray(liveUnknown)
+				? (Array.from(liveUnknown as AnyRow[], cloneAny) as Entry[])
+				: (new Set(Array.from(liveUnknown as Set<AnyRow>, cloneAny)) as Set<Entry>)
+			this.staged.set(live as MemHandle, copy as MemHandle)
 		}
 		return copy
 	}

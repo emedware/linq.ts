@@ -17,10 +17,9 @@ export type {
 	WriteCommandSource,
 	WriteTarget,
 } from './cud'
-export type { SyncMemTable } from './mem'
-export * from './mem'
-export { SyncMemStore } from './mem'
-export { DirectQueryable, empty, MemQueryable, range, repeat } from './mem-linq'
+export type { MemHandle, SyncMemTable } from './mem'
+export { fromScalar, MemStore, mem, SyncMemStore, scalarCollectionKind } from './mem'
+export { DirectQueryable, empty, from, MemQueryable, range, repeat } from './mem-linq'
 export type { Await, SameFlavor } from './query'
 export {
 	asPredicate,

@@ -31,9 +31,12 @@ describe('query-language-parity: selectMany/groupJoin/generation/aggregates', ()
 		expect(executedQueries).to.have.length(1)
 		expect(executedQueries[0].sql).to.contain('1 = 0')
 	})
-	it('selectMany over in-memory nesting lives on the sync surface only', async () => {
+	it('selectMany over in-memory nesting throws on the SQL surface', async () => {
 		const q = provider.from<User>('users') as unknown as Record<string, unknown>
-		expect(q.selectMany, 'selectMany').to.equal(undefined)
+		expect(q.selectMany, 'selectMany').to.be.a('function')
+		expect(() =>
+			(q.selectMany as (s: (u: User) => User[]) => unknown).call(q, (u) => [u])
+		).to.throw(/selectMany\(\) is not supported on Knex/)
 		const nested = [{ tags: ['a', 'b'] }, { tags: ['c'] }]
 		expect(
 			new DirectQueryable(nested, []).selectMany((x: { tags: string[] }) => x.tags).toArray()

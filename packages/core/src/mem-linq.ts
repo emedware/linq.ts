@@ -1103,10 +1103,10 @@ export class MemQueryable<Entry> implements Queryable<Entry> {
 		)
 	}
 	selectMany<Output>(
-		s: (entry: Entry) => Queryable<Output> | Output[] | Iterable<Output>
+		s: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
 	): Queryable<Output> {
 		const mapped = (row: Entry): SyncQueryable<Output> | Output[] | Iterable<Output> => {
-			const r = s(row)
+			const r = s(row) as SyncQueryable<Output> | Output[] | Iterable<Output>
 			assertReadableQueryable(r, 'selectMany')
 			// Sync sources (incl. DirectQueryable) pass through; async sources with a
 			// promise `toArray` reject. (Node 22 iterables with a native `toArray` but
@@ -1114,7 +1114,7 @@ export class MemQueryable<Entry> implements Queryable<Entry> {
 			if (isSyncQueryable<Output>(r)) return r
 			if (
 				r != null &&
-				typeof (r as Queryable<Output>).toArray === 'function' &&
+				typeof (r as unknown as Queryable<Output>).toArray === 'function' &&
 				isAsyncQueryable<Output>(r)
 			) {
 				if ((r as unknown as { syncQueryable?: SyncQueryable<Output> }).syncQueryable)
