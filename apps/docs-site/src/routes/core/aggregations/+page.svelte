@@ -37,6 +37,6 @@ import { codeHtml } from '#lib/snippets.gen.js'
 <Code snippet={codeHtml['core-filter-partial']} title="ts — count/all with partial objects" />
 </div>
 <DocsNav
-	next={{ href: '/cud-engines', label: 'CUD engines' }}
-	related={[{ href: '/cud-engines', label: 'CUD engines' }]}
+	next={{ href: '/writes', label: 'Writes' }}
+	related={[{ href: '/writes/verb-methods', label: 'Verb methods' }]}
 />

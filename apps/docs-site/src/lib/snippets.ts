@@ -253,39 +253,42 @@ const totalAge = users.sum((u) => u.age)`,
 		lang: 'sql',
 		code: `select \`department\`, count(*) as \`n\`, avg(\`age\`) as \`avg\` from \`users\` group by \`department\``,
 	},
-	'direct-setup': {
+	'verb-setup': {
 		lang: 'ts',
-		code: `import { mem } from '@linq.ts/core'
+		code: `import { from } from '@linq.ts/core'
 
-// mem is the shared memory store — every from() root is a table
-// (queryable + native write verbs), no composition step
-const staff = mem.from(users) // users: User[] (or Set<User>)`,
+// every from() root is a table (queryable + native write verbs), no composition step
+const staff = from(users) // users: User[] (or Set<User>)`,
 	},
-	'direct-insert': {
+	'verb-insert': {
 		lang: 'ts',
 		code: `await staff.insert([{ name: 'Eve', age: 30 }])
 const added = await staff.insertGet([{ name: 'Ada', age: 36 }])`,
 	},
-	'direct-update': {
+	'verb-update': {
 		lang: 'ts',
 		code: `await staff.update({ department: 'HR' }, { age: 26 })
 await staff.updateGet((u) => u.age < 18, { age: 18 }, { expected: 'one' })`,
 	},
-	'direct-delete': {
+	'verb-delete': {
 		lang: 'ts',
 		code: `await staff.delete((u) => u.age < 18)
 const removed = await staff.deleteGet({ name: 'Ada' })`,
 	},
-	'direct-upsert': {
+	'verb-delete-from': {
+		lang: 'ts',
+		code: `// leavers: any query of source rows — an array works, or another provider's query
+await staff.deleteFrom(leavers, (t, s) => t.id === s.id)
+const removed = await staff.deleteFromGet(leavers, (t, s) => t.id === s.id)`,
+	},
+	'verb-upsert': {
 		lang: 'ts',
 		code: `await staff.upsert({ id: 1 }, { id: 1, name: 'A' }, { name: 'A2' })`,
 	},
-	'direct-merge': {
+	'verb-merge': {
 		lang: 'ts',
-		code: `import { from } from '@linq.ts/core'
-
-// incoming: any query of source rows — an array works, or another provider's query
-await staff.mergeFrom(from(newHires), (t, s) => t.id === s.id, {
+		code: `// incoming: any query of source rows — an array works, or another provider's query
+await staff.mergeFrom(newHires, (t, s) => t.id === s.id, {
 	whenMatched: (t, s) => ({ hired: true }),
 	whenNotMatched: (s) => ({ ...s, hired: true }),
 })`,
@@ -296,13 +299,121 @@ await staff.mergeFrom(from(newHires), (t, s) => t.id === s.id, {
 
 const users = from(rows) // object array => SyncMemTable (sync verbs)
 users.update({ id: 1 }, { age: 12 }) // => 1, no promise; live array patched
-users.deleteFrom(from([{ id: 2 }]), (t, s) => t.id === s.id)
-users.mergeFrom(from(newHires), (t, s) => t.id === s.id, {
+users.deleteFrom([{ id: 2 }], (t, s) => t.id === s.id)
+users.mergeFrom(newHires, (t, s) => t.id === s.id, {
 	whenMatched: (t, s) => ({ hired: true }),
 	whenNotMatched: (s) => ({ ...s, hired: true }),
 })`,
 	},
-	'direct-transaction-mem': {
+	'versus-linq-partial': {
+		lang: 'ts',
+		code: `import { from } from '@linq.ts/core'
+
+// C#: users.Where(u => u.Age = 30 && u.Department == "IT")
+// linq.ts: the same lambda — or a partial object, no lambda at all
+const page = await from(users)
+	.where({ department: 'IT', age: 30 })
+	.toArray()
+
+// undefined fields are ignored; null matches only null;
+// {} matches every row
+const noManager = await from(users).where({ managerId: null }).toArray()`,
+	},
+	'versus-linq-cud': {
+		lang: 'ts',
+		code: `import { mem } from '@linq.ts/core'
+
+const staff = mem.from(users) // every root is a table
+
+// update + delete take the same predicate forms as where:
+// lambdas or partial objects
+await staff.update({ department: 'HR' }, { active: true })
+await staff.delete({ age: 0 })
+
+// source-driven variants move rows between tables —
+// no LINQ equivalent, one command per provider
+await staff.mergeFrom(from(leavers), (t, s) => t.id === s.id, {
+	whenMatched: (t, s) => ({ active: false }),
+	whenNotMatched: (s) => ({ ...s, active: true }),
+})
+await staff.deleteFrom(from(leavers), (t, s) => t.id === s.id)`,
+	},
+	'versus-linq-cud-lq': {
+		lang: 'ts',
+		code: `import lq from '@linq.ts/lq'
+
+// the same commands as comprehension heads —
+// operation-first, same guards, same result modes
+await lq\`
+	update u in \${staff}
+	where u.active
+	select { active: false }\`.toArray()
+
+await lq\`
+	delete u in \${staff}
+	from s in \${leavers}
+	on u.id equals s.id\`.toArray()`,
+	},
+	'versus-linq-receiver': {
+		lang: 'ts',
+		code: `import lq from '@linq.ts/lq'
+
+// C# anonymous type: select new { u.Id, u.Name }
+// lq receiver projection: bare fields copy from u, explicit
+// entries compute or rename — joined variables stay in scope
+const slim = await lq\`
+	from u in \${users}
+	select u.{ id, name }\`.toArray()
+
+const joined = await lq\`
+	from u in \${users}
+	join d in depts on u.deptId equals d.id
+	select u.{ id, department: d.name }\`.toArray()`,
+	},
+	'provider-read': {
+		lang: 'ts',
+		code: `import type { Queryable } from '@linq.ts/core/provide'
+import { MemQueryable } from '@linq.ts/core/provide'
+
+// reads: implement Queryable directly — no base class.
+// Defer what you can (push where/select into the backend);
+// fall back to MemQueryable for the rest.
+class CsvQueryable<Entry extends object> implements Queryable<Entry> {
+	constructor(private readonly inner: Queryable<Entry>) {}
+	where(p: Predicate<Entry>) { return this.clone(this.inner.where(p)) }
+	select<R>(s: (e: Entry) => R) { return csvWrap(this.inner.select(s)) }
+	// ... every operator delegates or pushes down;
+	// terminals (toArray/first/count/...) run inner and map rows
+}
+
+// shared helpers, not inheritance: parse lambdas + partials,
+// reuse the *OrDefaultImpl fallbacks
+import { firstOrDefaultImpl, parsePredicate } from '@linq.ts/core/provide'`,
+	},
+	'provider-write': {
+		lang: 'ts',
+		code: `import { AStore, ATable } from '@linq.ts/core/provide'
+
+// writes: extend ATable + AStore — the 14 verbs come free.
+// Only doExecute translates the command to the backend.
+class CsvTable<Entry extends object> extends ATable<Entry, string> {
+	get handle() { return this.file }
+	constructor(
+		readonly owner: CsvStore,
+		private readonly file: string,
+	) { super() }
+	protected queryable() { return new CsvQueryable(this.readAll()) }
+}
+
+class CsvStore extends AStore<string> {
+	store<Entry extends object>(file: string) { return new CsvTable<Entry>(this, file) }
+	protected async doExecute(target: WriteTarget<object, string>, command: WriteCommand<object>, result: 'count' | 'rows') {
+		// switch (command.kind): insert/update/delete/deleteFrom/upsert/mergeFrom
+		// + transactions via beginTransaction()
+	}
+}`,
+	},
+	'verb-transaction-mem': {
 		lang: 'ts',
 		code: `// one atomic callback over named roots — reads observe staged writes,
 // commit persists both, a throw rolls everything back
@@ -312,7 +423,7 @@ await provider.transaction({ users, audit }, async ({ users, audit }) => {
 	return await users.count()
 })`,
 	},
-	'direct-transaction-knex': {
+	'verb-transaction-knex': {
 		lang: 'ts',
 		code: `import { KnexStore } from '@linq.ts/knex'
 
@@ -334,7 +445,7 @@ import { KnexStore } from '@linq.ts/knex'
 const db = knex({ client: 'sqlite3', connection: { filename: ':memory:' } })
 const store = new KnexStore(db)
 
-// lib/db.ts: compose once, share everywhere (pick the CUD engine there too)
+// lib/db.ts: create once, share everywhere
 // lib/db.ts: export const store = new KnexStore(db)
 const rows = await store
 	.from<User>('users')
@@ -567,11 +678,9 @@ declare global {
 	},
 	'lq-sync-insert': {
 		lang: 'ts',
-		code: `import { from } from '@linq.ts/core/sync'
-
-// one compiled lq command: even numbers source Set -> target Set
+		code: `// one compiled lq command: even numbers source Set -> target Set
 const source = new Set([1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ n })))
-const targets = from(new Set())
+const targets = new Set()
 
 lq\`insert in \${targets} from e in \${source} where e.n % 2 === 0 select { n: e.n }\``,
 	},

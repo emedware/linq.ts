@@ -8,9 +8,7 @@
 
 ### Docs
 
-- "LinQ-based ORM" - reformulation + icon
 - playground
-- doc pages/section? Differences with linq (partial predicates, cud, lq-receiver-projection)
 - extension kit in docs: howto create a provider
 
 ## Whenever

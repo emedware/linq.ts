@@ -19,6 +19,12 @@ export const searchIndex: SearchEntry[] = [
 		keywords: 'linq overview from where select orderby quickstart install in-memory sql dsl',
 	},
 	{
+		href: '/coming-from-linq',
+	label: 'Coming from LINQ',
+	group: 'Start',
+	keywords: 'csharp c# linq differences partial predicates cud writes receiver projection comparison versus',
+	},
+	{
 		href: '/install',
 		label: 'Installation',
 		group: 'Start',
@@ -71,18 +77,24 @@ export const searchIndex: SearchEntry[] = [
 			'count longCount sum avg min max aggregate groupBy aggregateBy countBy probe partial predicate object',
 	},
 	{
-		href: '/cud-engines',
-		label: 'CUD engines',
+		href: '/writes',
+		label: 'Tables & transactions',
 		group: 'Writes',
 		keywords:
-			'cud writes tables transactions store table native verbs insert update delete upsert mergeFrom entities lib db read-only',
+			'cud writes tables transactions store table native verbs insert update delete upsert mergeFrom lib db read-only',
 	},
 	{
-		href: '/cud-engines/direct',
-		label: 'table writes',
+		href: '/writes/verb-methods',
+		label: 'Verb methods',
 		group: 'Writes',
 		keywords:
-			'table writes mem store native verbs insert insertGet update updateGet delete deleteGet upsert mergeFrom match patch allowFullTable expected one',
+			'verb methods writes mem store native verbs insert insertGet update updateGet delete deleteGet upsert mergeFrom match patch allowFullTable expected one lq equivalents',
+	},
+	{
+		href: '/extension-kit',
+		label: 'Writing a provider',
+		group: 'Extension kit',
+		keywords: 'provider extension kit custom backend howto Queryable ATable AStore doExecute parsePredicate MemQueryable',
 	},
 	{
 		href: '/knex/provider',

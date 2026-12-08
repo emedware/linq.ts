@@ -1,162 +1,169 @@
 <script lang="ts">
-import { goto } from '@swelte/core'
-import type { Snippet } from 'svelte'
-import { onMount } from 'svelte'
-import { searchDocs } from '#lib/search.js'
-import { applyTheme, preferredTheme, setTheme, type Theme } from '#lib/theme.js'
+	import { goto } from '@swelte/core'
+	import type { Snippet } from 'svelte'
+	import { onMount } from 'svelte'
+	import { searchDocs } from '#lib/search.js'
+	import { applyTheme, preferredTheme, setTheme, type Theme } from '#lib/theme.js'
 
-let { children }: { children?: Snippet } = $props()
+	let { children }: { children?: Snippet } = $props()
 
-// System default first (no stored pref → OS decides), then explicit
-// light/dark persisted in localStorage. The read/apply logic lives in
-// #lib/theme.js, shared with the pre-hydration boot in src/app.ts, which
-// sets <html data-theme> before hydration. SSR renders the default (light).
-let dark = $state(false)
+	// System default first (no stored pref → OS decides), then explicit
+	// light/dark persisted in localStorage. The read/apply logic lives in
+	// #lib/theme.js, shared with the pre-hydration boot in src/app.ts, which
+	// sets <html data-theme> before hydration. SSR renders the default (light).
+	let dark = $state(false)
 
-let query = $state('')
-let open = $state(false)
-let active = $state(0)
-let currentPath = $state('')
-// This layout tracks active links in the browser. linq.ts also documents
-// request-local SSR page state; see the page lifecycle guide.
-// SSR-safe: searchDocs is plain client data (static index, no RPC).
-// Evaluate lazily only in the browser render — the server bundle
-// renders the shell (query starts empty) and hydrates interactivity.
-let results = $derived(typeof window === 'undefined' ? [] : searchDocs(query))
+	let query = $state('')
+	let open = $state(false)
+	let active = $state(0)
+	let currentPath = $state('')
+	// This layout tracks active links in the browser. linq.ts also documents
+	// request-local SSR page state; see the page lifecycle guide.
+	// SSR-safe: searchDocs is plain client data (static index, no RPC).
+	// Evaluate lazily only in the browser render — the server bundle
+	// renders the shell (query starts empty) and hydrates interactivity.
+	let results = $derived(typeof window === 'undefined' ? [] : searchDocs(query))
 
-function toggleTheme(next: boolean) {
-	dark = next
-	setTheme(next ? 'dark' : 'light')
-}
+	function toggleTheme(next: boolean) {
+		dark = next
+		setTheme(next ? 'dark' : 'light')
+	}
 
-// Theme + keyboard shortcut register client-side only (onMount is a
-// server noop during sync SSR render, so the callback never fires in
-// QJS — the `document`/`window` reads below only run in the browser
-// after hydration). `goto` stays inside the click handler, where it
-// never executes during SSR.
-onMount(() => {
-	// Active link tracking (see `currentPath` note above): seed from the
-	// browser path, then follow router-driven navigations (same-document
-	// clicks that never reload) and history traversal.
-	currentPath = window.location.pathname
-	const syncPath = () => {
+	// Theme + keyboard shortcut register client-side only (onMount is a
+	// server noop during sync SSR render, so the callback never fires in
+	// QJS — the `document`/`window` reads below only run in the browser
+	// after hydration). `goto` stays inside the click handler, where it
+	// never executes during SSR.
+	onMount(() => {
+		// Active link tracking (see `currentPath` note above): seed from the
+		// browser path, then follow router-driven navigations (same-document
+		// clicks that never reload) and history traversal.
 		currentPath = window.location.pathname
-	}
-	window.addEventListener('popstate', syncPath)
-	const onClick = (e: MouseEvent) => {
-		const a = (e.target as HTMLElement | null)?.closest?.('a[href]')
-		if (!a) return
-		const href = a.getAttribute('href')
-		if (
-			!href ||
-			href.startsWith('#') ||
-			href.includes(':') ||
-			(a as HTMLAnchorElement).target === '_blank'
-		)
-			return
-		if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
-		// Same-document link: the client router swaps content without a
-		// reload — defer the sync so the router's pushState lands first.
-		queueMicrotask(syncPath)
-	}
-	window.addEventListener('click', onClick)
-	// src/app.ts already applied the theme before hydration; just sync the
-	// toggle to it so the control shows the truth.
-	const theme: Theme = preferredTheme()
-	dark = theme === 'dark'
-	applyTheme(theme)
-	const onKey = (e: KeyboardEvent) => {
-		const t = e.target as HTMLElement | null
-		const typing = t != null && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')
-		if (e.key === '/' && !typing) {
-			e.preventDefault()
-			const el = document.querySelector(
-				'input[aria-label="Search docs"]'
-			) as HTMLInputElement | null
-			el?.focus()
+		const syncPath = () => {
+			currentPath = window.location.pathname
 		}
-	}
-	window.addEventListener('keydown', onKey)
-	return () => {
-		window.removeEventListener('keydown', onKey)
-		window.removeEventListener('popstate', syncPath)
-		window.removeEventListener('click', onClick)
-	}
-})
+		window.addEventListener('popstate', syncPath)
+		const onClick = (e: MouseEvent) => {
+			const a = (e.target as HTMLElement | null)?.closest?.('a[href]')
+			if (!a) return
+			const href = a.getAttribute('href')
+			if (
+				!href ||
+				href.startsWith('#') ||
+				href.includes(':') ||
+				(a as HTMLAnchorElement).target === '_blank'
+			)
+				return
+			if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+			// Same-document link: the client router swaps content without a
+			// reload — defer the sync so the router's pushState lands first.
+			queueMicrotask(syncPath)
+		}
+		window.addEventListener('click', onClick)
+		// src/app.ts already applied the theme before hydration; just sync the
+		// toggle to it so the control shows the truth.
+		const theme: Theme = preferredTheme()
+		dark = theme === 'dark'
+		applyTheme(theme)
+		const onKey = (e: KeyboardEvent) => {
+			const t = e.target as HTMLElement | null
+			const typing = t != null && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')
+			if (e.key === '/' && !typing) {
+				e.preventDefault()
+				const el = document.querySelector(
+					'input[aria-label="Search docs"]'
+				) as HTMLInputElement | null
+				el?.focus()
+			}
+		}
+		window.addEventListener('keydown', onKey)
+		return () => {
+			window.removeEventListener('keydown', onKey)
+			window.removeEventListener('popstate', syncPath)
+			window.removeEventListener('click', onClick)
+		}
+	})
 
-const groups: { title: string; links: { href: string; label: string }[] }[] = [
-	{
-		title: 'Start',
-		links: [
-			{ href: '/', label: 'Overview' },
-			{ href: '/install', label: 'Installation' },
-			{ href: '/quickstart', label: 'Quickstart' },
-		],
-	},
-	{
-		title: 'Core',
-		links: [
-			{ href: '/core/filtering', label: 'Filtering' },
-			{ href: '/core/projection', label: 'Projection' },
-			{ href: '/core/ordering-paging', label: 'Ordering & paging' },
-			{ href: '/core/joins', label: 'Joins' },
-			{ href: '/core/set-ops', label: 'Set operations' },
-			{ href: '/core/aggregations', label: 'Aggregations' },
-		],
-	},
-	{
-		title: 'CUD engines',
-		links: [
-			{ href: '/cud-engines', label: 'CUD engines' },
-			{ href: '/cud-engines/direct', label: 'direct' },
-		],
-	},
-	{
-		title: 'Knex SQL',
-		links: [
-			{ href: '/knex/provider', label: 'Provider setup' },
-			{ href: '/knex/sql-lowering', label: 'SQL lowering' },
-			{ href: '/knex/streaming', label: 'Streaming' },
-			{ href: '/knex/diagnostics', label: 'Diagnostics & budgets' },
-		],
-	},
-	{
-		title: 'Sheets',
-		links: [
-			{ href: '/google-sheets/setup', label: 'Setup tutorial' },
-			{ href: '/google-sheets/provider', label: 'Provider reference' },
-		],
-	},
-	{
-		title: 'IndexedDB',
-		links: [
-			{ href: '/idb/provider', label: 'Provider setup' },
-			{ href: '/idb/queries', label: 'Queries & key ranges' },
-			{ href: '/idb/writes', label: 'Writes' },
-		],
-	},
-	{
-		title: 'LQ DSL',
-		links: [
-			{ href: '/lq/syntax', label: 'LQ syntax' },
-			{ href: '/lq/join-group', label: 'Joins & grouping' },
-			{ href: '/lq/expressions', label: 'Expression language' },
-			{ href: '/lq/writes', label: 'LQ writes' },
-			{ href: '/lq/plugin', label: 'Build plugin' },
-		],
-	},
-	{
-		title: 'Editors',
-		links: [
-			{ href: '/editors/vscode', label: 'VSCode extension' },
-			{ href: '/editors/ts-plugin', label: 'TS Server plugin' },
-		],
-	},
-]
+	const groups: { title: string; links: { href: string; label: string }[] }[] = [
+		{
+			title: 'Start',
+			links: [
+				{ href: '/', label: 'Overview' },
+				{ href: '/coming-from-linq', label: 'Coming from LINQ' },
+				{ href: '/install', label: 'Installation' },
+				{ href: '/quickstart', label: 'Quickstart' }
+			]
+		},
+		{
+			title: 'Core',
+			links: [
+				{ href: '/core/filtering', label: 'Filtering' },
+				{ href: '/core/projection', label: 'Projection' },
+				{ href: '/core/ordering-paging', label: 'Ordering & paging' },
+				{ href: '/core/joins', label: 'Joins' },
+				{ href: '/core/set-ops', label: 'Set operations' },
+				{ href: '/core/aggregations', label: 'Aggregations' }
+			]
+		},
+		{
+			title: 'Writes',
+			links: [
+				{ href: '/writes', label: 'Tables & transactions' },
+				{ href: '/writes/verb-methods', label: 'Verb methods' }
+			]
+		},
+		{
+			title: 'Extension kit',
+			links: [
+				{ href: '/extension-kit', label: 'Writing a provider' }
+			]
+		},
+		{
+			title: 'Knex SQL',
+			links: [
+				{ href: '/knex/provider', label: 'Provider setup' },
+				{ href: '/knex/sql-lowering', label: 'SQL lowering' },
+				{ href: '/knex/streaming', label: 'Streaming' },
+				{ href: '/knex/diagnostics', label: 'Diagnostics & budgets' }
+			]
+		},
+		{
+			title: 'Sheets',
+			links: [
+				{ href: '/google-sheets/setup', label: 'Setup tutorial' },
+				{ href: '/google-sheets/provider', label: 'Provider reference' }
+			]
+		},
+		{
+			title: 'IndexedDB',
+			links: [
+				{ href: '/idb/provider', label: 'Provider setup' },
+				{ href: '/idb/queries', label: 'Queries & key ranges' },
+				{ href: '/idb/writes', label: 'Writes' }
+			]
+		},
+		{
+			title: 'LQ DSL',
+			links: [
+				{ href: '/lq/syntax', label: 'LQ syntax' },
+				{ href: '/lq/join-group', label: 'Joins & grouping' },
+				{ href: '/lq/expressions', label: 'Expression language' },
+				{ href: '/lq/writes', label: 'LQ writes' },
+				{ href: '/lq/plugin', label: 'Build plugin' }
+			]
+		},
+		{
+			title: 'Editors',
+			links: [
+				{ href: '/editors/vscode', label: 'VSCode extension' },
+				{ href: '/editors/ts-plugin', label: 'TS Server plugin' }
+			]
+		}
+	]
 </script>
 
 <div class="drawer lg:drawer-open min-h-screen">
-	<input id="docs-drawer" type="checkbox" class="drawer-toggle">
+	<input id="docs-drawer" type="checkbox" class="drawer-toggle" />
 	<div class="drawer-content flex flex-col">
 		<div class="navbar bg-base-100 border-b border-base-200 sticky top-0 z-10">
 			<div class="flex-none lg:hidden">
@@ -179,7 +186,7 @@ const groups: { title: string; links: { href: string; label: string }[] }[] = [
 			</div>
 			<div class="flex-1 px-2">
 				<a href="/" class="btn btn-ghost text-xl normal-case">linq.ts</a>
-				<span class="badge badge-primary hidden sm:inline-flex">LINQ in TS</span>
+				<span class="badge badge-primary hidden sm:inline-flex">LINQ-based ORM</span>
 			</div>
 			<div class="flex-none gap-2">
 				<div class="relative hidden md:block">
@@ -217,7 +224,7 @@ const groups: { title: string; links: { href: string; label: string }[] }[] = [
 							role="combobox"
 							aria-expanded={open && results.length > 0}
 							aria-controls="docs-search-list"
-						>
+						/>
 						<kbd class="kbd kbd-xs">/</kbd>
 					</label>
 					{#if open && query.trim() && results.length > 0}
@@ -264,7 +271,7 @@ const groups: { title: string; links: { href: string; label: string }[] }[] = [
 						checked={dark}
 						onchange={(e) => toggleTheme(e.currentTarget.checked)}
 						aria-label="Toggle dark mode"
-					>
+					/>
 					<svg
 						class="swap-off h-5 w-5 fill-current"
 						xmlns="http://www.w3.org/2000/svg"
@@ -286,9 +293,12 @@ const groups: { title: string; links: { href: string; label: string }[] }[] = [
 						/>
 					</svg>
 				</label>
-				<a href="https://github.com/eddow/linq.ts" class="btn btn-ghost btn-sm hidden sm:inline-flex"
-					>GitHub</a
+				<a
+					href="https://github.com/eddow/linq.ts"
+					class="btn btn-ghost btn-sm hidden sm:inline-flex"
 				>
+					GitHub
+				</a>
 			</div>
 		</div>
 		<main class="flex-1 w-full max-w-5xl mx-auto px-4 py-8">
@@ -296,7 +306,7 @@ const groups: { title: string; links: { href: string; label: string }[] }[] = [
 		</main>
 		<footer class="footer footer-center bg-base-200 text-base-content p-6 mt-8">
 			<aside>
-				<p class="font-bold">linq.ts — C# LINQ-style queries in TypeScript</p>
+				<p class="font-bold">linq.ts — LINQ-based ORM in TypeScript</p>
 				<p class="text-sm opacity-70">One composable API over in-memory rows and SQL.</p>
 			</aside>
 		</footer>
@@ -314,8 +324,9 @@ const groups: { title: string; links: { href: string; label: string }[] }[] = [
 								href={link.href}
 								class={isActive ? 'menu-active' : ''}
 								aria-current={isActive ? 'page' : undefined}
-								>{link.label}</a
 							>
+								{link.label}
+							</a>
 						</li>
 					{/each}
 				</ul>

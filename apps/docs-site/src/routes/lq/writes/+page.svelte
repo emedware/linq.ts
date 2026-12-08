@@ -14,10 +14,11 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <h1 class="text-4xl font-bold mt-2">LQ writes</h1>
 <p class="py-4 opacity-80">
-	Operation-first CUD through the same lazy tag: <code>update u in ${'{'}target{'}'} where … select {'{'} patch {'}'}</code>,
-	<code>delete u in ${'{'}target{'}'} where …</code>, and <code>insert in ${'{'}target{'}'} select {'{'} record {'}'}</code>
-	(or source-driven <code>insert in ${'{'}target{'}'} from s in ${'{'}source{'}'} where … select {'{'} record {'}'}</code>).
-	Targets are table roots (<code>mem.from(…)</code>, <code>store.table(…)</code>, <code>store.store(…)</code>) — every root is a table with native verbs, no composition step;
+	Operation-first CUD through the same lazy tag: <code>update u in &#36;&#123;target&#125; where … select &#123; patch &#125;</code>,
+	<code>delete u in &#36;&#123;target&#125; where …</code>, and <code>insert in &#36;&#123;target&#125; select &#123; record &#125;</code>
+	(or source-driven <code>insert in &#36;&#123;target&#125; from s in &#36;&#123;source&#125; where … select &#123; record &#125;</code>).
+	These compile to the same deferred commands as the <a class="link" href="/writes/verb-methods">verb methods</a> (same guards, same result modes) — this page covers only the syntax and dispatch; the verb page is the reference for guards and snapshots.
+	Targets are table roots (<code>mem.from(…)</code>, <code>store.table(…)</code>, <code>store.store(…)</code>) — every root is a table with native verbs;
 	transaction-bound roots dispatch through the live transaction. Every write builds a deferred
 	<code>WriteOnlyQueryable</code>: <code>count()</code>/<code>await</code> share one count-mode execution,
 	<code>toArray()</code> selects rows mode (full snapshots where the provider supports returning),
@@ -74,6 +75,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 <DocsNav
 	next={{ href: '/lq/plugin', label: 'Build plugin' }}
 	related={[
+		{ href: '/writes/verb-methods', label: 'Verb methods' },
 		{ href: '/lq/syntax', label: 'LQ syntax' },
 		{ href: '/lq/join-group', label: 'Joins & grouping' },
 		{ href: '/editors/ts-plugin', label: 'TS Server plugin' },

@@ -14,7 +14,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <h1 class="text-4xl font-bold mt-2">Filtering</h1>
 <p class="py-4 opacity-80">
-	<code>where</code> narrows rows; the <code>first/single/last/elementAt</code> family picks elements, with <code>*OrDefault</code> variants that return <code>dft ?? null</code> instead of throwing. The throwing family raises <code>InvalidOperationException</code> naming the operator — <code>Sequence contains no elements (first)</code>, <code>Sequence contains more than one element (single)</code>, <code>Index N is out of range (elementAt)</code>. <code>single*</code> rethrows on more-than-one even in its <code>OrDefault</code> form.
+	<code>where</code> narrows rows; the <code>first/single/last/elementAt</code> family picks elements, with <code>*OrDefault</code> variants that return <code>dft ?? null</code> instead of throwing. New to the lambda-or-object choice? See <a class="link" href="/coming-from-linq">Coming from LINQ</a>. The throwing family raises <code>InvalidOperationException</code> naming the operator — <code>Sequence contains no elements (first)</code>, <code>Sequence contains more than one element (single)</code>, <code>Index N is out of range (elementAt)</code>. <code>single*</code> rethrows on more-than-one even in its <code>OrDefault</code> form.
 </p>
 
 <Code snippet={codeHtml['core-filter']} />

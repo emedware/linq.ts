@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="#2563EB" stroke="#93C5FD" stroke-width="2" />
+
+  
+  <ellipse cx="43" cy="38" rx="19" ry="8" fill="#3B82F6" stroke="#DBEAFE" stroke-width="2.5" />
+  <path d="M24 38V48C24 52.4 32.5 56 43 56C53.5 56 62 52.4 62 48V38" fill="#1D4ED8" stroke="#DBEAFE" stroke-width="2.5" />
+
+  
+  <path d="M43 56V76C43 80.4 46.6 84 51 84H67" fill="none" stroke="#93C5FD" stroke-width="4" stroke-linecap="round" />
+  <circle cx="43" cy="56" r="4.5" fill="#EFF6FF" />
+  <circle cx="43" cy="80" r="4" fill="#60A5FA" stroke="#EFF6FF" stroke-width="2" />
+
+  
+  <polygon points="74,20 50,62 68,62 60,98 94,54 74,54" fill="#FACC15" stroke="#FEF9C3" stroke-width="2" stroke-linejoin="round" />
+
+  
+  <rect x="73" y="85" width="41" height="25" rx="6" fill="#172554" stroke="#93C5FD" stroke-width="1.5" />
+
+  
+  <line x1="78.5" y1="91.5" x2="89.5" y2="91.5" stroke="#EFF6FF" stroke-width="3" stroke-linecap="round" />
+  <line x1="84" y1="91.5" x2="84" y2="103.5" stroke="#EFF6FF" stroke-width="3" stroke-linecap="round" />
+
+  
+  <path d="M105 92.8Q103.5 91.2 100.8 91.2Q96.5 91.2 96.5 94.3Q96.5 96.8 100.8 97.5Q105.3 98.2 105.3 101Q105.3 104 100.8 104Q97.6 104 96 102" fill="none" stroke="#EFF6FF" stroke-width="2.8" stroke-linecap="round" />
+</svg>

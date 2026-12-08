@@ -7,34 +7,34 @@
 <div class="breadcrumbs text-sm">
 	<ul>
 		<li><a href="/">Home</a></li>
-		<li><a href="/cud-engines">Writes</a></li>
-		<li>table writes</li>
+		<li><a href="/writes">Writes</a></li>
+		<li>Verb methods</li>
 	</ul>
 </div>
 
-<h1 class="text-4xl font-bold mt-2">table writes</h1>
+<h1 class="text-4xl font-bold mt-2">Verb methods</h1>
 <p class="py-4 opacity-80">
-	Native write verbs on every table root — no composition step; <code>mem.from(rows)</code>, <code>store.table(name)</code>, and <code>store.store(name)</code> roots expose one method per write command. Every command has a
+	One method per write command on every table root — <code>mem.from(rows)</code>, <code>store.table(name)</code>, and <code>store.store(name)</code>. Every command has a
 	<code>*Get</code>
 	twin — same mutation, but returning the affected row snapshots instead of a count, for when the
 	caller needs to see what was written (post-images for <code>insert</code>/<code>
 		update
-	</code>/<code>upsert</code>, pre-images for <code>delete</code>). Reads are untouched — if linq is
+	</code>/<code>upsert</code>, pre-images for <code>delete</code>). This is one of two spellings for the same write model — the other is the <a class="link" href="/lq/writes">lq verbs</a>, which build the same deferred commands. Guards (<code>allowFullTable</code>, <code>expected</code>) live here; the lq page shows only the syntax that feeds them. Reads are untouched — if linq is
 	used read-only, skip this section.
 </p>
 
 <div class="mt-2">
-	<Code snippet={codeHtml['direct-setup']} />
+	<Code snippet={codeHtml['verb-setup']} />
 </div>
 
 <h2 class="text-2xl font-bold mt-8">insert</h2>
 <div class="mt-2">
-	<Code snippet={codeHtml['direct-insert']} />
+	<Code snippet={codeHtml['verb-insert']} />
 </div>
 
 <h2 class="text-2xl font-bold mt-8">update</h2>
 <div class="mt-2">
-	<Code snippet={codeHtml['direct-update']} />
+	<Code snippet={codeHtml['verb-update']} />
 </div>
 <p class="text-sm opacity-70 mt-2">
 	An object <code>match</code> with no defined fields selects the whole table and throws unless you
@@ -44,7 +44,7 @@
 
 <h2 class="text-2xl font-bold mt-8">delete</h2>
 <div class="mt-2">
-	<Code snippet={codeHtml['direct-delete']} />
+	<Code snippet={codeHtml['verb-delete']} />
 </div>
 
 <h2 class="text-2xl font-bold mt-8">deleteFrom</h2>
@@ -55,10 +55,13 @@
 	<code>allowFullTable: true</code>. Works on every provider (Knex lowers it to one
 	<code>DELETE WHERE EXISTS</code>, no MERGE needed).
 </p>
+<div class="mt-2">
+	<Code snippet={codeHtml['verb-delete-from']} />
+</div>
 
 <h2 class="text-2xl font-bold mt-8">upsert</h2>
 <div class="mt-2">
-	<Code snippet={codeHtml['direct-upsert']} />
+	<Code snippet={codeHtml['verb-upsert']} />
 </div>
 
 <h2 class="text-2xl font-bold mt-8">mergeFrom</h2>
@@ -69,7 +72,7 @@
 	before anything mutates — on failure the target is untouched.
 </p>
 <div class="mt-2">
-	<Code snippet={codeHtml['direct-merge']} />
+	<Code snippet={codeHtml['verb-merge']} />
 </div>
 <ul class="list-disc list-inside opacity-80 space-y-1 mt-2 text-sm">
 	<li>
@@ -104,19 +107,22 @@
 	reject after settlement — await everything inside the callback.
 </p>
 <div class="mt-2">
-<Code snippet={codeHtml['direct-transaction-mem']} />
+<Code snippet={codeHtml['verb-transaction-mem']} />
 </div>
 <p class="text-sm opacity-70 mt-2">
 	Memory: pass mem.from(rows) roots (arrays or Sets). The live collections stay untouched until
 	commit; aliases of the same collection share staged state.
 </p>
 <div class="mt-2">
-<Code snippet={codeHtml['direct-transaction-knex']} />
+<Code snippet={codeHtml['verb-transaction-knex']} />
 </div>
 <p class="text-sm opacity-70 mt-2">
 	Knex: pass store.table(name) roots — reads and writes run on one transaction connection. 
 </p>
 <DocsNav
 	next={{ href: '/knex/provider', label: 'Provider setup' }}
-	related={[{ href: '/cud-engines', label: 'CUD engines' }]}
+	related={[
+		{ href: '/writes', label: 'Writes' },
+		{ href: '/lq/writes', label: 'LQ writes' },
+	]}
 />

@@ -59,8 +59,8 @@ const rows = [
 ]
 const users = from(rows) // SyncMemTable: writable for object collections
 users.update({ id: 1 }, { age: 12 }) // => 1, synchronously; live array patched
-users.deleteFrom(from([{ id: 2 }]), (t, s) => t.id === s.id)
-users.mergeFrom(from([{ id: 3, name: 'c', age: 7 }]), (t, s) => t.id === s.id, {
+users.deleteFrom([{ id: 2 }], (t, s) => t.id === s.id)
+users.mergeFrom([{ id: 3, name: 'c', age: 7 }], (t, s) => t.id === s.id, {
   whenMatched: (_t, s) => ({ age: s.age }),
   whenNotMatched: (s) => ({ ...s }),
 })

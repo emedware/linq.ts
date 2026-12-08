@@ -25,6 +25,6 @@ import { codeHtml } from '#lib/snippets.gen.js'
 </p>
 
 <DocsNav
-	next={{ href: '/cud-engines', label: 'CUD engines' }}
-	related={[{ href: '/idb/queries', label: 'Queries & key ranges' }, { href: '/cud-engines/direct', label: 'table writes' }]}
+	next={{ href: '/writes', label: 'Writes' }}
+	related={[{ href: '/idb/queries', label: 'Queries & key ranges' }, { href: '/writes/verb-methods', label: 'Verb methods' }]}
 />
