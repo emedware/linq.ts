@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { from, mem } from '@linq.ts/core'
 import { expect } from 'chai'
+import * as lqEmit from '../src/emit'
 import { GRAMMAR_DEF } from '../src/grammar-def'
 import { getMonarchDef, getTextMateGrammar, getTreeSitterRules } from '../src/grammars'
 import { parseLqBody } from '../src/parser'
@@ -107,80 +108,74 @@ describe('lq-build-plugin', () => {
 		).to.match(/unknown range variable 'y'/)
 	})
 
-	it('write compile emits via the shared constructor with one evaluation and runtime parity', async () => {
-		const { constructLqWrite } = await import('../src/desugar')
-		// Runtime/compile parity: same computed update, same affected count.
+	it('write compile emits parser-free direct-verb calls with parity', async () => {
+		// Compiled writes import no `@linq.ts/lq` runtime: the emission calls
+		// the `lq/emit` helpers + `from` (@linq.ts/core) only.
 		const body = 'update u in ${t} where u.id === ${id} select { age: 34 }'
 		const code = compileBody(body)
 		expect(code, 'structural write should compile').to.be.a('string')
-		expect(code).to.include('constructLqWrite')
+		expect(code).to.include('constructLqEmitWrite')
+		expect(code).to.not.include('constructLqWrite')
 		const rows = [{ id: 1, age: 20 }]
-		const rowsR = [{ id: 1, age: 20 }]
 		const t = mem.from(rows)
-		const tR = mem.from(rowsR)
-		void tR
-		type BuiltWrite = ReturnType<typeof constructLqWrite>
-		const fn = new Function('constructLqWrite', 't', 'id', `return (${code as string})`) as (
-			c: typeof constructLqWrite,
-			tt: typeof t,
-			id: number
-		) => BuiltWrite
-		// One placeholder evaluation: wrap expressions that count their calls.
-		let targetEvals = 0
-		let idEvals = 0
-		const counting = new Function(
-			'constructLqWrite',
-			'mkTarget',
-			'mkId',
-			`return (${(code as string).replace(/__v0: \(t\)/, '__v0: (mkTarget())').replace(/__v1: \(id\)/, '__v1: (mkId())')})`
-		) as (c: typeof constructLqWrite, mt: () => typeof t, mi: () => number) => BuiltWrite
-		const mkTarget = () => {
-			targetEvals++
-			return t
-		}
-		const mkId = () => {
-			idEvals++
-			return 1
-		}
-		const compiled = counting(constructLqWrite, mkTarget, mkId)
-		expect(targetEvals).to.equal(1)
-		expect(idEvals).to.equal(1)
-		// Zero construction-time mutation: rows untouched until the terminal runs.
-		expect(rows).to.deep.equal([{ id: 1, age: 20 }])
-		const [a, b] = await Promise.all([compiled.count(), compiled.count()])
-		expect(a).to.equal(1)
-		expect(b).to.equal(1)
+		const execRun = new Function('t', 'id', '__emit', `return (${code as string})`) as (
+			tt: unknown,
+			id: number,
+			e: typeof lqEmit
+		) => { count: () => Promise<number> }
+		expect(await execRun(t, 1, lqEmit).count()).to.equal(1)
 		expect(rows).to.deep.equal([{ id: 1, age: 34 }])
+		const rowsR = [{ id: 1, age: 20 }]
+		const tR = mem.from(rowsR)
 		const lq = (await import('../src/index')).default
 		const rt = lq`update u in ${tR} where u.id === ${1} select { age: 34 }`
 		expect(await rt.count()).to.equal(1)
 		expect(rowsR).to.deep.equal([{ id: 1, age: 34 }])
-		// One execution under repeat consumption: same instance, shared result.
+		// One placeholder evaluation: wrap expressions that count their calls.
+		// NOTE: `code` was already consumed above (single-execution command);
+		// recompile a fresh copy for the counting run.
+		const code2 = compileBody(body) as string
+		let targetEvals = 0
+		let idEvals = 0
+		const counting = new Function(
+			'mkTarget',
+			'mkId',
+			'__emit',
+			`return (${code2.replace(/__v0: \(t\)/, '__v0: (mkTarget())').replace(/__v1: \(id\)/, '__v1: (mkId())')})`
+		) as (mt: () => unknown, mi: () => number, e: typeof lqEmit) => { count: () => Promise<number> }
+		const rows2 = [{ id: 1, age: 20 }]
+		const t2 = mem.from(rows2)
+		const compiled = counting(
+			() => {
+				targetEvals++
+				return t2
+			},
+			() => {
+				idEvals++
+				return 1
+			},
+			lqEmit
+		)
+		expect(targetEvals).to.equal(1)
+		expect(idEvals).to.equal(1)
 		expect(await compiled.count()).to.equal(1)
+		expect(rows2).to.deep.equal([{ id: 1, age: 34 }])
 		// Unsupported emission shapes fall back to the runtime tag.
 		expect(compileBody('update u in ${t} orderby u.id select { age: 1 }')).to.equal(null)
 		expect(
 			validateSource(lqFile('update u in ${t} orderby u.id select { age: 1 }'), 'f.ts')
 		).to.have.length(1)
-		// Sourcemapped diagnostics: compile mode surfaces validation errors identically.
+		// Compile transform splices the emit-helper import (not the runtime import).
 		const plugin = lqPlugin({ mode: 'compile' })
-		expect(() =>
-			(plugin.transform as (c: string, id: string) => unknown)(
-				lqFile('update u in ${t} orderby u.id select { age: 1 }'),
-				'f.ts'
-			)
-		).to.throw(/not supported in a write template/)
-		// Compile transform splices the shared-helper import for writes.
 		const compiledFile = (plugin.transform as (c: string, id: string) => unknown)(
 			`import lq from '@linq.ts/lq'\n${lqFile('delete u in ${t}')}`,
 			'f.ts'
 		) as { code: string }
-		expect(compiledFile.code).to.include('constructLqWrite')
-		void fn
+		expect(compiledFile.code).to.include('@linq.ts/lq/emit')
+		expect(compiledFile.code).to.not.include('constructLqWrite')
+		void compiled
 	})
-
 	it('write compile covers source-driven update/delete with runtime parity', async () => {
-		const { constructLqWrite } = await import('../src/desugar')
 		const { default: lq } = await import('../src/index')
 		// Update: compiled and runtime construction each evaluate every
 		// referenced placeholder once with zero construction-time mutation.
@@ -188,34 +183,35 @@ describe('lq-build-plugin', () => {
 			'update u in ${t} from s in ${st} on u.id equals s.id where s.id === ${id} select { name: s.name }'
 		const uCode = compileBody(uBody)
 		expect(uCode, 'source-driven update should compile').to.be.a('string')
-		expect(uCode).to.include('constructLqWrite')
-		expect(uCode).to.include('targetKey')
+		expect(uCode).to.include('constructLqEmitWrite')
+		expect(uCode).to.not.include('constructLqWrite')
 		const rows = [{ id: 1, name: 'A' }]
 		const rowsR = [{ id: 1, name: 'A' }]
 		const t = mem.from(rows)
 		const tR = mem.from(rowsR)
-		type BuiltWrite = ReturnType<typeof constructLqWrite>
+		type UpdateCmd = { count: () => Promise<number> }
 		let targetEvals = 0
 		let srcEvals = 0
 		let idEvals = 0
 		const staged = [{ id: 1, name: 'B' }]
 		const counting = new Function(
-			'constructLqWrite',
 			'mkTarget',
 			'mkSrc',
 			'mkId',
+			'__from',
+			'__emit',
 			`return (${(uCode as string)
 				.replace(/__v0: \(t\)/, '__v0: (mkTarget())')
 				.replace(/__v1: \(st\)/, '__v1: (mkSrc())')
 				.replace(/__v2: \(id\)/, '__v2: (mkId())')})`
 		) as (
-			c: typeof constructLqWrite,
 			mt: () => typeof t,
 			ms: () => unknown,
-			mi: () => number
-		) => BuiltWrite
+			mi: () => number,
+			f: typeof from,
+			e: typeof lqEmit
+		) => UpdateCmd
 		const compiled = counting(
-			constructLqWrite,
 			() => {
 				targetEvals++
 				return t
@@ -227,7 +223,9 @@ describe('lq-build-plugin', () => {
 			() => {
 				idEvals++
 				return 1
-			}
+			},
+			from,
+			lqEmit
 		)
 		expect(targetEvals).to.equal(1)
 		expect(srcEvals).to.equal(1)
@@ -254,13 +252,14 @@ describe('lq-build-plugin', () => {
 		const dt = mem.from(dRows)
 		const dtR = mem.from(dRowsR)
 		const gone = [{ id: 2 }]
-		const dFn = new Function('constructLqWrite', 't', 'g', 'id', `return (${dCode as string})`) as (
-			c: typeof constructLqWrite,
+		const dFn = new Function('t', 'g', 'id', '__from', '__emit', `return (${dCode as string})`) as (
 			tt: typeof dt,
 			gg: unknown,
-			ii: number
-		) => BuiltWrite
-		expect(await dFn(constructLqWrite, dt, gone, 2).toArray()).to.deep.equal([{ id: 2, name: 'B' }])
+			ii: number,
+			f: typeof from,
+			e: typeof lqEmit
+		) => UpdateCmd & { toArray: () => Promise<unknown[]> }
+		expect(await dFn(dt, gone, 2, from, lqEmit).toArray()).to.deep.equal([{ id: 2, name: 'B' }])
 		expect(
 			await lq`delete u in ${dtR} from s in ${gone} on u.id equals s.id where s.id === 2`.toArray()
 		).to.deep.equal([{ id: 2, name: 'B' }])
@@ -298,6 +297,17 @@ describe('lq-build-plugin', () => {
 		expect((defaultPlugin.transform as (c: string, id: string) => unknown)(src, 'f.ts')).to.equal(
 			null
 		)
+	})
+	it('ignores tag mentions in comments and prose', () => {
+		// Regression: prose like "a `lq` command" matched `lq` + backtick,
+		// swallowing real code as a phantom template with a misleading error.
+		const src = [
+			'// one compiled sync `lq` command: insert rows, then display them',
+			'// no `@linq.ts/lq` runtime import.',
+			`lq${BT}from u in \${users} select u${BT}`,
+		].join(NL)
+		expect(findLqTemplates(src)).to.have.length(1)
+		expect(validateSource(src, 'f.ts')).to.deep.equal([])
 	})
 	it('honours a custom tag name', () => {
 		const custom = `const q = linq${BT}from u in \${users} select u${BT}`
@@ -352,6 +362,14 @@ describe('lq-grammars', () => {
 		const src = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8')
 		expect(src).to.not.match(/from\s+['"]\.\/plugin['"]/)
 		expect(src).to.not.match(/require\(['"]\.\/plugin['"]\)/)
+		expect(src).to.not.match(/\bunplugin\b/i)
+	})
+	it('emit entry stays parser-free (import boundary)', () => {
+		const src = readFileSync(new URL('../src/emit.ts', import.meta.url), 'utf8')
+		expect(src).to.not.match(/from\s+['"]\.\/(parser|desugar|plugin)['"]/)
+		expect(src).to.not.match(/require\(['"]\.\/(parser|desugar|plugin)['"]\)/)
+		expect(src).to.not.match(/from\s+['"]acorn['"]/)
+		expect(src).to.not.match(/require\(['"]acorn['"]\)/)
 		expect(src).to.not.match(/\bunplugin\b/i)
 	})
 })

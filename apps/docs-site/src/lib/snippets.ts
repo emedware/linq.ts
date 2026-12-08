@@ -7,7 +7,7 @@
  */
 export interface SnippetSource {
 	code: string
-	lang: 'ts' | 'bash' | 'json' | 'sql'
+	lang: 'ts' | 'js' | 'bash' | 'json' | 'sql'
 }
 
 export const snippets: Record<string, SnippetSource> = {
@@ -541,10 +541,39 @@ await lq\`
 
 // validate-only (default): fail the build on invalid lq templates
 // compile: also emit from(...).where(...).select(...) for analyzable
-// templates; the rest keep the runtime tag and parse in the browser
+// reads and parser-free direct-verb writes (via @linq.ts/lq/emit);
+// the rest keep the runtime tag and parse in the browser
 export default {
-	plugins: [lqPlugin({ mode: 'validate-only' })],
+	plugins: [lqPlugin({ mode: 'compile' })],
 }`,
+	},
+	'lq-plugin-rollup': {
+		lang: 'js',
+		code: `import { lqPlugin } from '@linq.ts/lq/plugin'
+
+export default {
+	input: 'src/main.ts',
+	output: [{ file: 'dist/bundle.js', format: 'es' }],
+	plugins: [lqPlugin({ mode: 'compile' })],
+}`,
+	},
+	'lq-global': {
+		lang: 'ts',
+		code: `import type { SyncLqTag } from '@linq.ts/lq/sync-types'
+
+declare global {
+	const lq: SyncLqTag
+}`,
+	},
+	'lq-sync-insert': {
+		lang: 'ts',
+		code: `import { from } from '@linq.ts/core/sync'
+
+// one compiled lq command: even numbers source Set -> target Set
+const source = new Set([1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ n })))
+const targets = from(new Set())
+
+lq\`insert in \${targets} from e in \${source} where e.n % 2 === 0 select { n: e.n }\``,
 	},
 	'editors-vscode': {
 		lang: 'bash',

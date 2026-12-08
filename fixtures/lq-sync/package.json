@@ -1,0 +1,30 @@
+{
+	"name": "lq-sync-fixture",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"description": "Compiled sync lq dogfood: fake-sync global over @linq.ts/core/sync, rollup-bundled parser-free (workspace-excluded, tarball-installed).",
+	"scripts": {
+		"build": "tsc --noEmit -p tsconfig.json",
+		"bundle": "rollup -c rollup.config.mjs",
+		"sizes": "node scripts/report-sizes.mjs",
+		"test": "node --test test/*.test.mjs",
+		"refresh": "sh ./refresh.sh"
+	},
+	"dependencies": {
+		"@linq.ts/core": "file:./vendor/linq.ts-core-0.1.0.tgz",
+		"@linq.ts/lq": "file:./vendor/linq.ts-lq-0.1.0.tgz"
+	},
+	"devDependencies": {
+		"@rollup/plugin-node-resolve": "^16.0.0",
+		"@rollup/plugin-terser": "^1.0.2",
+		"@rollup/plugin-typescript": "^12.1.0",
+		"rollup": "^4.0.0",
+		"tslib": "^2.8.0",
+		"typescript": "^5.9.3"
+	},
+	"overrides": {
+		"@linq.ts/core": "$@linq.ts/core",
+		"@linq.ts/lq": "$@linq.ts/lq"
+	}
+}

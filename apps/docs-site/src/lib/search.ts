@@ -159,7 +159,7 @@ export const searchIndex: SearchEntry[] = [
 		label: 'Build plugin',
 		group: 'LQ DSL',
 		keywords:
-			'plugin build validate compile validate-only constructLqWrite write target source guards diagnostics runtime tag',
+			'plugin build validate compile validate-only unplugin vite rollup esbuild webpack tag custom global SyncLqTag sync-types declare global no runtime import direct-verb emit parser-free write target source guards diagnostics runtime tag lq-build skill global sync fixture insert Set bundle sizes refresh',
 	},
 	{
 		href: '/lq/writes',

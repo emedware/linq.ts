@@ -1,0 +1,132 @@
+---
+name: lq-build
+description: Wire the @linq.ts/lq build plugin (validate-only vs compile, tag option), declare lq as a global instead of importing @linq.ts/lq, and use the fake-sync pattern over @linq.ts/core/sync for fully compiled parser-free bundles. Use when setting up compiled lq in any bundler, removing the lq runtime import, or dogfooding sync lq.
+---
+
+# lq Build Skill
+
+Ship `lq` templates with no parser in the bundle: the plugin validates at
+build time and compiles analyzable templates to plain method calls.
+
+## 1. Wire the plugin
+
+The plugin is node-only (`@linq.ts/lq/plugin`, unplugin-compatible: vite,
+rollup, webpack, esbuild). Two modes, one `tag` option:
+
+```ts
+import { lqPlugin } from '@linq.ts/lq/plugin'
+
+// vite.config.ts
+import { defineConfig } from 'vite'
+export default defineConfig({
+  plugins: [lqPlugin({ mode: 'compile' })], // or { mode: 'validate-only' } (default)
+})
+```
+
+```js
+// rollup.config.mjs
+import { lqPlugin } from '@linq.ts/lq/plugin'
+export default {
+  input: 'src/main.ts',
+  output: [{ file: 'dist/bundle.js', format: 'es' }],
+  plugins: [lqPlugin({ mode: 'compile' })],
+}
+```
+
+```ts
+// esbuild (build script)
+import { build } from 'esbuild'
+import { lqPlugin } from '@linq.ts/lq/plugin'
+await build({
+  entryPoints: ['src/main.ts'],
+  bundle: true,
+  outfile: 'dist/bundle.js',
+  plugins: [lqPlugin({ mode: 'compile' })],
+})
+```
+
+- `validate-only` (default): scans for `` <tag>`...` `` templates, parses
+  each, and fails the build with the same clause-index diagnostics the
+  runtime tag throws (e.g. `lq: clause 2 (where) … 'unknown range variable'`).
+- `compile` (opt-in): additionally rewrites statically analyzable templates
+  to `from(...).where(...).select(...)` chains (reads) and direct-verb
+  write calls via `@linq.ts/lq/emit` helpers (writes). Templates that are
+  not statically analyzable fall back to the runtime tag unchanged — never
+  silently diverging. Unanalyzable shapes keep working but keep the runtime
+  import (see §2).
+- `tag` (default `'lq'`): match a custom/global tag name
+  (`lqPlugin({ mode: 'compile', tag: 'linq' })` compiles `` linq`...` ``).
+  Generic calls (`` lq<Row>`...` ``) work with any tag.
+
+Verify wiring with an invalid template: the build must fail naming the
+clause index and range variable. Then check a valid read compiles to
+`.where((u) => …).select((u) => …)` in the output.
+
+## 2. Declare `lq` as a global (no runtime import)
+
+Compiled output references only method calls + `@linq.ts/lq/emit` helpers
+(for writes) — never the `lq` tag value. So sources need no
+`from '@linq.ts/lq'` import: declare the tag as an ambient global and let
+the plugin erase every template at build time.
+
+```ts
+// src/lq-global.d.ts — one import covers the whole sync surface:
+import type { SyncLqTag } from '@linq.ts/lq/sync-types'
+
+declare global {
+  const lq: SyncLqTag
+}
+```
+
+`@linq.ts/lq/sync-types` also re-exports everything a sync consumer needs
+alongside the tag — no second type import from `@linq.ts/core/sync`:
+`SyncQueryable`, `SyncWriteOnlyQueryable`, `SyncMemTable`, `SyncMemStore`,
+`WriteExecutor`, `WriteCommandOptions`, `PendingWriteOptions`,
+`WriteResultMode`. The async side mirrors this: `LqTag` (= `typeof lqTag`,
+the async tag signature) is exported from the `@linq.ts/lq` main entry for
+ambient-global declarations. (The `from` root factory and `writeOptions` /
+`writeOptionsSync` stay runtime imports from `@linq.ts/core/sync` /
+`@linq.ts/core` — they have runtime values, so they can't live in a
+type-only module.)
+
+Rules:
+
+- With `mode: 'compile'` and all templates analyzable, the bundle contains
+  no `lq` parser/desugar code: assert the output has no `unknown range
+  variable`, `desugar`, `constructLqWrite`, or `acorn` markers.
+- Fallback (dev): if some template is unanalyzable, it stays a runtime tag
+  call and needs a value — assign `globalThis.lq` from `@linq.ts/lq` in dev
+  only, or fix the template so it compiles.
+- The runtime entry (`.`) stays parser-free-safe: never import `./plugin`
+  (node-only) from runtime code — enforced by the import-boundary test.
+
+## 3. Fake-sync pattern over `@linq.ts/core/sync`
+
+Type the global as the sync surface and back it at build time with compiled
+calls over `@linq.ts/core/sync` roots. No async import, no promise in the path:
+
+```ts
+import { from } from '@linq.ts/core/sync'
+
+// Even numbers from one Set into another — one `lq` command:
+const source = new Set([1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ n })))
+const target = new Set<{ n: number }>()
+const targets = from(target) // SyncMemTable: sync insert/update/delete verbs
+
+lq`insert in ${targets} from e in ${source} where e.n % 2 === 0 select { n: e.n }`
+
+console.log([...target].map((r) => r.n)) // [2, 4, 6, 8]
+```
+
+Notes:
+
+- `from(Set)` over object rows returns a writable `SyncMemTable` with sync
+  verbs; any other non-string iterable yields a read-only `SyncQueryable`.
+- Compiled writes are parser-free via direct-verb emission (no
+  `constructLqWrite` import): placeholder expressions evaluate once at
+  construction, guards run at execution, unanalyzable shapes fall back to
+  the runtime tag.
+- Version note: when the real sync `lq` entry lands (`add-sync-lq`,
+  e.g. `lqSync` + `constructLqWriteSync`), prefer it over this typing-level
+  pattern — the global declaration shape stays the same, only the tag type
+  and backing import change.

@@ -18,7 +18,17 @@
 				"types": "./dist/grammars.d.ts",
 			"import": "./dist/grammars.js",
 			"require": "./dist/grammars.cjs"
-			}
+			},
+		"./emit": {
+			"types": "./dist/emit.d.ts",
+			"import": "./dist/emit.js",
+			"require": "./dist/emit.cjs"
+		},
+		"./sync-types": {
+			"types": "./dist/sync-types.d.ts",
+			"import": "./dist/sync-types.js",
+			"require": "./dist/sync-types.cjs"
+		}
 	},
 	"scripts": {
 		"dev": "tsdown --watch",
@@ -27,6 +37,7 @@
 		"test:watch": "mocha watch"
 	},
 	"types": "./dist/index.d.ts",
+	"files": ["dist", "skills", "README.md"],
 	"devDependencies": {
 		"@linq.ts/core": "workspace:*",
 		"@linq.ts/knex": "workspace:*",

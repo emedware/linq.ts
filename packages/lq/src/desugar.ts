@@ -382,7 +382,11 @@ export interface LqWriteAnalysis {
 	selectFrag: string | null
 }
 
-/** Terminal select shared checks: non-empty object literal only. */
+/** Terminal select shared checks: parseability + duplicate keys (shape-agnostic).
+ * The object-literal requirement itself lives in `validateWriteClauses` /
+ * `validateWriteTemplate` so its clause index is exact (scalar-select error
+ * on clause 4, missing-select error on the tail). Kept separate so both
+ * call sites share parse + duplicate-key checks without duplicating them. */
 function checkWriteSelectObject(
 	frag: string,
 	clauseIndex: number,
@@ -401,14 +405,6 @@ function checkWriteSelectObject(
 		fail(clauseIndex, kind, originalText, `selection does not parse (${(e as Error).message})`)
 	}
 	assertNoDuplicateOutputKeys(masked, clauseIndex, kind, originalText)
-	if (!frag.trim().startsWith('{')) {
-		fail(
-			clauseIndex,
-			kind,
-			originalText,
-			'the terminal `select` must be an object literal (`select { … }`) — scalar projections are not supported for writes'
-		)
-	}
 }
 
 /** Eager head error when the target is a write-only queryable. */
@@ -558,6 +554,19 @@ export function validateWriteTemplate(body: string, values: unknown[]): void {
 	if (shape.selectFrag) {
 		const inlinedSelect = inlinePlaceholders(shape.selectFrag, values, 1, 'select')
 		checkIdents(inlinedSelect, scopeVars, lets, new Set(), 1, 'select')
+		// Object-literal requirement lives on the runtime path itself (not
+		// only in `analyzeWriteStructure`): validates emission inputs and
+		// keeps the runtime diagnostic identical to the build diagnostic.
+		// `isBareRangeRef` exempts `select <rangeVar>` (clone-row insert).
+		const rawFrag = shape.selectFrag.trim()
+		if (!rawFrag.startsWith('{') && !isBareRangeRef(rawFrag, scopeVars)) {
+			fail(
+				1,
+				'select',
+				rawFrag,
+				'the terminal `select` must be an object literal (`select { … }`) describing the record — scalar projections are not supported for writes'
+			)
+		}
 	}
 	void spec
 }
@@ -708,6 +717,9 @@ function validateWriteClauses(
 	const consumed = 0
 	const wheres: string[] = []
 	let selectFrag: string | null = null
+	let selectIndex = 0
+	let selectKind = 'select'
+	let selectText = ''
 	let selectSeen = false
 	for (const clause of rest) {
 		const { index, kind, text } = clause
@@ -736,6 +748,9 @@ function validateWriteClauses(
 			const normalized = normalizeSelectFragment(frag, scopeVars, index, kind, text)
 			checkWriteSelectObject(normalized, index, kind, text)
 			selectFrag = normalized
+			selectIndex = index
+			selectKind = kind
+			selectText = text
 			selectSeen = true
 			continue
 		}
@@ -750,15 +765,29 @@ function validateWriteClauses(
 			fail(index, kind, text, `\`${kind}\` is not supported in a write template`)
 		fail(index, kind, text, 'unsupported clause')
 	}
-	if ((op === 'update' || op === 'insert') && !selectSeen)
-		fail(
-			tail.length > 0 ? tail[tail.length - 1].index : headIndex,
-			tail.length > 0 ? tail[tail.length - 1].kind : headKind,
-			tail.length > 0 ? tail[tail.length - 1].text : headText,
-			op === 'update'
-				? 'an `update` requires a terminal object `select` (`select { … }`) describing the patch'
-				: 'an `insert` requires a terminal object `select` (`select { … }`) describing the record'
-		)
+	// Scalar `select e` diagnoses as the object-literal requirement on its own
+	// clause — never as the generic "query must start with …" head error that
+	// `parseWriteTemplate`'s fallback probe would otherwise surface.
+	if (op === 'update' || op === 'insert') {
+		const needsObjectSelect = selectFrag === null || !selectFrag.trim().startsWith('{')
+		if (needsObjectSelect) {
+			if (selectFrag === null)
+				fail(
+					tail.length > 0 ? tail[tail.length - 1].index : headIndex,
+					tail.length > 0 ? tail[tail.length - 1].kind : headKind,
+					tail.length > 0 ? tail[tail.length - 1].text : headText,
+					op === 'update'
+						? 'an `update` requires a terminal object `select` (`select { … }`) describing the patch'
+						: 'an `insert` requires a terminal object `select` (`select { … }`) describing the record'
+				)
+			fail(
+				selectIndex,
+				selectKind,
+				selectText,
+				'the terminal `select` must be an object literal (`select { … }`) describing the record — scalar projections are not supported for writes'
+			)
+		}
+	}
 	return { wheres, selectFrag, consumed }
 }
 
@@ -880,16 +909,14 @@ export function constructLqWrite<Output>(args: {
 }
 
 /**
- * Emit a single-evaluation `constructLqWrite({...})` call for a write analysis.
- * `exprs` are the verbatim placeholder expressions in index order; each is
- * evaluated exactly once into a `__vN` binding (matching runtime
- * construction-time capture), while fragment lambdas stay deferred.
+ * Emit a parser-free direct-verb write call for a write analysis.
+ * `exprs` are verbatim placeholder expressions in index order; each
+ * referenced one evaluates once into a `__vN` binding (matching runtime
+ * construction-time capture). Guards + dispatch run lazily inside
+ * `constructLqEmitWrite` from `@linq.ts/lq/emit`, so compiled output
+ * imports no `@linq.ts/lq` runtime and bundles no parser/desugar.
  */
 export function emitWriteCall(analysis: LqWriteAnalysis, exprs: string[]): string {
-	// Every placeholder the fragments reference (target, insertion source,
-	// AND value placeholders in where/select) evaluates once into a
-	// `__s.__vN` binding carried in the `values` array — matching runtime
-	// construction-time capture where `values[i]` holds placeholder `${i}`.
 	const NUL = String.fromCharCode(0)
 	const referenced = new Set<number>([analysis.targetIndex])
 	if (analysis.sourceIndex >= 0) referenced.add(analysis.sourceIndex)
@@ -911,12 +938,79 @@ export function emitWriteCall(analysis: LqWriteAnalysis, exprs: string[]): strin
 	const decls = [...referenced]
 		.sort((a, b) => a - b)
 		.map((i) => `__v${i}: (${exprs[i] ?? 'undefined'})`)
-	const values = exprs.map((_, i) => (referenced.has(i) ? `__s.__v${i}` : 'undefined')).join(', ')
-	const q = (s: string | null): string => (s === null ? 'null' : JSON.stringify(s))
-	const wheres = `[${analysis.wheres.map((w) => JSON.stringify(w)).join(', ')}]`
-	// Fragment lambdas stay deferred inside `constructLqWrite`, which inlines
-	// the carried values exactly like the runtime tag — full parity.
-	return `((__s) => ((__v) => constructLqWrite({ op: ${JSON.stringify(analysis.op)}, rangeVar: ${q(analysis.rangeVar)}, sourceVar: ${q(analysis.sourceVar)}, targetKey: ${q(analysis.targetKey)}, sourceKey: ${q(analysis.sourceKey)}, targetValue: __v[${analysis.targetIndex}], sourceValue: ${analysis.sourceIndex >= 0 ? `__v[${analysis.sourceIndex}]` : 'undefined'}, targetIndex: ${analysis.targetIndex}, sourceIndex: ${analysis.sourceIndex}, wheres: ${wheres}, selectFrag: ${q(analysis.selectFrag)}, values: __v }))([${values}]))({ ${decls.join(', ')} })`
+	const at = (i: number): string => `__v[${i}]`
+	const inlineFrag = (frag: string): string =>
+		frag.replace(/\0(\d+)\0/g, (_m, n) => `${at(Number(n))}`)
+	const t = at(analysis.targetIndex)
+	const sVal = analysis.sourceIndex >= 0 ? at(analysis.sourceIndex) : 'undefined'
+	const oplit = JSON.stringify(analysis.op)
+	const rv = analysis.rangeVar
+	const sv = analysis.sourceVar
+	const scopeParams = rv === null ? (sv as string) : sv !== null ? `${rv}, ${sv}` : rv
+	const mkPred = (frag: string): string => `(${scopeParams}) => (${inlineFrag(frag)})`
+	let build: string
+	if (analysis.op === 'insert' && analysis.sourceIndex < 0) {
+		const sel = inlineFrag(analysis.selectFrag as string)
+		build =
+			`(async (__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
+			` const __record = (() => (${sel}))();` +
+			` return { ...__o, kind: 'insert', rows: [__record] }; })`
+	} else if (analysis.op === 'insert') {
+		const sel = inlineFrag(analysis.selectFrag as string)
+		const preds = analysis.wheres.map(mkPred).join(', ')
+		build =
+			`(async (__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
+			` const __src = ${sVal};` +
+			` const __rows = (typeof __src.toArray === 'function' ? __src.toArray() : [...__src]);` +
+			` const __preds = [${preds}];` +
+			` const __recs = [];` +
+			` for (const __r of __rows) {` +
+			` if (__preds.every((__p) => __p(__r))) { const ${sv} = __r; __recs.push((() => (${sel}))()); } }` +
+			` return { ...__o, kind: 'insert', rows: __recs }; })`
+	} else if (sv === null) {
+		const preds = analysis.wheres.map(mkPred)
+		const match =
+			preds.length === 0
+				? '{}'
+				: preds.length === 1
+					? `(${preds[0]})`
+					: `((__row) => (${preds.map((p) => `(${p})(__row)`).join(' && ')}))`
+		const patch =
+			analysis.op === 'update'
+				? `, patch: (${rv}) => (${inlineFrag(analysis.selectFrag as string)})`
+				: ''
+		const scopeLit = analysis.wheres.length > 0 ? 'true' : 'false'
+		build =
+			`(async (__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
+			` __emit.assertLqWriteScope(${oplit}, ${scopeLit}, __o);` +
+			` return { ...__o, kind: ${oplit}, match: ${match}${patch} }; })`
+	} else {
+		const tk = inlineFrag(analysis.targetKey as string)
+		const sk = inlineFrag(analysis.sourceKey as string)
+		const preds = analysis.wheres.map(mkPred)
+		const keyMatch = `((${scopeParams}) => (((${tk}) === (${sk}))))`
+		const full =
+			preds.length === 0
+				? keyMatch
+				: `((${scopeParams}) => ((${keyMatch})(${scopeParams}) && (${preds.map((p) => `(${p})(${scopeParams})`).join(' && ')})))`
+		if (analysis.op === 'delete') {
+			build =
+				`(async (__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
+				` const __m = __emit.readLqEmitMergeSource(${sVal}, ${oplit}, ${analysis.sourceIndex}, (r) => __from(r));` +
+				` return { ...__o, kind: 'deleteFrom', source: __m.passthrough, match: ${full} }; })`
+		} else {
+			const sel = inlineFrag(analysis.selectFrag as string)
+			build =
+				`(async (__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
+				` const __m = __emit.readLqEmitMergeSource(${sVal}, ${oplit}, ${analysis.sourceIndex}, (r) => __from(r));` +
+				` return { ...__o, kind: 'mergeFrom', source: __m.passthrough, match: ${full}, whenMatched: ((${scopeParams}) => (${sel})) }; })`
+		}
+	}
+	const vals = exprs.map((_, i) => (referenced.has(i) ? `__s.__v${i}` : 'undefined')).join(', ')
+	const needsFrom = analysis.sourceVar !== null && analysis.op !== 'insert'
+	return needsFrom
+		? `((__s, __from) => ((__v) => __emit.constructLqEmitWrite({ target: __v[${analysis.targetIndex}], command: ${build} }))([${vals}]))({ ${decls.join(', ')} }, __from)`
+		: `((__s) => ((__v) => __emit.constructLqEmitWrite({ target: __v[${analysis.targetIndex}], command: ${build} }))([${vals}]))({ ${decls.join(', ')} })`
 }
 interface LqWriteDispatch {
 	supportsReturning(): boolean

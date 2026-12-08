@@ -96,10 +96,11 @@ new range variable. One terminal `select` ends the query (no clause may follow i
 
 | File | What it does |
 |---|---|
-| `src/index.ts` | `lq` tag (`.` entry, runtime-neutral — never imports node-only code), `validateLqTemplate`, `interleave`, `LqResult<Output>` (`Queryable \| WriteOnlyQueryable`, one content-independent signature), `constructLqWrite` (shared deferred write constructor used by compiled emission), `writeOptions`. |
+| `src/index.ts` | `lq` tag (`.` entry, runtime-neutral — never imports node-only code), `validateLqTemplate`, `interleave`, `LqResult<Output>` (`Queryable \| WriteOnlyQueryable`, one content-independent signature), `LqTag` (the tag signature, for ambient-global declarations), `constructLqWrite` (shared deferred write constructor used by the runtime tag and unanalyzable-fallback paths), `writeOptions`. |
 | `src/parser.ts` | Shared lexer: clause splitter, `ParsedClause` / `ParsedQuery`, `LqSyntaxError(clauseIndex, clauseKind, fragment, message)`. Placeholder-aware (`\0{i}\0` markers); string/template literals masked so scanning never splits inside them. Write heads: `update <v> in ${target}`, `delete <v> in ${target}`, `insert in ${target} [from <v> in ${source}]` (source-`from` merged via `mergeInsertSourceFrom`). |
-| `src/desugar.ts` | Validation + execution: `desugar(body, values)` → `DesugarPlan.run()`, structural `analyzeStructure` (provider/value-free, reads) + `analyzeWriteStructure` (provider-free, writes), `emitMethodCalls` (method-chain emission) + `emitWriteCall` (single-evaluation `constructLqWrite` emission). Errors are `lq: clause N (kind) …: \`fragment\``. |
-| `src/plugin.ts` | `./plugin` build plugin (node-only): `findLqTemplates`, `validateSource` / `validateSourceWithRanges` (fail builds with runtime-identical diagnostics, reads + writes), `compileBody` / `compileSource` (emit `from(…).where(…).select(…)` for analyzable reads, single-evaluation `constructLqWrite({…})` for analyzable writes, else fall back to the runtime tag), `lqPlugin({ mode: 'validate-only' \| 'compile', tag })`. |
+| `src/emit.ts` | `./emit` parser-free emit helpers (runtime-neutral — no `acorn`/parser/desugar imports): `assertLqWriteTarget` / `assertLqReadableSource` / `readLqEmitSource` / `readLqEmitMergeSource` guards + `constructLqEmitWrite` lazy write command. Compiled output imports only this + `@linq.ts/core`. |
+| `src/desugar.ts` | Validation + execution: `desugar(body, values)` → `DesugarPlan.run()`, structural `analyzeStructure` (provider/value-free, reads) + `analyzeWriteStructure` (provider-free, writes), `emitMethodCalls` (method-chain emission) + `emitWriteCall` (parser-free direct-verb write emission via `./emit`). Errors are `lq: clause N (kind) …: \`fragment\``. |
+| `src/plugin.ts` | `./plugin` build plugin (node-only): `findLqTemplates`, `validateSource` / `validateSourceWithRanges` (fail builds with runtime-identical diagnostics, reads + writes), `compileBody` / `compileSource` (emit `from(…).where(…).select(…)` for analyzable reads, direct-verb `@linq.ts/lq/emit` calls for analyzable writes, else fall back to the runtime tag), `lqPlugin({ mode: 'validate-only' \| 'compile', tag })`. |
 | `src/grammar-def.ts` | Single source of truth: `GRAMMAR_DEF` (clauses / contextual / directions / expressions), `LQ_VERSION`. Add a keyword here, regenerate artifacts. |
 | `src/grammars.ts` | `./grammars` pure builders: `expressionRules()` (ordered tokenizer: strings → placeholders → calls → keywords → members → constants → numbers → operators → punctuation), `getTextMateGrammar()` / `getMonarchDef()` / `getTreeSitterRules()`. |
 | `src/keywords.ts` | Granular keyword re-exports (`CLAUSE_KEYWORDS`, `JOIN_SUB_KEYWORDS`, `GROUP_SUB_KEYWORDS`, `ORDER_DIRECTIONS`, `INTO_KEYWORD`, `DEFAULT_IF_EMPTY`). |
@@ -124,3 +125,9 @@ join sources, group-key references other than `g.key` (those need `HAVING`).
 Highlighting + diagnostics come from the same `grammar-def.ts` + parser: see
 [`apps/editors`](../../apps/editors/README.md) (`linq-ts.lq`, TextMate + semantic tokens
 + TS Server diagnostics via `validateSourceWithRanges`).
+
+## Build skill
+
+Agent-consumable doc for wiring the plugin, declaring `lq` as a global, and
+the fake-sync pattern over `@linq.ts/core/sync`: see
+[`skills/build/SKILL.md`](./skills/build/SKILL.md) (ships with this package).

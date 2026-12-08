@@ -51,7 +51,7 @@ export interface LqCompiledTemplate {
 	end: number
 	code: string
 	map: { version: 3; sources: string[]; mappings: string }
-	/** True when the emission is a `constructLqWrite` write call (needs the helper import). */
+	/** True when the emission is a parser-free `lq/emit` write call (needs the helper import). */
 	write: boolean
 }
 
@@ -66,12 +66,18 @@ function escapeTag(tag: string): string {
 }
 
 // Matches `<tag>`, `<tag> `, and `<tag><...>` (generic call, e.g. `lq<Row>`)
-// before the template backtick. The generics body is validated as balanced
-// `<>` brackets; failure to parse it falls back to treating the backtick as
-// the template start is NOT done — an unbalanced `<` means no template.
+// before the template backtick — but never inside a word, member access, or
+// comment. Without the boundary guard, prose like "a `lq` command" or
+// "`@linq.ts/lq` runtime import" matches `lq` + backtick and the "template"
+// scan swallows real code up to the next backtick (misleading diagnostics).
+// Allowed opener shapes: start-of-file, or a preceding char that cannot
+// continue an identifier/member/comment token.
 function templateOpenRe(tag: string): RegExp {
 	const bt = String.fromCharCode(96)
-	return new RegExp(`${escapeTag(tag)}(?=\\s*(?:<[^${bt}]*>)?\\s*${bt})`, 'g')
+	return new RegExp(
+		`(?<![A-Za-z0-9_$.@/\`*-])${escapeTag(tag)}(?=\\s*(?:<[^${bt}]*>)?\\s*${bt})`,
+		'g'
+	)
 }
 
 function skipGenerics(source: string, i: number): number {
@@ -145,6 +151,12 @@ export function findLqTemplates(
  * (`constructLqWrite` re-validates kinds at construction).
  */
 function validateBody(body: string): void {
+	// NOTE: validation MUST use `markSourcePlaceholders` (sentinel markers
+	// `\0N\0`), not `splitPlaceholders` (`\0{i}\0` with braces): clause
+	// splitting skips NUL spans, so only the sentinel form keeps
+	// `from s in ${src}` inside one `from` clause. The brace form splits the
+	// head at the wrong place and mis-reports the error (e.g. scalar-select
+	// writes surface the generic "must start with …" head error).
 	const { marked, count } = markSourcePlaceholders(body)
 	const parsed = parseLqBody(marked, count)
 	const head = parsed.clauses[0]
@@ -193,13 +205,24 @@ function stubWriteTarget(): unknown {
 	return new StubTable(MemStore.instance)
 }
 
+/** Check a write template body end-to-end (shape + expression validation).
+ * Throws the SAME diagnostic the runtime tag throws (never the generic
+ * "must start with …" head error): `analyzeWriteStructure` returning null
+ * means the shape itself is invalid, so run full validation with numeric
+ * stubs to surface the real clause-level cause.
+ */
+function throwWriteDiagnostic(marked: string, count: number): never {
+	const stubs: unknown[] = Array.from({ length: count }, () => 0)
+	validateWriteTemplate(marked, stubs)
+	throw new Error('unreachable: validateWriteTemplate must throw for invalid writes')
+}
+
 function validateWriteBody(marked: string, count: number): void {
 	const analysis = analyzeWriteStructure(marked, count)
 	if (!analysis) {
-		// Fall through to full validation for exact runtime diagnostics:
-		// numeric stubs fail the same placeholder/type checks as the runtime.
-		const stubs: unknown[] = Array.from({ length: count }, () => 0)
-		validateWriteTemplate(marked, stubs)
+		// Shape itself is invalid (e.g. scalar `select e`): surface the real
+		// clause-level diagnostic, not the generic head error.
+		throwWriteDiagnostic(marked, count)
 		return
 	}
 	const stubs: unknown[] = Array.from({ length: count }, () => 0)
@@ -238,22 +261,26 @@ export function validateSourceWithRanges(
 }
 
 /**
- * Compile one template body to its method-call chain (reads) or shared
- * write-constructor call (writes), or null when it is not statically
- * analyzable (falls back to the runtime tag). Shares the `analyzeStructure` /
+ * Compile one template body to its method-call chain (reads) or direct-verb
+ * write call (writes), or null when it is not statically analyzable (falls
+ * back to the runtime tag). Shares the `analyzeStructure` /
  * `analyzeWriteStructure` gates with validation, so anything that compiles
  * also validates and vice versa.
  *
- * Write emission uses the shared `constructLqWrite` helper: every referenced
+ * Write emission uses the parser-free `lq/emit` helpers: every referenced
  * placeholder expression (target, insertion source, AND value placeholders
  * in where/select fragments) is spliced verbatim and evaluated once at
- * construction into the carried values array (like the runtime tag),
- * fragment lambdas stay deferred, and the same target / source guards run
- * at construction and execution. Unsupported emission shapes (non-primitive
- * value checks, dynamic-source failures) fall back to the runtime tag.
+ * construction (like the runtime tag), while guards run at execution.
+ * Unsupported emission shapes (non-primitive value checks, dynamic-source
+ * failures) fall back to the runtime tag.
  */
 export function compileBody(body: string): string | null {
-	const { marked, exprs } = splitPlaceholders(body)
+	// NOTE: structural analysis needs the sentinel-marked form
+	// (`markSourcePlaceholders`), NOT `splitPlaceholders`' brace form — see
+	// `validateBody`'s note. `emit*` splices the verbatim `exprs`, so only
+	// the analysis input differs.
+	const { exprs } = splitPlaceholders(body)
+	const { marked } = markSourcePlaceholders(body)
 	const writeAnalysis = analyzeWriteStructure(marked, exprs.length)
 	if (writeAnalysis) {
 		try {
@@ -288,13 +315,13 @@ function analysisPlaceholders(analysis: LqAnalysis, count: number): unknown[] {
 }
 
 /** Compile every statically analyzable template in `source`. Write emissions
- * carry `write: true` so the transform can splice the shared-helper import. */
+ * reference the `lq/emit` helpers, so the transform splices that import. */
 export function compileSource(source: string, id: string, tag = 'lq'): LqCompiledTemplate[] {
 	const out: LqCompiledTemplate[] = []
 	for (const t of findLqTemplates(source, tag)) {
 		const chain = compileBody(t.body)
 		if (chain === null) continue
-		const { marked } = splitPlaceholders(t.body)
+		const { marked } = markSourcePlaceholders(t.body)
 		const head = parseLqBody(marked, 0).clauses[0]
 		const write =
 			head !== undefined &&
@@ -333,13 +360,22 @@ export function lqPlugin(options: LqPluginOptions = {}): {
 					const c = compiled[k]
 					result = result.slice(0, c.start) + c.code + result.slice(c.end)
 				}
-				// Write emissions call the shared helper: splice a guarded
+				// Write emissions call the `lq/emit` helpers: splice a guarded
 				// import so emitted files keep working without hand edits.
 				// Probe the *transformed* result for an existing helper import
 				// (not the pre-transform source: the old template text is gone).
-				if (compiled.some((c) => c.write) && !/constructLqWrite/.test(result)) {
+				// Source-driven writes also need `from` (@linq.ts/core) to wrap
+				// plain-iterable sources; it is guarded the same way.
+				if (compiled.some((c) => c.write) && !/__lqEmit/.test(result)) {
 					const anchor = result.match(/^\s*import[^\n]*\n/)
-					const stmt = `import { constructLqWrite } from '@linq.ts/lq';\n`
+					const stmt = `import * as __lqEmit from '@linq.ts/lq/emit';\nconst __emit = __lqEmit;\n`
+					result = anchor
+						? result.slice(0, anchor[0].length) + stmt + result.slice(anchor[0].length)
+						: stmt + result
+				}
+				if (/__from\(/.test(result) && !/from ['"]@linq\.ts\/core['"]/.test(result)) {
+					const anchor = result.match(/^\s*import[^\n]*\n/)
+					const stmt = `import { from as __from } from '@linq.ts/core';\n`
 					result = anchor
 						? result.slice(0, anchor[0].length) + stmt + result.slice(anchor[0].length)
 						: stmt + result
