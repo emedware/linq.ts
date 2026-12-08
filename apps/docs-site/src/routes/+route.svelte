@@ -145,6 +145,7 @@
 		{
 			title: 'LQ DSL',
 			links: [
+				{ href: '/playground', label: 'Playground' },
 				{ href: '/lq/syntax', label: 'LQ syntax' },
 				{ href: '/lq/join-group', label: 'Joins & grouping' },
 				{ href: '/lq/expressions', label: 'Expression language' },

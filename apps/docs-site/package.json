@@ -17,11 +17,25 @@
     "package": "swelte package"
   },
   "dependencies": {
+    "@linq.ts/core": "workspace:*",
+    "@linq.ts/idb": "workspace:*",
+    "@linq.ts/knex": "workspace:*",
+    "@linq.ts/lq": "workspace:*",
     "@swelte/core": "^0.2.0",
     "@swelte/ssr-qjs": "^0.2.1",
+    "acorn": "^8.19.0",
+    "knex": "^3.3.0",
+    "prettier": "^3.6.2",
+    "sql-formatter": "^15.4.6",
     "svelte": "^5.0.0"
   },
   "devDependencies": {
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
+    "@lezer/highlight": "^1.2.0",
+    "codemirror": "^6.0.2",
     "@sveltejs/vite-plugin-svelte": "^5.0.0",
     "@swelte/vvm": "^0.2.0",
     "@tailwindcss/vite": "^4.0.0",

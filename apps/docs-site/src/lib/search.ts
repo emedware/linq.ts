@@ -20,9 +20,10 @@ export const searchIndex: SearchEntry[] = [
 	},
 	{
 		href: '/coming-from-linq',
-	label: 'Coming from LINQ',
-	group: 'Start',
-	keywords: 'csharp c# linq differences partial predicates cud writes receiver projection comparison versus',
+		label: 'Coming from LINQ',
+		group: 'Start',
+		keywords:
+			'csharp c# linq differences partial predicates cud writes receiver projection comparison versus',
 	},
 	{
 		href: '/install',
@@ -94,7 +95,8 @@ export const searchIndex: SearchEntry[] = [
 		href: '/extension-kit',
 		label: 'Writing a provider',
 		group: 'Extension kit',
-		keywords: 'provider extension kit custom backend howto Queryable ATable AStore doExecute parsePredicate MemQueryable',
+		keywords:
+			'provider extension kit custom backend howto Queryable ATable AStore doExecute parsePredicate MemQueryable',
 	},
 	{
 		href: '/knex/provider',
@@ -144,6 +146,13 @@ export const searchIndex: SearchEntry[] = [
 		group: 'IndexedDB',
 		keywords:
 			'idb writes store execute readwrite insert update delete upsert mergeFrom transaction commit rollback',
+	},
+	{
+		href: '/playground',
+		label: 'Playground',
+		group: 'LQ DSL',
+		keywords:
+			'playground try live lq js sql rows idb plan compile toSQL sample filter join group interactive editor',
 	},
 	{
 		href: '/lq/syntax',

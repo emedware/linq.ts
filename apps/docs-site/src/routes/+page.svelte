@@ -12,9 +12,9 @@
 			<h1 class="text-5xl font-bold">linq.ts</h1>
 			<p class="py-6 text-lg opacity-80">
 				A LINQ-based ORM — one composable API over in-memory rows, SQL, and the browser, with CUD
-				writes. Sugared <code>lq</code> comprehensions compile to the same fluent calls — write
-				the query once, run it against arrays with <code>@linq.ts/core</code>, against
-				Postgres/SQLite with <code>@linq.ts/knex</code>, against IndexedDB with
+				writes. Sugared <code>lq</code> comprehensions compile to the same fluent calls — write the
+				query once, run it against arrays with <code>@linq.ts/core</code>, against Postgres/SQLite
+				with <code>@linq.ts/knex</code>, against IndexedDB with
 				<code>@linq.ts/idb</code>, or spell it as a comprehension with
 				<code>@linq.ts/lq</code>.
 			</p>
@@ -32,8 +32,7 @@
 		<div class="card-body">
 			<h2 class="card-title">In-memory</h2>
 			<p class="opacity-70 text-sm">
-				Deferred pipelines over <code>from</code> roots — value-equality set ops, sync + async
-				terminals.
+				Deferred pipelines over <code>from</code> roots — value-equality set ops, sync + async terminals.
 			</p>
 			<div class="card-actions justify-end">
 				<a href="/core/filtering" class="btn btn-sm">Core</a>
@@ -69,7 +68,7 @@
 				Sugared comprehension syntax, compiled to the same fluent calls — no second execution path.
 			</p>
 			<div class="card-actions justify-end">
-				<a href="/lq/syntax" class="btn btn-sm">LQ</a>
+				<a href="/playground" class="btn btn-sm">LQ</a>
 			</div>
 		</div>
 	</div>

@@ -9,7 +9,6 @@
 ### Docs
 
 - playground
-- extension kit in docs: howto create a provider
 
 ## Whenever
 
@@ -19,6 +18,26 @@
 - graphql provider? other providers?
 - review EFlight
 - find a way to give whole predicates in placeholders ?
+
+## lq concerns
+
+((__base) =>
+  (__base !== null &&
+  typeof __base === "object" &&
+  typeof __base.where === "function" &&
+  typeof __base.select === "function"
+    ? __base
+    : from(__base)
+  ).join(
+    departments,
+    (u) => u.department,
+    (d) => d.name,
+    (u, d) => ({ user: u.name, dept: d.name }),
+  ))(users);
+  
+1- check if `from` needed also for join
+2- make sure `from` is available when bundling
+3- all this noisy check could be in a small lq-build-common
 
 ## lq fallbacks (compile coverage: what stays on the runtime tag)
 
