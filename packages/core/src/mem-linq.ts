@@ -1,3 +1,5 @@
+import { resolveCrossSourceJoin } from './join-seam'
+import { normalizeJoinMode } from './join-spec'
 import type { LxValue } from './lx-types'
 import {
 	asPredicate,
@@ -8,7 +10,6 @@ import {
 	compareBy,
 	InvalidOperationException,
 	type IterableRoot,
-	type JoinKind,
 	normalizeOptionalPredicate,
 	normalizeRequiredPredicate,
 	type Ordering,
@@ -205,6 +206,26 @@ function isAsyncQueryable<Entry>(other: unknown): other is Queryable<Entry> {
 		typeof (other as Queryable<Entry>).toArray === 'function' &&
 		typeof (other as Iterable<Entry>)[Symbol.iterator] !== 'function'
 	)
+}
+
+/** Whether the inner side shares this memory root's owner (same-context → native). */
+function isSameMemOwner(outer: { owner: object }, inner: unknown): boolean {
+	const owner = (inner as { owner?: unknown }).owner
+	// Raw arrays/iterables carry no owner: same-context by definition (no
+	// separate provider to read from).
+	if (owner === undefined) return true
+	return owner === outer.owner
+}
+
+/** Store-layer policies for a memory outer (singleton store + owner token). */
+function memPoliciesOf(outer: { owner: object }): {
+	owner: object
+	policy: import('./join-spec').JoinAcrossPolicy | undefined
+}[] {
+	const rec = outer.owner as {
+		joinAcrossPolicy?: import('./join-spec').JoinAcrossPolicy
+	}
+	return [{ owner: outer.owner, policy: rec?.joinAcrossPolicy }]
 }
 
 function toRows<Entry>(other: SyncQueryable<Entry> | IterableRoot<Entry>): Entry[] {
@@ -698,9 +719,10 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 		outerKey: (entry: Entry) => Key,
 		innerKey: (inner: Inner) => Key,
 		result: (outer: Entry, inner: Inner | null) => Result,
-		mode: JoinKind = 'inner'
+		modeOrOptions?: import('./join-spec').JoinMode
 	): SyncQueryable<Result> {
 		assertReadableQueryable(inner, 'join')
+		const { mode: kind } = normalizeJoinMode(modeOrOptions)
 		const self = this
 		function* joined(): Generator<Result> {
 			const innerRows = toRows(inner)
@@ -715,7 +737,7 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 				const ms = index.get(stableKey(outerKey(o))) ?? []
 				if (ms.length > 0) {
 					for (const m of ms) yield result(o, m)
-				} else if (mode === 'left') yield result(o, null)
+				} else if (kind === 'left') yield result(o, null)
 			}
 		}
 		return new DirectQueryable<Result>(joined(), [], this.owner)
@@ -1164,9 +1186,21 @@ export class MemQueryable<Entry> implements Queryable<Entry> {
 		ok: (entry: Entry) => Key,
 		ik: (inner: Inner) => Key,
 		r: (outer: Entry, inner: Inner | null) => Result,
-		mode: JoinKind = 'inner'
+		modeOrOptions?: import('./join-spec').JoinMode
 	): Queryable<Result> {
 		assertReadableQueryable(inner, 'join')
+		const { mode } = normalizeJoinMode(modeOrOptions)
+		if (!isSameMemOwner(this, inner)) {
+			return resolveCrossSourceJoin<Entry, Inner, Key, Result>({
+				outer: this,
+				innerSource: inner,
+				outerKey: ok,
+				innerKey: ik,
+				project: r,
+				modeOrOptions,
+				storePolicies: memPoliciesOf(this),
+			})
+		}
 		if (isSyncQueryable(inner))
 			return new MemQueryable<Result>(
 				(this.directSource as DirectQueryable<Entry>).join(

@@ -1,6 +1,14 @@
+// Transparent-join-across entry is intentionally NOT in the default bundle.
+// See `src/join-across-entry.ts` (config-only public surface).
 export * from './bound-table'
+export * from './cross-join'
 export * from './cud'
-export * from './join-across'
+export * from './join-seam'
+// Runner-free: `join-across` value exports are intentionally NOT re-exported
+// here (transparent-join-across 2.2). Provide consumers reach cross-source
+// joins through transparent `join()` only; the `@linq.ts/core/join-across`
+// entry installs the runner and exposes `configureJoinAcross`.
+export * from './join-spec'
 export * from './lx-types'
 export * from './mem'
 export type {

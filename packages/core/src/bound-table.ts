@@ -5,11 +5,20 @@ import { ATable } from './table'
 
 export class BoundTable<Entry extends object, Handle = unknown> extends ATable<Entry, Handle> {
 	readonly isTransactionBound = true as const
+	/**
+	 * Store policy snapshot taken at construction (i.e. at
+	 * `beginTransaction`): later mutations of the parent store policy do not
+	 * affect this transaction-bound root.
+	 */
+	readonly joinAcrossPolicySnapshot: import('./join-spec').JoinAcrossPolicy | undefined
 	constructor(
 		private base: ATable<Entry, Handle>,
 		private trx: Transaction<Handle>
 	) {
 		super()
+		this.joinAcrossPolicySnapshot = base.store.joinAcrossPolicy
+			? { ...base.store.joinAcrossPolicy }
+			: undefined
 	}
 	get handle(): Handle {
 		return this.base.handle

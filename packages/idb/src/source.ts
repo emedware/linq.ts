@@ -8,9 +8,9 @@ import {
 	elementAtOrDefaultImpl,
 	firstOrDefaultImpl,
 	type IterableRoot,
-	type JoinKind,
 	type LxValue,
 	lastOrDefaultImpl,
+	normalizeJoinMode,
 	normalizeOptionalPredicate,
 	normalizeRequiredPredicate,
 	type PipelineOp,
@@ -21,6 +21,7 @@ import {
 	partialToDbValue,
 	pipelineHandlers,
 	type Queryable,
+	resolveCrossSourceJoin,
 	type SyncQueryable,
 	singleOrDefaultImpl,
 	stableKey,
@@ -521,13 +522,25 @@ export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 		outerKey: (entry: Entry) => Key,
 		innerKey: (inner: Inner) => Key,
 		result: (outer: Entry, inner: Inner | null) => Result,
-		mode: JoinKind = 'inner'
+		modeOrOptions?: import('@linq.ts/core/provide').JoinMode
 	): Queryable<Result> {
 		assertReadableQueryable(inner, 'join')
 		if (typeof inner === 'string')
 			throw new Error(
 				'IndexedDB join by store name is not supported: pass a Queryable, an Iterable, or the rows from another store query first'
 			)
+		const { mode } = normalizeJoinMode(modeOrOptions)
+		if (isCrossOwnerAsync(this, inner)) {
+			return resolveCrossSourceJoin<Entry, Inner, Key, Result>({
+				outer: this,
+				innerSource: inner as Queryable<Inner>,
+				outerKey,
+				innerKey,
+				project: result,
+				modeOrOptions,
+				storePolicies: providerPoliciesOf(this),
+			})
+		}
 		return this.cloneAs<Result>([
 			...this.ops,
 			{
@@ -756,4 +769,24 @@ function compareValues2(a: unknown, b: unknown): number {
 	if (typeof a === 'number' && typeof b === 'number') return a < b ? -1 : 1
 	if (typeof a === 'string' && typeof b === 'string') return a < b ? -1 : a > b ? 1 : 0
 	return 0
+}
+
+/** Cross-owner async inner: a different provider's query (promise `toArray`, no sync iterator). */
+function isCrossOwnerAsync(outer: { owner: object }, inner: unknown): boolean {
+	if (inner == null || (typeof inner !== 'object' && typeof inner !== 'function')) return false
+	const rec = inner as { owner?: unknown; toArray?: unknown }
+	if (typeof rec.toArray !== 'function') return false
+	if (typeof (inner as Iterable<unknown>)[Symbol.iterator] === 'function') return false
+	return rec.owner !== undefined && rec.owner !== outer.owner
+}
+
+/** Store-layer policies for a deferred-pipeline outer (owner token carries the store policy). */
+function providerPoliciesOf(outer: { owner: object }): {
+	owner: object
+	policy: import('@linq.ts/core/provide').JoinAcrossPolicy | undefined
+}[] {
+	const rec = outer.owner as {
+		joinAcrossPolicy?: import('@linq.ts/core/provide').JoinAcrossPolicy
+	}
+	return [{ owner: outer.owner, policy: rec?.joinAcrossPolicy }]
 }

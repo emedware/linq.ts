@@ -9,6 +9,11 @@
 			"types": "./dist/index.d.ts",
 			"import": "./dist/index.js",
 			"require": "./dist/index.cjs"
+		},
+		"./join-across": {
+			"types": "./dist/knex-join-across.d.ts",
+			"import": "./dist/knex-join-across.js",
+			"require": "./dist/knex-join-across.cjs"
 		}
 	},
 	"scripts": {

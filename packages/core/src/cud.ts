@@ -99,7 +99,7 @@ export abstract class AExecutor<Handle = unknown, Async extends boolean = true> 
 	 * @param target - writable root (must share this executor's `owner`)
 	 * @param command - one of `insert`/`update`/`delete`/`upsert`/`mergeFrom`
 	 */
-	execute<Target, Source = any>(
+	execute<Target extends object, Source = any>(
 		target: WriteTarget<Target, Handle, Async>,
 		command: WriteCommand<NoInfer<Target>, Source>
 	): Await<Async, number> {
@@ -109,14 +109,14 @@ export abstract class AExecutor<Handle = unknown, Async extends boolean = true> 
 	/**
 	 * Run a write command, returning affected snapshots (clones, in source order for merges).
 	 */
-	executeReturning<Target, Source = any>(
+	executeReturning<Target extends object, Source = any>(
 		target: WriteTarget<Target, Handle, Async>,
 		command: WriteCommand<NoInfer<Target>, Source>
 	): Await<Async, readonly Target[]> {
 		this.check(target, command)
 		return this.doExecute(target, command, 'rows')
 	}
-	private check<Target, Source>(
+	private check<Target extends object, Source>(
 		target: WriteTarget<Target, Handle, Async>,
 		command: WriteCommand<Target, Source>
 	): void {
@@ -124,17 +124,17 @@ export abstract class AExecutor<Handle = unknown, Async extends boolean = true> 
 			throw new Error('Write target belongs to another CUD executor.')
 		assertWriteAllowed(command)
 	}
-	protected abstract doExecute<Target, Source = any>(
+	protected abstract doExecute<Target extends object, Source = any>(
 		target: WriteTarget<Target, Handle, Async>,
 		command: WriteCommand<Target, Source>,
 		result: 'count'
 	): Await<Async, number>
-	protected abstract doExecute<Target, Source = any>(
+	protected abstract doExecute<Target extends object, Source = any>(
 		target: WriteTarget<Target, Handle, Async>,
 		command: WriteCommand<Target, Source>,
 		result: 'rows'
 	): Await<Async, readonly Target[]>
-	protected abstract doExecute<Target, Source = any>(
+	protected abstract doExecute<Target extends object, Source = any>(
 		target: WriteTarget<Target, Handle, Async>,
 		command: WriteCommand<Target, Source>,
 		result: 'count' | 'rows'
@@ -175,7 +175,7 @@ export interface Transaction<Handle = unknown> extends AExecutor<Handle> {
 	 * @returns `Queryable` over the staged view (guarded: rejects after settlement)
 	 * @throws when the transaction is settled, or the target belongs to another executor
 	 */
-	query<Entry>(target: WriteTarget<Entry, Handle>): Queryable<Entry>
+	query<Entry extends object>(target: WriteTarget<Entry, Handle>): Queryable<Entry>
 }
 
 /**

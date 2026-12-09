@@ -23,6 +23,11 @@
       "types": "./dist/mem-cud.d.ts",
       "import": "./dist/mem-cud.js",
       "require": "./dist/mem-cud.cjs"
+    },
+    "./join-across": {
+      "types": "./dist/join-across-entry.d.ts",
+      "import": "./dist/join-across-entry.js",
+      "require": "./dist/join-across-entry.cjs"
     }
   },
   "sideEffects": false,

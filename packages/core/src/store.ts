@@ -17,6 +17,14 @@ export type TableMergeActions<Entry, Source> =
 	| { whenMatched?: (t: Entry, s: Source) => Partial<Entry>; whenNotMatched: (s: Source) => Entry }
 
 export abstract class AStore<Handle = unknown> extends AExecutor<Handle> {
+	/**
+	 * Optional per-store cross-source join policy (transparent-join-across
+	 * 2.1). Plain object, no methods — consulted between global defaults and
+	 * per-join requests. Transactions snapshot the parent value at
+	 * `beginTransaction` (see `BoundTable` overrides); mutating the store
+	 * policy mid-transaction does not affect in-flight transactions.
+	 */
+	joinAcrossPolicy?: import('./join-spec').JoinAcrossPolicy
 	abstract beginTransaction(): Promise<Transaction<Handle>>
 	abstract beginScopedTransaction(
 		targets: readonly WriteTarget<unknown, Handle>[]

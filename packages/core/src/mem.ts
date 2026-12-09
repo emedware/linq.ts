@@ -296,17 +296,17 @@ export class MemStore extends AStore<MemHandle> {
 		}
 		return Promise.resolve(new MemTransaction(this, this.owner))
 	}
-	protected async doExecute<Target, Source>(
+	protected async doExecute<Target extends object, Source>(
 		t: WriteTarget<Target, MemHandle>,
 		c: WriteCommand<Target, Source>,
 		r: 'count'
 	): Promise<number>
-	protected async doExecute<Target, Source>(
+	protected async doExecute<Target extends object, Source>(
 		t: WriteTarget<Target, MemHandle>,
 		c: WriteCommand<Target, Source>,
 		r: 'rows'
 	): Promise<readonly Target[]>
-	protected async doExecute<Target, Source>(
+	protected async doExecute<Target extends object, Source>(
 		target: WriteTarget<Target, MemHandle>,
 		command: WriteCommand<Target, Source>,
 		result: 'count' | 'rows'
@@ -366,7 +366,7 @@ export class MemTransaction extends AExecutor<MemHandle> implements Transaction<
 	 * @returns guarded `Queryable` over the staged copy (live rows untouched until `commit()`)
 	 * @throws when the transaction is settled, or the target belongs to another executor
 	 */
-	query<Entry>(target: WriteTarget<Entry, MemHandle>): Queryable<Entry> {
+	query<Entry extends object>(target: WriteTarget<Entry, MemHandle>): Queryable<Entry> {
 		if (this.settled) throw new Error('Transaction has already been committed or rolled back.')
 		if ((target as WriteTarget<Entry, MemHandle>).owner !== this.owner)
 			throw new Error('Write target belongs to another CUD executor.')
@@ -387,17 +387,17 @@ export class MemTransaction extends AExecutor<MemHandle> implements Transaction<
 		}
 		return copy
 	}
-	protected doExecute<Target, Source>(
+	protected doExecute<Target extends object, Source>(
 		t: WriteTarget<Target, MemHandle>,
 		c: WriteCommand<Target, Source>,
 		r: 'count'
 	): Promise<number>
-	protected doExecute<Target, Source>(
+	protected doExecute<Target extends object, Source>(
 		t: WriteTarget<Target, MemHandle>,
 		c: WriteCommand<Target, Source>,
 		r: 'rows'
 	): Promise<readonly Target[]>
-	protected async doExecute<Target, Source>(
+	protected async doExecute<Target extends object, Source>(
 		t: WriteTarget<Target, MemHandle>,
 		c: WriteCommand<Target, Source>,
 		r: 'count' | 'rows'

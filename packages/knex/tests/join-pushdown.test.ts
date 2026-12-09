@@ -1,6 +1,23 @@
-import { joinAcross, joinAcrossDetailed } from '@linq.ts/core/provide'
+import { joinAcross, joinAcrossDetailed } from '../../core/src/join-across'
+import '@linq.ts/knex/join-across'
 import { expect } from 'chai'
 import { clearQueries, executedQueries, provider, type User } from './provider'
+
+describe('joinAcross Knex pushdown behind the entry (3.3)', () => {
+	it('exposes fetch hooks only with the entry installed (idempotent patch)', async () => {
+		const { installKnexJoinPushdown } = await import('@linq.ts/knex/join-across')
+		// Already installed by this file's import — reinstall is a no-op.
+		expect(installKnexJoinPushdown()).to.equal(false)
+		// `from()` returns a KnexTable wrapping the queryable pipeline.
+		const table = provider.from<User>('users') as unknown as {
+			__query?: {
+				__joinPushdownKind?: (kind: 'scalar-keys' | 'inline') => boolean
+			}
+		}
+		expect(typeof table.__query?.__joinPushdownKind).to.equal('function')
+		expect(table.__query?.__joinPushdownKind?.('scalar-keys')).to.equal(true)
+	})
+})
 
 describe('joinAcross Knex scalar-keys pushdown', () => {
 	beforeEach(() => {
@@ -36,7 +53,7 @@ describe('joinAcross Knex scalar-keys pushdown', () => {
 			[{ department: 'HR' }],
 			(u) => u.department,
 			(d: { department: string }) => d.department,
-			(u, d) => u.name,
+			(u, _d) => u.name,
 			{ allowTransfer: true, knownInnerSize: 1 }
 		)
 		expect(detailed.strategy).to.equal('local')
@@ -51,7 +68,7 @@ describe('joinAcross Knex scalar-keys pushdown', () => {
 				[{ v: { nested: 1 } }],
 				(u) => u.department,
 				(d: { v: unknown }) => d.v,
-				(u, d) => u.name,
+				(u, _d) => u.name,
 				{ allowTransfer: true, knownInnerSize: 1, strategy: 'scalar-keys' }
 			)
 		} catch (e) {
@@ -68,7 +85,7 @@ describe('joinAcross Knex scalar-keys pushdown', () => {
 				[{ a: 1, b: 2 }],
 				(u) => [u.age, u.department],
 				(d: { a: number; b: number }) => [d.a, d.b],
-				(u, d) => u.name,
+				(u, _d) => u.name,
 				{ allowTransfer: true, knownInnerSize: 1, strategy: 'inline' }
 			)
 		} catch (e) {
@@ -77,7 +94,7 @@ describe('joinAcross Knex scalar-keys pushdown', () => {
 		expect((error as Error)?.message).to.match(/inline|paged|local/i)
 	})
 
-	it('4.1 strategy equivalence and transfer budgets (small-to-large, fan-out)', async () => {
+	it('strategy equivalence and transfer budgets (small-to-large, fan-out)', async () => {
 		// All three strategies return identical rows; metrics justify the
 		// automatic order (scalar-keys cheapest transfer, inline middle,
 		// local zero transfer but full reads). The recorded signal is
@@ -204,7 +221,7 @@ describe('joinAcross Knex scalar-keys pushdown', () => {
 			[{ department: 'HR' }],
 			(u) => u.department,
 			(d: { department: string }) => d.department,
-			(u, d) => u.name,
+			(u, _d) => u.name,
 			{
 				allowTransfer: true,
 				knownInnerSize: 1,

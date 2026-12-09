@@ -8,15 +8,7 @@ import type {
 	WriteTarget,
 } from './cud'
 import type { LxValue } from './lx-types'
-import type {
-	Await,
-	IterableRoot,
-	JoinKind,
-	Predicate,
-	Queryable,
-	SameFlavor,
-	SyncQueryable,
-} from './query'
+import type { Await, IterableRoot, Predicate, Queryable, SameFlavor, SyncQueryable } from './query'
 import type { AStore, TableDeleteOptions, TableMergeActions, TableUpdateOptions } from './store'
 import { installForwardingStubs } from './utils'
 
@@ -82,18 +74,18 @@ export abstract class ATableBase<Entry, Handle, Async extends boolean = true>
 		return this.executor.supportsWriteReturning()
 	}
 	executeCommand<S>(command: WriteCommand<NoInfer<Entry>, S>): Await<Async, number> {
-		return this.executor.execute<Entry, S>(
-			this as unknown as WriteTarget<Entry, Handle, Async>,
-			command
-		)
+		return this.executor.execute(
+			this as unknown as WriteTarget<Entry & object, Handle, Async>,
+			command as unknown as WriteCommand<NoInfer<Entry & object>, S>
+		) as Await<Async, number>
 	}
 	executeCommandReturning<S>(
 		command: WriteCommand<NoInfer<Entry>, S>
 	): Await<Async, readonly Entry[]> {
-		return this.executor.executeReturning<Entry, S>(
-			this as unknown as WriteTarget<Entry, Handle, Async>,
-			command
-		)
+		return this.executor.executeReturning(
+			this as unknown as WriteTarget<Entry & object, Handle, Async>,
+			command as unknown as WriteCommand<NoInfer<Entry & object>, S>
+		) as unknown as Await<Async, readonly Entry[]>
 	}
 	insert(rows: readonly Entry[]): Await<Async, number> {
 		return this.executeCommand({ kind: 'insert', rows })
@@ -263,7 +255,7 @@ export abstract class AQueryTable<Entry, Handle, Async extends boolean = true> e
 		ok: (e: Entry) => K,
 		ik: (x: I) => K,
 		r: (o: Entry, x: I | null) => R,
-		m?: JoinKind
+		m?: import('./join-spec').JoinMode
 	) => SameFlavor<Async, R>
 	declare groupBy: <K extends LxValue, R>(
 		k: (e: Entry) => K,
@@ -377,7 +369,7 @@ installForwardingStubs(
 		self.source() as unknown as Record<string, (...args: never[]) => unknown>
 )
 
-export abstract class ATable<Entry, Handle>
+export abstract class ATable<Entry = object, Handle = unknown>
 	extends AQueryTable<Entry, Handle, true>
 	implements Queryable<Entry>
 {

@@ -40,7 +40,7 @@ describe('joinAcross explicit cross-source execution', () => {
 			(o, i) => ({ id: o.id, v: i?.v ?? null }),
 			{
 				mode: 'left',
-				match: (o, i) => (o as { v?: number }).id !== 1 || (i as { v: number }).v !== 1,
+				match: (o, i) => (o as { id: number }).id !== 1 || (i as { v: number }).v !== 1,
 			}
 		)
 		// id=1 matches v=2 only (v=1 rejected); id=2 matches v=9.
@@ -76,7 +76,7 @@ describe('joinAcross explicit cross-source execution', () => {
 			inner,
 			(o) => [o.a, o.b],
 			(i) => [i.a, i.b],
-			(o, i) => i!.v
+			(_o, i) => i!.v
 		)
 		expect(rows).to.deep.equal(['x', 'y', 'x', 'y'])
 	})
@@ -88,7 +88,7 @@ describe('joinAcross explicit cross-source execution', () => {
 				[{ v: 1 }],
 				() => 1,
 				() => 1,
-				(o, i) => i
+				(_o, i) => i
 			)
 		).to.deep.equal([])
 		expect(
@@ -97,7 +97,7 @@ describe('joinAcross explicit cross-source execution', () => {
 				[],
 				() => 1,
 				() => 1,
-				(o, i) => i
+				(_o, i) => i
 			)
 		).to.deep.equal([])
 		expect(

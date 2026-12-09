@@ -26,9 +26,15 @@ import { codeHtml } from '#lib/snippets.gen.js'
 </div>
 
 <h2 class="text-2xl font-bold mt-8">Cross-source joins</h2>
-<p class="text-sm opacity-70 mt-2">Direct <code>join</code> stays inside one execution context. Across connections, use <code>joinAcross</code>: each remote runs on its own connection, transfer needs <code>allowTransfer</code>, and composite keys plus a range <code>match</code> push down as one bound inline relation where supported — otherwise the join evaluates locally within budgets.</p>
+<p class="text-sm opacity-70 mt-2">Direct <code>join</code> stays inside one execution context. Across connections, import <code>@linq.ts/core/join-across</code> once — the entry's only export is <code>configureJoinAcross</code> (global policy: transfer off by default) — and the same <code>join()</code> call resolves cross-context pairs at the first terminal: each remote runs on its own connection, transfer needs <code>allowTransfer</code> (global, per-store, or per-join), and composite keys plus a range <code>match</code> push down as one bound inline relation where supported — otherwise the join evaluates locally within budgets.</p>
 <div class="mt-2">
 <Code snippet={codeHtml['core-join-across']} />
+</div>
+
+<h2 class="text-2xl font-bold mt-8">Transparent cross-context joins</h2>
+<p class="text-sm opacity-70 mt-2">Import <code>@linq.ts/core/join-across</code> once and <code>join()</code> itself resolves cross-context pairs at the first terminal — no call-site migration. Without the import, cross-context <code>join()</code> throws before SQL and names the opt-in. Policy layers as global defaults (<code>configureJoinAcross</code>, transfer off) → per-store (<code>store.joinAcrossPolicy</code>, snapshotted at transaction start) → per-join trailing box (the only place sizes and <code>match</code> are accepted — the type checker rejects them above per-join).</p>
+<div class="mt-2">
+<Code snippet={codeHtml['core-join-transparent']} />
 </div>
 <DocsNav
 	next={{ href: '/core/set-ops', label: 'Set operations' }}

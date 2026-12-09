@@ -7,6 +7,7 @@
 // `./query` for consumers.
 
 export * from './bound-table'
+export * from './cross-join'
 export type {
 	AExecutor,
 	CUD,
@@ -17,26 +18,12 @@ export type {
 	WriteCommandSource,
 	WriteTarget,
 } from './cud'
-export type {
-	DestinationKeyShape,
-	JoinAcrossDetailed as JoinAcrossDetailedResult,
-	JoinAcrossInlineSpec,
-	JoinAcrossLimits,
-	JoinAcrossMetrics,
-	JoinAcrossOptions,
-	JoinAcrossSource,
-	JoinAcrossStrategyKind,
-	JoinPushdownCapable,
-	NormalizedJoinLimits,
-} from './join-across'
-export {
-	chooseJoinStrategy,
-	destinationKeyShapeOf,
-	estimateTransferBytes,
-	joinAcross,
-	joinAcrossDetailed,
-	pushdownCapableOf,
-} from './join-across'
+export * from './join-seam'
+export * from './join-spec'
+// NOTE: the join-across *runner* (`joinAcross`, `joinAcrossDetailed` and
+// friends) is unreachable except through `@linq.ts/core/join-across` —
+// transparent `join()` is the only execution path, configured with the
+// entry's `configureJoinAcross`. Import the subpath entry to enable it.
 export { MemStore, mem } from './mem'
 export type { SyncMemTable } from './mem-cud'
 export { DirectQueryable, empty, from, MemQueryable, range, repeat } from './mem-linq'

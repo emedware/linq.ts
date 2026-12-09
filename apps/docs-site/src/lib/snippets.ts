@@ -229,29 +229,53 @@ const rows = await users
 	},
 	'core-join-across': {
 		lang: 'ts',
-		code: `// cross-source join: independent reads + explicit transfer opt-in
-import { joinAcross } from '@linq.ts/core'
+		code: `// cross-source join: same join() call, independent reads + explicit transfer opt-in
+import '@linq.ts/core/join-across' // one additive import enables the runner
+import { configureJoinAcross } from '@linq.ts/core/join-across'
+
+configureJoinAcross({ allowTransfer: true }) // global default; per-store/per-join can narrow
 
 // array + remote, either orientation; remote + remote works too
-const rows = await joinAcross(
-	[{ id: 1, dept: 'HR' }],
-	hrDepts, // Knex queryable on its own connection
-	(u) => u.dept,
-	(d) => d.name,
-	(u, d) => ({ id: u.id, dept: d?.name ?? null }),
-	{ allowTransfer: true, knownInnerSize: 1 },
-)
+const rows = await from([{ id: 1, dept: 'HR' }])
+	.join(
+		hrDepts, // Knex queryable on its own connection
+		(u) => u.dept,
+		(d) => d.name,
+		(u, d) => ({ id: u.id, dept: d?.name ?? null }),
+		{ knownInnerSize: 1 }, // 5th arg: bare 'inner' | 'left' or this options box
+	)
+	.toArray()
 
 // composite keys and an extra range condition push down as one
 // bound inline relation where supported, else evaluate locally
-const senior = await joinAcross(
-	staff,
-	bands, // [{ dept, minAge }]
-	(u) => [u.age, u.dept],
-	(b) => [b.minAge, b.dept],
-	(u, b) => u.name,
-	{ allowTransfer: true, match: (u, b) => u.age >= b.minAge },
-)`,
+const senior = await from(staff)
+	.join(
+		bands, // [{ dept, minAge }]
+		(u) => [u.age, u.dept],
+		(b) => [b.minAge, b.dept],
+		(u, b) => u.name,
+		{ mode: 'inner', allowTransfer: true, match: (u, b) => (u as any).age >= (b as any).minAge },
+	)
+	.toArray()`,
+	},
+	'core-join-transparent': {
+		lang: 'ts',
+		code: `// transparent cross-context join: same call shape, policy layered
+// global -> store -> per-join; strategy chosen at first terminal
+import '@linq.ts/core/join-across' // one additive import enables the runner
+import { configureJoinAcross } from '@linq.ts/core/join-across'
+
+configureJoinAcross({ allowTransfer: true }) // global default; store.joinAcrossPolicy overrides per store
+
+const rows = await users
+	.join(
+		hrDepts, // Knex queryable on another connection
+		(u) => u.deptId,
+		(d) => d.id,
+		(u, d) => ({ user: u.name, dept: d?.name ?? null }),
+		{ mode: 'left', knownInnerSize: 3 } // per-join box: mode + sizes + match live here
+	)
+	.toArray()`,
 	},
 	'core-setops': {
 		lang: 'ts',

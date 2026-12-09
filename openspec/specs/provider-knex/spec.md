@@ -41,3 +41,14 @@ Knex SHALL advertise cross-source pushdown only for supported dialects and query
 #### Scenario: Unsupported SQL shape
 - **WHEN** a dialect cannot bind the required relation or preserve its input semantics
 - **THEN** the strategy is unavailable and execution follows the bounded fallback.
+
+### Requirement: Pushdown behind the join-across entry
+Knex SHALL expose bound scalar-membership fetches and inline-relation capability probes only when the join-across entry is imported. The default provider bundle SHALL contain no pushdown machinery; same-context native joins are unaffected.
+
+#### Scenario: Default bundle has no pushdown
+- **WHEN** the join-across entry is not imported
+- **THEN** the Knex queryable exposes no cross-source fetch hooks and cross-context joins throw the stub error.
+
+#### Scenario: Pushdown active after import
+- **WHEN** the join-across entry is imported and a small transfer side fits policy
+- **THEN** the destination fetches matching candidates with bound keys within dialect binding limits.

@@ -363,7 +363,7 @@ interface QueryableShape<Entry, Async extends boolean, Self> {
 		outerKey: (entry: Entry) => Key,
 		innerKey: (inner: Inner) => Key,
 		result: (outer: Entry, inner: Inner | null) => Result,
-		mode?: JoinKind
+		mode?: import('./join-spec').JoinMode
 	): SameFlavor<Async, Result>
 	groupBy<Key extends LxValue, Result>(
 		keySelector: (entry: Entry) => Key,

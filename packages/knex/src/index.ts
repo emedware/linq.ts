@@ -12,8 +12,8 @@ import {
 	DbOperator,
 	type DbValue,
 	DbVariable,
+	DeferredCrossJoin,
 	DirectQueryable,
-	destinationKeyShapeOf,
 	elementAtOrDefaultImpl,
 	firstOrDefaultImpl,
 	guardScopedQuery,
@@ -24,6 +24,7 @@ import {
 	type LxValue,
 	lastOrDefaultImpl,
 	type Match,
+	normalizeJoinMode,
 	normalizeOptionalPredicate,
 	normalizeRequiredPredicate,
 	type Patch,
@@ -40,6 +41,7 @@ import {
 	parseValue,
 	type Queryable,
 	type QueryProvider,
+	resolveCrossSourceJoin,
 	type SyncQueryable,
 	singleOrDefaultImpl,
 	stableKey,
@@ -109,160 +111,6 @@ function isOuterRef(v: DbValue | DbObject<unknown>): boolean {
 	return true
 }
 
-/** Collect `__inner.<col>` transfer columns referenced by a match predicate. */
-function collectTransferColumns(node: DbValue | DbObject<unknown>): string[] {
-	const out: string[] = []
-	const walk = (current: DbValue | DbObject<unknown>): void => {
-		if (current instanceof DbVariable) {
-			if (current.name.startsWith('__inner.')) out.push(current.name.slice('__inner.'.length))
-			return
-		}
-		if (current instanceof DbOperator) {
-			for (const operand of current.operands) walk(operand as DbValue | DbObject<unknown>)
-		}
-	}
-	walk(node)
-	return [...new Set(out)]
-}
-/** Parse a key selector to a plain destination column for scalar pushdown. */
-function scalarShapeOf<Row>(
-	keySelector: (entry: Row) => unknown,
-	state: { skipCount: number; takeCount: number | null; distinctFlag: boolean }
-): { eligible: boolean; reason?: string; column?: string } {
-	if (state.skipCount !== 0 || state.takeCount !== null)
-		return {
-			eligible: false,
-			reason: 'paged destination preserves its page: key filter must apply before the limit',
-		}
-	if (state.distinctFlag)
-		return { eligible: false, reason: 'distinct destination changes the projected set' }
-	let parsed: unknown
-	try {
-		parsed = parseValue(keySelector as (entry: never) => unknown)
-	} catch (e) {
-		return { eligible: false, reason: `key selector not translatable: ${(e as Error).message}` }
-	}
-	if (parsed instanceof DbVariable && !parsed.name.startsWith('__'))
-		return { eligible: true, column: parsed.name }
-	return { eligible: false, reason: 'computed or composite keys need local join' }
-}
-
-/** Strip inline-CTE auxiliary columns (`__join_bound_cN`) from candidate rows. */
-function stripInlineAux(row: Record<string, unknown>): Record<string, unknown> {
-	const out: Record<string, unknown> = {}
-	for (const [key, value] of Object.entries(row)) {
-		if (!key.startsWith('__join_bound_c')) out[key] = value
-	}
-	return out
-}
-
-/** Compile one translatable match operator over aliased destination/bound refs. */
-function compileInlineMatch(
-	node: DbValue | DbObject<unknown>,
-	scope: { outerAlias: string; boundAlias: string },
-	transferKeyCols: string[],
-	extraCols: string[]
-): { text: string; bindings: unknown[] } {
-	const remap = (current: DbValue | DbObject<unknown>): DbValue | DbObject<unknown> => {
-		if (current instanceof DbVariable) {
-			if (current.name.startsWith('__outer.')) {
-				return new DbVariable(`${scope.outerAlias}.${current.name.slice('__outer.'.length)}`, {})
-			}
-			if (current.name.startsWith('__inner.')) {
-				const col = current.name.slice('__inner.'.length)
-				const keyIndex = transferKeyCols.indexOf(col)
-				const extraIndex = extraCols.indexOf(col)
-				const position = keyIndex >= 0 ? keyIndex : transferKeyCols.length + extraIndex
-				return new DbVariable(`${scope.boundAlias}.__join_bound_c${position}`, {})
-			}
-			return current
-		}
-		if (current instanceof DbOperator) {
-			return new DbOperator(
-				current.operator,
-				...(current.operands.map((o) =>
-					o instanceof DbObject ? remap(o) : remap(o as DbValue)
-				) as never[])
-			)
-		}
-		return current
-	}
-	const mapped = remap(node)
-	const expr = toKnexInlineExpr(mapped)
-	return expr
-}
-
-/** Minimal expression compiler for inline matches (identifiers already aliased). */
-function toKnexInlineExpr(node: DbValue | DbObject<unknown>): {
-	text: string
-	bindings: unknown[]
-} {
-	if (node instanceof DbVariable) {
-		const [alias, column] = node.name.split('.')
-		if (column === undefined) return { text: '??', bindings: [alias] }
-		return { text: '??.??', bindings: [alias, column] }
-	}
-	if (node instanceof DbAtom) return { text: '?', bindings: [node.value] }
-	if (node instanceof DbObject) throw new Error('match projects an object shape')
-	if (node instanceof DbOperator) {
-		const op = node.operator
-		if (op === '&&' || op === '||') {
-			const sep = op === '&&' ? ' and ' : ' or '
-			const parts = (node.operands as DbValue[]).map((o) => toKnexInlineExpr(o))
-			return {
-				text: `(${parts.map((p) => p.text).join(sep)})`,
-				bindings: parts.flatMap((p) => p.bindings),
-			}
-		}
-		if (['=', '!=', '<', '>', '<=', '>='].includes(op) && node.operands.length === 2) {
-			const [left, right] = (node.operands as DbValue[]).map((o) => toKnexInlineExpr(o))
-			if (
-				(right.text === '?' && right.bindings.length === 1 && right.bindings[0] === null) ||
-				(left.text === '?' && left.bindings.length === 1 && left.bindings[0] === null)
-			) {
-				const side = right.bindings[0] === null ? left : right
-				return { text: `${side.text} is null`, bindings: side.bindings }
-			}
-			return {
-				text: `${left.text} ${op} ${right.text}`,
-				bindings: [...left.bindings, ...right.bindings],
-			}
-		}
-		throw new Error(`match operator '${op}' is not translatable`)
-	}
-	throw new Error('unsupported match node')
-}
-
-/** Deduplicate scalar keys in first-seen order; reject nulls and non-scalars. */
-function dedupePushdownKeys(keys: unknown[]): unknown[] {
-	const seen = new Set<string>()
-	const out: unknown[] = []
-	for (const key of keys) {
-		if (key === null || key === undefined) continue
-		const t = typeof key
-		if (t !== 'number' && t !== 'string' && t !== 'boolean')
-			throw new Error(
-				`joinAcross scalar-keys needs scalar keys; got ${Array.isArray(key) ? 'array' : t}. Fallback to local.`
-			)
-		const hash = stableKeyOf(key)
-		if (seen.has(hash)) continue
-		seen.add(hash)
-		out.push(key)
-	}
-	return out
-}
-
-/** Max bound values per statement for the current dialect. */
-function batchLimitFor(dialect: string): number {
-	if (dialect.includes('sqlite')) return 999
-	if (dialect.includes('postgres') || dialect === 'pg') return 32767
-	if (dialect.includes('cockroach')) return 32767
-	if (dialect.includes('mysql') || dialect.includes('maria')) return 65535
-	if (dialect.includes('mssql')) return 2100
-	if (dialect.includes('oracle')) return 1000
-	return 999
-}
-
 function stableKeyOf(v: unknown): string {
 	if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'undefined'
 	if (Array.isArray(v)) return `[${v.map(stableKeyOf).join(',')}]`
@@ -278,7 +126,29 @@ function stableKeyOf(v: unknown): string {
 function isKnexQueryable<Entry>(other: unknown): other is KnexQueryable<Entry> {
 	return (other as unknown) instanceof KnexQueryable || (other as unknown) instanceof KnexTable
 }
-/** Unwrap a `KnexTable` to its backing queryable; pass anything else through. */
+/** A promise-returning queryable (async providers): `toArray` fn AND no sync iterator. */
+function isAsyncQueryable<Inner>(other: unknown): other is Queryable<Inner> {
+	return (
+		other != null &&
+		typeof (other as Queryable<Inner>).toArray === 'function' &&
+		typeof (other as Iterable<Inner>)[Symbol.iterator] !== 'function'
+	)
+}
+
+/** A deferred cross-source join root (transparent-join-across entry installed). */
+function isDeferredCrossJoin<Inner>(other: unknown): other is Iterable<Inner> {
+	return other instanceof DeferredCrossJoin
+}
+
+/** Materialize a cross-source sync inner side: `toArray()` when it has one, else spread. */
+async function materializeCrossRows<Inner>(inner: Iterable<Inner>): Promise<Inner[]> {
+	const maybe = (inner as { toArray?: unknown }).toArray
+	if (typeof maybe === 'function') {
+		const rows = await (maybe as () => Promise<Inner[]> | Inner[]).call(inner)
+		return Array.isArray(rows) ? rows : [...(rows as Iterable<Inner>)]
+	}
+	return [...inner]
+}
 function asKnexQuery<Entry>(source: unknown): KnexQueryable<Entry> | null {
 	if ((source as unknown) instanceof KnexTable)
 		return (source as unknown as KnexTable<Entry & object>)
@@ -350,303 +220,20 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		return this.knex
 	}
 	/**
-	 * Cross-source pushdown capability (manage-cross-source-joins 3.1/3.2).
-	 * Advertises `scalar-keys` when the destination shape is eligible (single
-	 * plain-column key, no paging boundary, no distinct) and `inline` for
-	 * composite/inline-joinable shapes on supported dialects (sqlite/postgres:
-	 * UNION ALL CTE over bound rows joined with null-safe equality).
+	 * Cross-source pushdown hooks (transparent-join-across 3.3).
+	 *
+	 * Installed by `@linq.ts/knex/join-across` via `installKnexJoinPushdown`
+	 * — absent from the default provider bundle. `joinAcross` strategy selection
+	 * probes `__joinPushdownKind` (missing hook → unsupported → local
+	 * fallback); same-context native joins never consult these members.
 	 */
-	__joinPushdownKind(kind: 'scalar-keys' | 'inline'): boolean {
-		const dialect = String(
-			(this.knex as unknown as { client?: { dialect?: string; config?: { client?: string } } })
-				.client?.dialect ??
-				(this.knex as unknown as { client?: { config?: { client?: string } } }).client?.config
-					?.client ??
-				''
-		).toLowerCase()
-		const supported =
-			dialect.includes('sqlite') ||
-			dialect.includes('postgres') ||
-			dialect === 'pg' ||
-			dialect.includes('pglite') ||
-			dialect.includes('cockroach')
-		if (!supported) return false
-		if (this.state.skipCount !== 0 || this.state.takeCount !== null) return false
-		if (this.state.distinctFlag) return false
-		if (kind === 'scalar-keys') return true
-		// Inline joins a bound relation on the destination: only the cloned
-		// single-table pipeline qualifies (no scalar projection mismatches the
-		// joined output shape, no set-op/composed query to preserve).
-		if (kind === 'inline') {
-			if ((this.state as unknown as { scalarMode?: boolean }).scalarMode === true) return false
-			return true
-		}
-		return false
-	}
-
-	/**
-	 * Bound scalar-membership fetch for `joinAcross` (3.1). Filters this
-	 * destination with bound keys in dialect-limited batches while preserving
-	 * its pipeline (filters/projection/ordering). Rejects paged/distinct
-	 * shapes (paging boundary), computed keys, incompatible keys, batch
-	 * overruns and empty fetches fall back via the thrown error.
-	 */
-	async __fetchByScalarKeys<Row>(
+	declare __joinPushdownKind: (kind: 'scalar-keys' | 'inline') => boolean
+	declare __fetchByScalarKeys: <Row>(
 		keys: unknown[],
 		keySelector: (entry: Row) => unknown,
 		options: { maxBatches: number; onBatch?: (size: number) => void }
-	): Promise<Row[]> {
-		const shape = scalarShapeOf(keySelector, this.state)
-		if (!shape.eligible)
-			throw new Error(`joinAcross scalar-keys unavailable: ${shape.reason}. Fallback to local.`)
-		const column = shape.column as string
-		const deduped = dedupePushdownKeys(keys)
-		if (deduped.length === 0) return []
-		const dialect = String(
-			(this.knex as unknown as { client?: { dialect?: string; config?: { client?: string } } })
-				.client?.dialect ??
-				(this.knex as unknown as { client?: { config?: { client?: string } } }).client?.config
-					?.client ??
-				''
-		).toLowerCase()
-		const perBatch = batchLimitFor(dialect)
-		const out: Row[] = []
-		let batches = 0
-		for (let i = 0; i < deduped.length; i += perBatch) {
-			batches++
-			if (batches > options.maxBatches)
-				throw new Error(
-					`joinAcross batches budget exceeded: more than ${options.maxBatches} batches (no partial result returned).`
-				)
-			options.onBatch?.(Math.min(perBatch, deduped.length - i))
-			const chunk = deduped.slice(i, i + perBatch)
-			const rows = await postProcessKnexQuery<Row>(
-				this.state.query.clone().whereIn(column, chunk as never[])
-			)
-			out.push(...rows)
-		}
-		return out
-	}
-
-	/**
-	 * Bound inline-relation fetch for `joinAcross` (3.2) — part 1: key shapes.
-	 */
-	async __fetchByInlineKeys<Row>(spec: JoinAcrossInlineSpec<Row>): Promise<Row[]> {
-		return this.fetchInlinePart1(spec)
-	}
-
-	private async fetchInlinePart1<Row>(spec: JoinAcrossInlineSpec<Row>): Promise<Row[]> {
-		const destShape = destinationKeyShapeOf(spec.destinationKey)
-		const transferShape = destinationKeyShapeOf(spec.transferKey)
-		if (destShape.kind === 'ineligible')
-			throw new Error(
-				`joinAcross inline unavailable: destination key not translatable (${destShape.reason}). Fallback to local.`
-			)
-		if (transferShape.kind === 'ineligible' || transferShape.kind === 'identity')
-			throw new Error(
-				'joinAcross inline unavailable: transfer key not translatable. Fallback to local.'
-			)
-		const destCols =
-			destShape.kind === 'scalar'
-				? [destShape.column]
-				: destShape.kind === 'composite'
-					? destShape.columns
-					: []
-		const transferCols =
-			transferShape.kind === 'scalar'
-				? [transferShape.column]
-				: transferShape.kind === 'composite'
-					? transferShape.columns
-					: []
-		if (destCols.length === 0 || destCols.length !== transferCols.length)
-			throw new Error('joinAcross inline unavailable: key shapes differ. Fallback to local.')
-		if (this.state.skipCount !== 0 || this.state.takeCount !== null)
-			throw new Error(
-				'joinAcross inline unavailable: paged destination preserves its page. Fallback to local.'
-			)
-		if (this.state.distinctFlag)
-			throw new Error('joinAcross inline unavailable: distinct destination. Fallback to local.')
-		if (spec.pushDirection === 'inner-dest' && spec.mode === 'left')
-			throw new Error(
-				'joinAcross inline unavailable: left join with inner destination needs local null-extension. Fallback to local.'
-			)
-		if (spec.rows.length === 0) return []
-		const rows = spec.rows as unknown as Record<string, unknown>[]
-		for (const row of rows) {
-			if (row === null || typeof row !== 'object')
-				throw new Error(
-					'joinAcross inline unavailable: transfer rows must be objects. Fallback to local.'
-				)
-			for (const c of transferCols) {
-				const value = row[c]
-				if (value === undefined)
-					throw new Error(
-						`joinAcross inline unavailable: key column '${c}' missing on transfer rows. Fallback to local.`
-					)
-				const vt = typeof value
-				if (value !== null && vt !== 'number' && vt !== 'string' && vt !== 'boolean')
-					throw new Error(
-						`joinAcross inline needs scalar keys; got ${Array.isArray(value) ? 'array' : vt}. Fallback to local.`
-					)
-			}
-		}
-		return this.fetchInlinePart2(spec, rows, destCols, transferCols)
-	}
-
-	private async fetchInlinePart2<Row>(
-		spec: JoinAcrossInlineSpec<Row>,
-		distinct: Record<string, unknown>[],
-		destCols: string[],
-		transferCols: string[]
-	): Promise<Row[]> {
-		const KNOWN_OPS = new Set(['=', '!=', '<', '>', '<=', '>=', '&&'])
-		let matchIr: DbValue | null = null
-		let extraCols: string[] = []
-		if (spec.match !== undefined) {
-			try {
-				matchIr = parseBinaryPredicate(spec.match)
-			} catch {
-				// Untranslatable match: keep keys-only SQL filtering; the caller
-				// re-applies the real predicate locally (superset guarantee).
-				matchIr = null
-			}
-			extraCols = collectTransferColumns(matchIr).filter((c) => !transferCols.includes(c))
-			for (const c of extraCols) {
-				for (const row of distinct) {
-					const value = row[c]
-					if (value === undefined)
-						throw new Error(
-							`joinAcross inline unavailable: match column '${c}' missing on transfer rows. Fallback to local.`
-						)
-					const vt = typeof value
-					if (value !== null && vt !== 'number' && vt !== 'string' && vt !== 'boolean')
-						throw new Error(
-							`joinAcross inline unavailable: match column '${c}' is not scalar. Fallback to local.`
-						)
-				}
-			}
-			const validate = (node: DbValue | DbObject<unknown>): void => {
-				if (node instanceof DbObject) throw new Error('match projects an object shape')
-				if (node instanceof DbVariable) {
-					if (node.name.startsWith('__outer.')) return
-					if (node.name.startsWith('__inner.')) {
-						const col = node.name.slice('__inner.'.length)
-						if (!transferCols.includes(col) && !extraCols.includes(col))
-							throw new Error(`match references unbound transfer column '${col}'`)
-						return
-					}
-					throw new Error(`match references '${node.name}'`)
-				}
-				if (node instanceof DbAtom) return
-				if (node instanceof DbOperator) {
-					if (!KNOWN_OPS.has(node.operator))
-						throw new Error(`match operator '${node.operator}' is not translatable`)
-					for (const operand of node.operands) validate(operand as DbValue)
-					return
-				}
-				throw new Error('unsupported match node')
-			}
-			try {
-				validate(matchIr)
-			} catch {
-				// Operator/shape not translatable: keys-only SQL + local refinement.
-				matchIr = null
-				extraCols = []
-			}
-		}
-		return this.fetchInlinePart3(spec, distinct, destCols, transferCols, extraCols, matchIr)
-	}
-
-	private async fetchInlinePart3<Row>(
-		spec: JoinAcrossInlineSpec<Row>,
-		allRows: Record<string, unknown>[],
-		destCols: string[],
-		transferCols: string[],
-		extraCols: string[],
-		matchIr: DbValue | null
-	): Promise<Row[]> {
-		const boundCols = [...transferCols, ...extraCols]
-		const seenBound = new Set<string>()
-		const distinct: Record<string, unknown>[] = []
-		for (const row of allRows) {
-			const tuple = boundCols.map((c) => (row[c] ?? null) as unknown)
-			for (const value of tuple) {
-				const vt = typeof value
-				if (value !== null && vt !== 'number' && vt !== 'string' && vt !== 'boolean')
-					throw new Error(
-						`joinAcross inline unavailable: match column is not scalar. Fallback to local.`
-					)
-			}
-			const hash = stableKeyOf(tuple)
-			if (seenBound.has(hash)) continue
-			seenBound.add(hash)
-			distinct.push(row)
-		}
-		if (distinct.length === 0) return []
-		const maxRowsPerStatement = Math.max(1, Math.floor(900 / Math.max(1, boundCols.length)))
-		const batches: Record<string, unknown>[][] = []
-		for (let i = 0; i < distinct.length; i += maxRowsPerStatement)
-			batches.push(distinct.slice(i, i + maxRowsPerStatement))
-		if (batches.length > spec.maxBatches)
-			throw new Error(
-				`joinAcross batches budget exceeded: more than ${spec.maxBatches} batches (no partial result returned).`
-			)
-		const boundName = '__join_bound'
-		const aliased = this.state.rootAlias
-		const out: Row[] = []
-		const seenDest = new Set<string>()
-		let used = 0
-		for (const batch of batches) {
-			used++
-			if (used > spec.maxBatches)
-				throw new Error(
-					`joinAcross batches budget exceeded: more than ${spec.maxBatches} batches (no partial result returned).`
-				)
-			const selects: string[] = []
-			const bindings: unknown[] = []
-			batch.forEach((row, rowIndex) => {
-				const values = boundCols.map((c) => (row[c] ?? null) as unknown)
-				const cols = values.map((_, colIndex) => `? as __join_bound_c${colIndex}`).join(', ')
-				selects.push(`select ${cols}`)
-				void rowIndex
-				bindings.push(...values)
-			})
-			const cteBody = selects.join(' union all ')
-			const base = this.state.query.clone()
-			const keyConds = destCols
-				.map(
-					(destCol, i) =>
-						`(${boundName}.__join_bound_c${i} = ${aliased}.${destCol} or (${boundName}.__join_bound_c${i} is null and ${aliased}.${destCol} is null))`
-				)
-				.join(' and ')
-			let matchSql = ''
-			let matchBindings: unknown[] = []
-			if (matchIr !== null) {
-				const remapped = compileInlineMatch(
-					matchIr,
-					{ outerAlias: aliased, boundAlias: boundName },
-					transferCols,
-					extraCols
-				)
-				matchSql = ` and (${remapped.text})`
-				matchBindings = remapped.bindings
-			}
-			const joinKind =
-				spec.mode === 'left' && spec.pushDirection === 'outer-dest' ? 'left join' : 'inner join'
-			const joinFragment = `${joinKind} (${cteBody}) as ${boundName} on ${keyConds}${matchSql}`
-			const joined = base.joinRaw(joinFragment, [...bindings, ...matchBindings] as never[])
-			const fetched = await postProcessKnexQuery<Row>(joined as unknown as Promise<Row[]>)
-			spec.onBatch?.(batch.length)
-			for (const row of fetched) {
-				const clean = stripInlineAux(row as unknown as Record<string, unknown>)
-				const hash = stableKeyOf(clean)
-				if (seenDest.has(hash)) continue
-				seenDest.add(hash)
-				out.push(clean as unknown as Row)
-			}
-		}
-		return out
-	}
+	) => Promise<Row[]>
+	declare __fetchByInlineKeys: <Row>(spec: JoinAcrossInlineSpec<Row>) => Promise<Row[]>
 
 	/** Whether this connection's dialect serves full returning snapshots. */
 	supportsWriteReturning(): boolean {
@@ -1411,12 +998,41 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		outerKey: (entry: Entry) => Key,
 		innerKey: (inner: Inner) => Key,
 		result: (outer: Entry, inner: Inner | null) => Result,
-		mode: JoinKind = 'inner'
+		modeOrOptions?: import('@linq.ts/core/provide').JoinMode
 	): Queryable<Result> {
 		assertReadableQueryable(inner, 'join')
+		const innerQ = asKnexQuery<Inner>(inner)
+		const { mode } = normalizeJoinMode(modeOrOptions)
+		// Cross-context Knex<->Knex (different client/transaction handle):
+		// transparent dispatch through the installed resolver (Task 3.2). The
+		// direct cross-context throw from `assertSameExecutionContext` is gone —
+		// it survives only as the stub error when no resolver is installed.
+		if (innerQ && innerQ.__knex !== this.knex) {
+			return resolveCrossSourceJoin<Entry, Inner, Key, Result>({
+				outer: this,
+				innerSource: innerQ,
+				outerKey,
+				innerKey,
+				project: result,
+				modeOrOptions,
+				storePolicies: this.collectStorePolicies(),
+			})
+		}
+		if (!innerQ && isAsyncQueryable<Inner>(inner)) {
+			return resolveCrossSourceJoin<Entry, Inner, Key, Result>({
+				outer: this,
+				innerSource: inner,
+				outerKey,
+				innerKey,
+				project: result,
+				modeOrOptions,
+				storePolicies: this.collectStorePolicies(),
+			})
+		}
 		assertSameExecutionContext(this.knex, inner, 'join')
 		let innerTable: string = ''
 		let innerSubquery: Knex.QueryBuilder | null = null
+		let syncInnerDeferred: Iterable<Inner> | null = null
 		if (typeof inner === 'string') innerTable = inner
 		else if (isKnexQueryable(inner)) {
 			const innerQ = asKnexQuery<Inner>(inner) as KnexQueryable<Inner>
@@ -1430,6 +1046,11 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 				// embed its built query as an aliased subquery.
 				innerSubquery = st.query.clone()
 			}
+		} else if (isDeferredCrossJoin<Inner>(inner)) {
+			// A deferred cross-source join root composes by materializing the
+			// already-resolved rows (single statement read of the outer;
+			// resolution ran at the inner's first terminal — this join's read).
+			syncInnerDeferred = inner
 		} else
 			throw new Error(
 				'Knex join of in-memory rows is not supported: pass a table name or a KnexQueryable over one table'
@@ -1439,6 +1060,23 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		// Wrap the grouped builder as `from(<grouped sql>) as <alias>` so the
 		// outer scope addresses the grouped rows. Non-grouped outers keep
 		// the existing builder path (byte-identical SQL).
+		// Deferred cross-source inner sides never reach SQL composition:
+		// pair client-side after one outer read.
+		if (syncInnerDeferred !== null) {
+			const captured = syncInnerDeferred
+			const runner = async (): Promise<Result[]> =>
+				this.applyClientJoin(
+					await this.materializeInputRows(),
+					await materializeCrossRows(captured),
+					outerKey,
+					innerKey,
+					result,
+					mode
+				)
+			return this.fromRowsClient(
+				runner as unknown as () => Promise<Entry[]>
+			) as unknown as Queryable<Result>
+		}
 		const outerNeedsWrap = this.state.query.toSQL().sql.toLowerCase().includes('group by')
 		const outerAlias = outerNeedsWrap ? `__sqo${this.state.subqueryCount}` : this.state.rootAlias
 		const outerBase: (query: Knex.QueryBuilder) => Knex.QueryBuilder = outerNeedsWrap
@@ -1489,6 +1127,64 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 	 * later operators see a single addressable row source instead of a raw
 	 * grouped/table builder. Used for grouped outers entering a join.
 	 */
+	/** Store-layer policies feeding transparent-join precedence (outer first). */
+	private collectStorePolicies(): {
+		owner: object
+		policy: import('@linq.ts/core/provide').JoinAcrossPolicy | undefined
+	}[] {
+		const seen = new Set<object>()
+		const out: {
+			owner: object
+			policy: import('@linq.ts/core/provide').JoinAcrossPolicy | undefined
+		}[] = []
+		const push = (
+			owner: unknown,
+			policy: import('@linq.ts/core/provide').JoinAcrossPolicy | undefined
+		): void => {
+			if (owner == null || (typeof owner !== 'object' && typeof owner !== 'function')) return
+			const token = owner as object
+			if (seen.has(token)) return
+			seen.add(token)
+			out.push({ owner: token, policy })
+		}
+		push(
+			this.owner,
+			(this.owner as { joinAcrossPolicy?: import('@linq.ts/core/provide').JoinAcrossPolicy })
+				.joinAcrossPolicy
+		)
+		const store = (this as { store?: unknown }).store as
+			| { joinAcrossPolicy?: import('@linq.ts/core/provide').JoinAcrossPolicy }
+			| undefined
+		push((this as { store?: unknown }).store, store?.joinAcrossPolicy)
+		return out
+	}
+
+	/** Pair outer rows with sync-memory inner rows in input-relative order (core key equality). */
+	private applyClientJoin<Inner, Key, Result>(
+		outerRows: Entry[],
+		innerRows: Inner[],
+		outerKey: (entry: Entry) => Key,
+		innerKey: (inner: Inner) => Key,
+		result: (outer: Entry, inner: Inner | null) => Result,
+		mode: JoinKind
+	): Result[] {
+		const index = new Map<string, Inner[]>()
+		for (const row of innerRows) {
+			const k = stableKey(innerKey(row))
+			const g = index.get(k) ?? []
+			g.push(row)
+			index.set(k, g)
+		}
+		const out: Result[] = []
+		for (const o of outerRows) {
+			const ms = index.get(stableKey(outerKey(o))) ?? []
+			if (ms.length > 0) {
+				for (const m of ms) out.push(result(o, m))
+			} else if (mode === 'left') out.push(result(o, null))
+		}
+		return out
+	}
+
 	private wrapSelfAsSubquery(alias: string): Knex.QueryBuilder {
 		const knex = this.knex as Knex
 		const built = this.state.query.toSQL()
@@ -1987,7 +1683,7 @@ class KnexClientRowsQueryable<T> implements Queryable<T> {
 		_b: (entry: T) => Key,
 		_c: (inner: Inner) => Key,
 		_d: (outer: T, inner: Inner | null) => Result,
-		_m?: JoinKind
+		_m?: import('@linq.ts/core/provide').JoinMode
 	): Queryable<Result> {
 		throw new Error(
 			'chained ops after a client-side set op are not supported on Knex: materialize with toArray() first'
@@ -2362,9 +2058,9 @@ export class KnexTable<Entry extends object> extends ATable<Entry, string> {
 		outerKey: (entry: Entry) => Key,
 		innerKey: (inner: Inner) => Key,
 		result: (outer: Entry, inner: Inner | null) => Result,
-		mode?: JoinKind
-	) => Queryable<Result> = (inner, outerKey, innerKey, result, mode) =>
-		this.query.join(inner, outerKey, innerKey, result, mode)
+		modeOrOptions?: import('@linq.ts/core/provide').JoinMode
+	) => Queryable<Result> = (inner, outerKey, innerKey, result, modeOrOptions) =>
+		this.query.join(inner, outerKey, innerKey, result, modeOrOptions)
 	override groupJoin: <Inner, Key, Result>(
 		inner: Queryable<Inner> | IterableRoot<Inner> | string,
 		outerKey: (entry: Entry) => Key,
