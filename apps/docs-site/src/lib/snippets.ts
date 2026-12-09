@@ -296,6 +296,7 @@ await staff.mergeFrom(newHires, (t, s) => t.id === s.id, {
 	'sync-writes': {
 		lang: 'ts',
 		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-cud' // one additive import restores sync writes
 
 const users = from(rows) // object array => SyncMemTable (sync verbs)
 users.update({ id: 1 }, { age: 12 }) // => 1, no promise; live array patched
@@ -666,7 +667,11 @@ export default {
 	input: 'src/main.ts',
 	output: [{ file: 'dist/bundle.js', format: 'es' }],
 	// flavor: 'sync' emits constructLqEmitWriteSync + __from (sync entry),
-	// so sync bundles never retain the async write class.
+	// so sync bundles never retain the async write class. emit-sync
+	// imports SyncWriteOnlyQueryable directly (no ctor param, no plugin
+	// splice); add the mem-cud side-effect import once in the app when
+	// sync writes must execute (see SKILL.md section 1);
+	// read templates emit no CUD import and bundle read-only.
 	plugins: [lqPlugin({ mode: 'compile', flavor: 'sync' })],
 }`,
 	},

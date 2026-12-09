@@ -61,7 +61,11 @@ await build({
   `__from` (guarded `@linq.ts/lq/emit-sync` + `@linq.ts/core/sync` imports)
   so sync bundles never retain the async write class (`WriteOnlyQueryable`,
   `MemQueryable`, promise machinery). Use `'sync'` for sync-bundle builds
-  like `fixtures/lq-sync`.
+  like `fixtures/lq-sync`. `emit-sync` imports `SyncWriteOnlyQueryable`
+  directly (no ctor param, no plugin splice) — add the hand-written
+  `import '@linq.ts/core/mem-cud'` side-effect once in the app when sync
+  writes must execute. Read templates emit no CUD import and bundle
+  read-only.
   Generic calls (`` lq<Row>`...` ``) work with any tag.
 
 Verify wiring with an invalid template: the build must fail naming the
@@ -113,6 +117,7 @@ calls over `@linq.ts/core/sync` roots. No async import, no promise in the path:
 
 ```ts
 import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-cud' // one additive import restores sync writes
 
 // Even numbers from one Set into another — one `lq` command:
 const source = new Set([1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ n })))
@@ -127,7 +132,9 @@ console.log([...target].map((r) => r.n)) // [2, 4, 6, 8]
 Notes:
 
 - `from(Set)` over object rows returns a writable `SyncMemTable` with sync
-  verbs; any other non-string iterable yields a read-only `SyncQueryable`.
+  verbs — but only with the `mem-cud` opt-in imported (hand-written, one
+  line, any file in the app). Without it, tables throw the opt-in error on
+  write; non-Array/Set iterables (generators etc.) are read-only either way.
 - Compiled writes are parser-free via direct-verb emission (no
   `constructLqWrite` import): placeholder expressions evaluate once at
   construction, guards run at execution, unanalyzable shapes fall back to

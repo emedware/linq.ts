@@ -914,7 +914,8 @@ function structuredCloneSafe<T>(v: T): T {
 }
 
 export class MemQueryable<Entry> implements Queryable<Entry> {
-	protected static fromDirect<Entry>(source: SyncQueryable<Entry>): MemQueryable<Entry> {
+	/** Wrap an existing sync pipeline without re-iterating (idempotent `from`). */
+	static fromDirect<Entry>(source: SyncQueryable<Entry>): MemQueryable<Entry> {
 		return new MemQueryable(source)
 	}
 	static from<Entry>(source: IterableRoot<Entry>, owner?: object): MemQueryable<Entry> {
@@ -1291,7 +1292,9 @@ export class MemQueryable<Entry> implements Queryable<Entry> {
  * Create a deferred in-memory query over any non-string iterable.
  * Nothing runs until a terminal (`toArray()`, `count()`, …).
  *
- * @param source - `Array`, `Set`, generator, or `SyncQueryable` (strings rejected)
+ * @param source - `Array`, `Set`, generator, `SyncQueryable`, or `Queryable` (strings rejected).
+ * Queryables pass through (no double-wrap) — async ones via promise-`toArray`,
+ * sync ones via their pipeline.
  * @returns lazy async-flavored `Queryable`
  * @throws when `source` is a string, nullish, or not iterable
  * @example
@@ -1299,8 +1302,22 @@ export class MemQueryable<Entry> implements Queryable<Entry> {
  * const rows = await from(users).where((u) => u.age > 25).toArray()
  * ```
  */
-export function from<Entry>(source: IterableRoot<Entry>): MemQueryable<Entry> {
+export function from<Entry>(
+	source: IterableRoot<Entry> | SyncQueryable<Entry> | Queryable<Entry>
+): MemQueryable<Entry> {
+	assertReadableQueryable(source, 'from')
+	if (isAsyncQueryableLike(source)) return source as MemQueryable<Entry>
+	if (isSyncQueryable(source)) return MemQueryable.fromDirect(source)
 	return MemQueryable.from(source)
+}
+
+/** Async-flavored queryable: promise `toArray` fn, no sync iterator. */
+function isAsyncQueryableLike<Entry>(source: unknown): source is Queryable<Entry> {
+	return (
+		source != null &&
+		typeof (source as Queryable<Entry>).toArray === 'function' &&
+		typeof (source as Iterable<Entry>)[Symbol.iterator] !== 'function'
+	)
 }
 function rangeIterable(start: number, count: number): Iterable<number> {
 	return {

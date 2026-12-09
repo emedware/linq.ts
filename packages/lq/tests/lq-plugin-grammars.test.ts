@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { from, mem } from '@linq.ts/core'
+import '@linq.ts/core/mem-cud'
 import { from as syncFrom } from '@linq.ts/core/sync'
 import { expect } from 'chai'
 import * as lqEmit from '../src/emit'
@@ -133,12 +134,13 @@ describe('lq-build-plugin', () => {
 		expect(code).to.not.include('constructLqWrite')
 		const rows = [{ id: 1, age: 20 }]
 		const t = mem.from(rows)
-		const execRun = new Function('t', 'id', '__emit', `return (${code as string})`) as (
+		const execRun = new Function('t', 'id', '__emit', '__from', `return (${code as string})`) as (
 			tt: unknown,
 			id: number,
-			e: typeof lqEmit
+			e: typeof lqEmit,
+			f: typeof from
 		) => { count: () => Promise<number> }
-		expect(await execRun(t, 1, lqEmit).count()).to.equal(1)
+		expect(await execRun(t, 1, lqEmit, from).count()).to.equal(1)
 		expect(rows).to.deep.equal([{ id: 1, age: 34 }])
 		const rowsR = [{ id: 1, age: 20 }]
 		const tR = mem.from(rowsR)
@@ -155,8 +157,14 @@ describe('lq-build-plugin', () => {
 			'mkTarget',
 			'mkId',
 			'__emit',
+			'__from',
 			`return (${code2.replace(/__v0: \(t\)/, '__v0: (mkTarget())').replace(/__v1: \(id\)/, '__v1: (mkId())')})`
-		) as (mt: () => unknown, mi: () => number, e: typeof lqEmit) => { count: () => Promise<number> }
+		) as (
+			mt: () => unknown,
+			mi: () => number,
+			e: typeof lqEmit,
+			f: typeof from
+		) => { count: () => Promise<number> }
 		const rows2 = [{ id: 1, age: 20 }]
 		const t2 = mem.from(rows2)
 		const compiled = counting(
@@ -168,7 +176,8 @@ describe('lq-build-plugin', () => {
 				idEvals++
 				return 1
 			},
-			lqEmit
+			lqEmit,
+			from
 		)
 		expect(targetEvals).to.equal(1)
 		expect(idEvals).to.equal(1)
@@ -187,9 +196,27 @@ describe('lq-build-plugin', () => {
 		) as { code: string }
 		expect(compiledFile.code).to.include('@linq.ts/lq/emit')
 		expect(compiledFile.code).to.not.include('constructLqWrite')
+		// Async flavor keeps the core barrel write path: no mem-cud splice.
+		expect(compiledFile.code).to.not.include('mem-cud')
+		// Sync flavor: no mem-cud splice either — `emit-sync` imports
+		// `SyncWriteOnlyQueryable` directly, and the opt-in is a hand-written
+		// side-effect import when the app needs sync writes.
+		const syncPlugin = lqPlugin({ mode: 'compile', flavor: 'sync' })
+		const syncWriteFile = (syncPlugin.transform as (c: string, id: string) => unknown)(
+			`import { lq } from '@linq.ts/lq/sync-types'\n${lqFile('delete u in ${t}')}`,
+			'f.ts'
+		) as { code: string }
+		expect(syncWriteFile.code).to.include('@linq.ts/lq/emit-sync')
+		expect(syncWriteFile.code).to.not.include('__memCud')
+		expect(syncWriteFile.code).to.not.include('mem-cud')
+		const syncReadFile = (syncPlugin.transform as (c: string, id: string) => unknown)(
+			`import { lq } from '@linq.ts/lq/sync-types'\n${lqFile('from u in ${t} where u.id === 1 select u')}`,
+			'f.ts'
+		) as { code: string }
+		expect(syncReadFile.code).to.not.include('mem-cud')
 		void compiled
 	})
-	it('sync flavor emits constructLqEmitWriteSync with sync result modes', () => {
+	it('sync flavor emits constructLqEmitWriteSync with sync result modes', async () => {
 		// Sync write templates compile to the sync helper (no async class,
 		// non-thenable, sync dispatch) with identical result-mode semantics.
 		const body = 'update u in ${t} where u.id === ${id} select { age: 34 }'
@@ -201,25 +228,28 @@ describe('lq-build-plugin', () => {
 		expect(compileBody(body)).to.include('constructLqEmitWrite(')
 		const rows = [{ id: 1, age: 20 }]
 		const t = syncFrom(rows)
-		const execRun = new Function('t', 'id', '__emit', `return (${code as string})`) as (
+		// Emitted sync writes close over module-level `__from` only;
+		// the class edge lives inside `emit-sync` itself.
+		const execRun = new Function('t', 'id', '__emit', '__from', `return (${code as string})`) as (
 			t: unknown,
 			id: number,
-			e: typeof lqEmitSync
+			e: typeof lqEmitSync,
+			f: typeof syncFrom
 		) => { count(): number; toArray(): { age: number }[] }
-		const cmd = execRun(t, 1, lqEmitSync)
+		const cmd = execRun(t, 1, lqEmitSync, syncFrom)
 		expect((cmd as unknown as { then?: unknown }).then).to.equal(undefined)
 		expect(cmd.count()).to.equal(1)
 		expect(rows).to.deep.equal([{ id: 1, age: 34 }])
 		// rows-first shares one execution with later count-from-length.
 		const rows2 = [{ id: 1, age: 20 }]
 		const t2 = syncFrom(rows2)
-		const cmd2 = execRun(t2, 1, lqEmitSync)
+		const cmd2 = execRun(t2, 1, lqEmitSync, syncFrom)
 		expect(cmd2.toArray()).to.deep.equal([{ id: 1, age: 34 }])
 		expect(cmd2.count()).to.equal(1)
 		// count-first rejects later toArray with a result-mode error.
 		const rows3 = [{ id: 1, age: 20 }]
 		const t3 = syncFrom(rows3)
-		const cmd3 = execRun(t3, 1, lqEmitSync)
+		const cmd3 = execRun(t3, 1, lqEmitSync, syncFrom)
 		expect(cmd3.count()).to.equal(1)
 		expect(() => cmd3.toArray()).to.throw(/count mode/)
 	})

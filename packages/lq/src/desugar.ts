@@ -22,6 +22,7 @@ import {
 	from as coreFrom,
 	isTable,
 	isWriteOnlyQueryable,
+	MemStore,
 	type PendingWriteOptions,
 	type Queryable,
 	type Queryable as QueryableShape,
@@ -40,6 +41,7 @@ import {
 	parseValue,
 } from '@linq.ts/core/provide'
 import { parse } from 'acorn'
+import { autoWrapTarget } from './emit-common'
 import {
 	assertNoDuplicateOutputKeys,
 	expandReceiverBody,
@@ -444,6 +446,11 @@ function failWriteTargetNoBinding(op: string, targetIdx: number, targetValue: un
 		`lq ${op}: write target \${${targetIdx}} must be a writable engine root with a write-target binding (got ${got}); ` +
 			`compose it via directCrud(provider).from(...)/table(...)/store(...).`
 	)
+}
+
+/** Coerce an `lq` write target: raw Array/Set auto-wrap into the async Mem table, tables pass through. */
+function coerceWriteTarget(targetValue: unknown): unknown {
+	return autoWrapTarget(targetValue, MemStore.instance.from.bind(MemStore.instance))
 }
 
 /** Write template plan captured once at construction (no evaluation). */
@@ -880,12 +887,13 @@ function desugarWrite<Output>(body: string, values: unknown[]): DesugarPlan<Outp
 	return {
 		clauseCount: shape.wheres.length + 2,
 		run() {
-			const targetValue = values[planSpec.targetIdx]
+			const rawTarget = values[planSpec.targetIdx]
+			const targetValue = coerceWriteTarget(rawTarget)
 			const sourceValue = planSpec.sourceIdx >= 0 ? values[planSpec.sourceIdx] : undefined
 			if (isWriteOnlyQueryable(targetValue))
 				failWriteTargetIsCommand(planSpec.op, planSpec.targetIdx)
 			if (!isTable(targetValue))
-				failWriteTargetNoBinding(planSpec.op, planSpec.targetIdx, targetValue)
+				failWriteTargetNoBinding(planSpec.op, planSpec.targetIdx, rawTarget)
 			const pending: PendingWriteOptions = { options: null }
 			return buildWriteSource<Output>(planSpec, targetValue, sourceValue, pending, values)
 		},
@@ -923,9 +931,10 @@ export function constructLqWrite<Output>(args: {
 	selectFrag: string | null
 	values: unknown[]
 }): WriteOnlyQueryable<Output> {
-	if (isWriteOnlyQueryable(args.targetValue)) failWriteTargetIsCommand(args.op, args.targetIndex)
-	if (!isTable(args.targetValue))
-		failWriteTargetNoBinding(args.op, args.targetIndex, args.targetValue)
+	const rawTarget = args.targetValue
+	const targetValue = coerceWriteTarget(rawTarget)
+	if (isWriteOnlyQueryable(targetValue)) failWriteTargetIsCommand(args.op, args.targetIndex)
+	if (!isTable(targetValue)) failWriteTargetNoBinding(args.op, args.targetIndex, rawTarget)
 	const planSpec: WritePlanSpec = {
 		op: args.op,
 		rangeVar: args.rangeVar,
@@ -938,13 +947,7 @@ export function constructLqWrite<Output>(args: {
 		selectFrag: args.selectFrag,
 	}
 	const pending: PendingWriteOptions = { options: null }
-	return buildWriteSource<Output>(
-		planSpec,
-		args.targetValue,
-		args.sourceValue,
-		pending,
-		args.values
-	)
+	return buildWriteSource<Output>(planSpec, targetValue, args.sourceValue, pending, args.values)
 }
 
 /**
@@ -995,17 +998,21 @@ export function emitWriteCall(
 	const scopeParams = rv === null ? (sv as string) : sv !== null ? `${rv}, ${sv}` : rv
 	const mkPred = (frag: string): string => `(${scopeParams}) => (${inlineFrag(frag)})`
 	let build: string
+	// Guard-then-wrap: raw Array/Set targets auto-wrap through the
+	// idempotent flavor `__from` before the binding check (runtime
+	// `coerceWriteTarget` parity); write-only commands still reject.
+	const wrapHead = `const __tgt = __emit.wrapLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex}, __from);`
 	if (analysis.op === 'insert' && analysis.sourceIndex < 0) {
 		const sel = inlineFrag(analysis.selectFrag as string)
 		build =
-			`(${fn}(__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
+			`(${fn}(__o) => { ${wrapHead}` +
 			` const __record = (() => (${sel}))();` +
 			` return { ...__o, kind: 'insert', rows: [__record] }; })`
 	} else if (analysis.op === 'insert') {
 		const sel = inlineFrag(analysis.selectFrag as string)
 		const preds = analysis.wheres.map(mkPred).join(', ')
 		build =
-			`(${fn}(__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
+			`(${fn}(__o) => { ${wrapHead}` +
 			` const __src = ${sVal};` +
 			` const __rows = (typeof __src.toArray === 'function' ? __src.toArray() : [...__src]);` +
 			` const __preds = [${preds}];` +
@@ -1027,7 +1034,7 @@ export function emitWriteCall(
 				: ''
 		const scopeLit = analysis.wheres.length > 0 ? 'true' : 'false'
 		build =
-			`(${fn}(__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
+			`(${fn}(__o) => { ${wrapHead}` +
 			` __emit.assertLqWriteScope(${oplit}, ${scopeLit}, __o);` +
 			` return { ...__o, kind: ${oplit}, match: ${match}${patch} }; })`
 	} else {
@@ -1039,24 +1046,36 @@ export function emitWriteCall(
 			preds.length === 0
 				? keyMatch
 				: `((${scopeParams}) => ((${keyMatch})(${scopeParams}) && (${preds.map((p) => `(${p})(${scopeParams})`).join(' && ')})))`
+		const wrapSrc = `(r) => __from(r)`
 		if (analysis.op === 'delete') {
 			build =
-				`(${fn}(__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
-				` const __m = __emit.readLqEmitMergeSource(${sVal}, ${oplit}, ${analysis.sourceIndex}, (r) => __from(r));` +
+				`(${fn}(__o) => { ${wrapHead}` +
+				` const __m = __emit.readLqEmitMergeSource(${sVal}, ${oplit}, ${analysis.sourceIndex}, ${wrapSrc});` +
 				` return { ...__o, kind: 'deleteFrom', source: __m.passthrough, match: ${full} }; })`
 		} else {
 			const sel = inlineFrag(analysis.selectFrag as string)
 			build =
-				`(${fn}(__o) => { __emit.assertLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex});` +
-				` const __m = __emit.readLqEmitMergeSource(${sVal}, ${oplit}, ${analysis.sourceIndex}, (r) => __from(r));` +
+				`(${fn}(__o) => { ${wrapHead}` +
+				` const __m = __emit.readLqEmitMergeSource(${sVal}, ${oplit}, ${analysis.sourceIndex}, ${wrapSrc});` +
 				` return { ...__o, kind: 'mergeFrom', source: __m.passthrough, match: ${full}, whenMatched: ((${scopeParams}) => (${sel})) }; })`
 		}
 	}
 	const vals = exprs.map((_, i) => (referenced.has(i) ? `__s.__v${i}` : 'undefined')).join(', ')
-	const needsFrom = analysis.sourceVar !== null && analysis.op !== 'insert'
-	return needsFrom
-		? `((__s, __from) => ((__v) => __emit.${helper}({ target: __v[${analysis.targetIndex}], command: ${build} }))([${vals}]))({ ${decls.join(', ')} }, __from)`
-		: `((__s) => ((__v) => __emit.${helper}({ target: __v[${analysis.targetIndex}], command: ${build} }))([${vals}]))({ ${decls.join(', ')} })`
+	// Every write emission references the module-level `__from` binding
+	// (raw targets/sources wrap through the idempotent flavor `from`;
+	// tables pass through). The plugin splices
+	// `import { from as __from } from '<flavor>'` when the transformed
+	// result references `__from(` without importing it — so async takes
+	// `__from` as a factory param (uniform with merge sources), sync closes
+	// over the module binding.
+	if (sync) {
+		// Sync write-only: `constructLqEmitWriteSync` closes over
+		// `SyncWriteOnlyQueryable` directly — no ctor param, no plugin splice.
+		const inner = `((__v) => __emit.${helper}({ target: __v[${analysis.targetIndex}], command: ${build} }))([${vals}])`
+		return `((__s) => ${inner})({ ${decls.join(', ')} })`
+	}
+	const call = `((__s, __from) => ((__v) => __emit.${helper}({ target: __v[${analysis.targetIndex}], command: ${build} }))([${vals}]))({ ${decls.join(', ')} }, __from)`
+	return call
 }
 interface LqWriteDispatch {
 	supportsReturning(): boolean
@@ -1068,8 +1087,9 @@ function resolveLqWriteBinding(
 	op: string,
 	targetIdx: number
 ): LqWriteDispatch {
-	if (isTable(targetValue)) {
-		const table = targetValue as ATable<object, unknown>
+	const target = coerceWriteTarget(targetValue)
+	if (isTable(target)) {
+		const table = target as ATable<object, unknown>
 		return {
 			supportsReturning: () => table.supportsReturning(),
 			execute: (command: never) => table.executeCommand(command as never),
@@ -1232,7 +1252,9 @@ function toMergeSource<Source>(
 		typeof (sourceValue as Iterable<Source>)[Symbol.iterator] === 'function' &&
 		typeof sourceValue !== 'string'
 	) {
-		return coreFrom([...(sourceValue as Iterable<Source>)]) as unknown as Queryable<Source>
+		return MemStore.instance.from([
+			...(sourceValue as Iterable<Source>),
+		]) as unknown as Queryable<Source>
 	}
 	void sourceVar
 	throw new Error(
@@ -2659,16 +2681,12 @@ export function emitMethodCalls(
 	}
 	const r0 = analysis.rangeVar
 	const baseExpr = exprs[analysis.sourceIndex]
-	// Sync flavor routes base detection through the injected sync `__from`
-	// (guarded import from `@linq.ts/core/sync`); async keeps the bare
-	// `from` reference the runtime tag uses.
-	const parts: string[] = sync
-		? [
-				`((__base) => ((__base !== null && typeof __base === 'object' && typeof __base.where === 'function' && typeof __base.select === 'function') ? __base : __from(__base))`,
-			]
-		: [
-				`((__base) => ((__base !== null && typeof __base === 'object' && typeof __base.where === 'function' && typeof __base.select === 'function') ? __base : from(__base))`,
-			]
+	// Base is always wrapped: both `from` flavors are idempotent —
+	// plain iterables become roots, existing queryables pass through
+	// (no double-wrap). Async uses the runtime tag's bare `from`;
+	// sync uses the injected sync `__from` (guarded core/sync import).
+	const fromRef = sync ? '__from' : 'from'
+	const parts: string[] = [`${fromRef}(${baseExpr})`]
 	let scope: string[] = [r0]
 	type EmitJoinStash = {
 		mode: 'inner' | 'left' | 'groupJoin'
@@ -2818,7 +2836,7 @@ export function emitMethodCalls(
 			scope = ['__result']
 		}
 	}
-	return `${parts.join('')})(${baseExpr})`
+	return parts.join('')
 }
 
 /** Nearest unconsumed `group` before select op `k`, mirroring `findPendingGroup`. */
@@ -2921,17 +2939,31 @@ function executeOps(
 			const srcIdx = op.srcIdx as number
 			const v = values[srcIdx]
 			scope = [op.rangeVar as string]
-			if (Array.isArray(v)) {
-				current = fromRows(v)
-			} else if (isQueryable(v)) {
-				current = v
+			// Runtime mirrors compiled emission: both `from` flavors are
+			// idempotent — queryables (sync or async) pass through to their
+			// provider pipeline, any other iterable wraps via the flavor root.
+			const vRec = v as Record<string, unknown> | null
+			const isQ =
+				vRec !== null &&
+				(typeof vRec === 'object' || typeof vRec === 'function') &&
+				typeof vRec.where === 'function' &&
+				typeof vRec.select === 'function' &&
+				typeof vRec.toArray === 'function'
+			if (!isQ) {
+				try {
+					current = coreFrom(v as never)
+				} catch (e) {
+					fail(
+						clauseIndex,
+						'from',
+						text,
+						`source \${${srcIdx}} must be Entry[] | SubQueryable | Queryable (got ${describeValue(v)}): ${(e as Error).message}`
+					)
+				}
 			} else {
-				fail(
-					clauseIndex,
-					'from',
-					text,
-					`source \${${srcIdx}} must be Entry[] | SubQueryable | Queryable (got ${describeValue(v)})`
-				)
+				// Queryable base: keep the live pipeline (mem or remote);
+				// `normalizeJoinInner`-style provider routing handles flavor.
+				current = v
 			}
 			continue
 		}
@@ -3435,20 +3467,6 @@ function describeValue(v: unknown): string {
 	return typeof v
 }
 
-function isQueryable(v: unknown): boolean {
-	if (v === null || typeof v !== 'object') return false
-	const r = v as Record<string, unknown>
-	return (
-		typeof r.where === 'function' &&
-		typeof r.select === 'function' &&
-		typeof r.toArray === 'function'
-	)
-}
-
-function fromRows(rows: unknown[]): unknown {
-	return coreFrom(rows)
-}
-
 function callWhere(current: unknown, lambda: unknown, clauseIndex: number, text: string): unknown {
 	try {
 		return (current as Record<string, (...a: unknown[]) => unknown>).where(lambda as never)
@@ -3523,8 +3541,24 @@ function callGroupJoin(
 
 function normalizeJoinInner(innerVal: unknown, clauseIndex: number, text: string): unknown {
 	if (typeof innerVal === 'string') return innerVal
-	if (Array.isArray(innerVal)) return innerVal
-	if (isQueryable(innerVal)) return innerVal
+	const rec = innerVal as Record<string, unknown> | null
+	const isQ =
+		rec !== null &&
+		(typeof rec === 'object' || typeof rec === 'function') &&
+		typeof rec.where === 'function' &&
+		typeof rec.select === 'function' &&
+		typeof rec.toArray === 'function'
+	// Queryables pass through to the provider pipeline; plain iterables
+	// pass through too — every provider's join/groupJoin/set-op already
+	// accepts `IterableRoot` inners (`toRows`/`materializeOther`). Only
+	// reject non-iterable, non-queryable values here.
+	if (isQ) return innerVal
+	if (
+		innerVal != null &&
+		typeof (innerVal as Iterable<unknown>)[Symbol.iterator] === 'function' &&
+		typeof innerVal !== 'string'
+	)
+		return innerVal
 	fail(
 		clauseIndex,
 		'join',

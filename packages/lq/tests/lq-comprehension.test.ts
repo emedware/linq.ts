@@ -1,4 +1,5 @@
-import { from, fromScalar } from '@linq.ts/core'
+import { from, mem } from '@linq.ts/core'
+import '@linq.ts/core/mem-cud'
 import { expect } from 'chai'
 import lq from '../src/index'
 
@@ -324,7 +325,7 @@ describe('lq comprehension (Array)', () => {
 	it('scalar insert into a Set<number> appends evens', async () => {
 		const source = new Set([{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }])
 		const target = new Set<number>()
-		const targets = fromScalar(target)
+		const targets = mem.from(target as never) as never
 		const n =
 			await lq`insert in ${targets} from e in ${source} where e.n % 2 === 0 select e.n`.count()
 		expect(n).to.equal(2)
@@ -332,7 +333,7 @@ describe('lq comprehension (Array)', () => {
 	})
 	it('scalar rows into an object table reject at execution', async () => {
 		const target = new Set<{ n: number }>([{ n: 1 }])
-		const targets = fromScalar(target)
+		const targets = mem.from(target as never) as never
 		let err: unknown = null
 		try {
 			await lq`insert in ${targets} from e in ${new Set([2])} select e`.count()

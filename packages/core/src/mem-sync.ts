@@ -1,28 +1,30 @@
 /**
- * Sync-only in-memory CUD core: runners, guards, and roots with no async
- * imports. `sync.ts` (the `@linq.ts/core/sync` entry) points here so sync
- * bundles never retain `MemQueryable`/`MemStore`/`MemTransaction` or async
- * materializers. The async entry (`mem.ts`) reuses these shared helpers —
- * one copy, no duplication.
+ * Sync-only read core with no CUD machinery: leaf helpers shared with the
+ * async entry plus the readable `SyncMemStore` shell. `sync.ts` (the
+ * `@linq.ts/core/sync` entry) points here so sync bundles never retain the
+ * write machinery — planners, appliers, handler dicts, sync dispatch, the
+ * `SyncMemTable`/verb wiring, or the write-only surface. Add the write edge
+ * with one additive side-effect import, see `@linq.ts/core/mem-cud`, which
+ * installs the real `SyncMemTable` (CUD verbs) onto the thin shell below and
+ * patches `doExecute`. The async entry (`mem.ts`) reuses these shared
+ * helpers — one copy, no duplication.
  */
-import type { Match, Patch, WriteCommand, WriteCommandSource, WriteTarget } from './cud'
+import type { Match, WriteCommand, WriteCommandSource, WriteTarget } from './cud'
 import { AExecutor } from './cud'
 import { DirectQueryable } from './mem-linq'
-import type { IterableRoot, Queryable, SyncMemTableExtras, SyncQueryable } from './query'
-import { assertIterableRoot, stableKey, syncExtrasMethods } from './query'
-import { AQueryTable } from './table'
-import { idFct } from './utils'
+import type { SyncQueryable } from './query'
+import { assertIterableRoot, stableKey } from './query'
 import { assertReadableQueryable } from './write-only-common'
 
 /** Clone a row so stored, staged, and returned snapshots never alias each other. */
-export function cloneRow<Entry extends object>(row: Entry): Entry {
+export function cloneRow<Entry>(row: Entry): Entry {
 	const sc = (globalThis as { structuredClone?: <T>(value: T) => T }).structuredClone
 	if (typeof sc === 'function') return sc(row)
 	return JSON.parse(JSON.stringify(row)) as Entry
 }
 
 /** Partial-object match: `undefined` ignored, `null` matches only null, else stableKey equality. */
-export function matchesPartial<Entry extends object>(row: Entry, example: Partial<Entry>): boolean {
+export function matchesPartial<Entry>(row: Entry, example: Partial<Entry>): boolean {
 	for (const [key, wanted] of Object.entries(example)) {
 		if (wanted === undefined) continue
 		const actual = (row as Record<string, unknown>)[key]
@@ -35,470 +37,18 @@ export function matchesPartial<Entry extends object>(row: Entry, example: Partia
 	return true
 }
 
-export function toArrayPredicate<Entry extends object>(
-	match: Match<Entry>
-): (row: Entry) => boolean {
+export function toArrayPredicate<Entry>(match: Match<Entry>): (row: Entry) => boolean {
 	if (typeof match === 'function') return (row: Entry) => match(cloneRow(row))
 	return (row: Entry) => matchesPartial(row, match)
 }
 
 /** Drop `undefined` patch fields so they never overwrite existing values. */
-export function definedPatch<Entry extends object>(patch: Partial<Entry>): Partial<Entry> {
+export function definedPatch<Entry>(patch: Partial<Entry>): Partial<Entry> {
 	const out: Record<string, unknown> = {}
 	for (const [key, value] of Object.entries(patch)) {
 		if (value !== undefined) out[key] = value
 	}
 	return out as Partial<Entry>
-}
-
-export function assertSingle(expected: 'one' | undefined, count: number, op: string): void {
-	if (expected !== 'one') return
-	if (count === 0) throw new Error(`Expected exactly one row for ${op}, but no rows matched.`)
-	if (count > 1) throw new Error(`Expected exactly one row for ${op}, but ${count} rows matched.`)
-}
-
-export function resolvePatch<Entry extends object>(
-	patch: Patch<Entry>,
-	row: Entry
-): Partial<Entry> {
-	if (typeof patch === 'function') return definedPatch(patch(cloneRow(row)))
-	return definedPatch(patch)
-}
-/**
- * Sync edge for source-driven writes: materialize `SyncQueryable.toArray()`
- * or an iterable spread before the target mutates. Async `Queryable` inputs
- * (promise `toArray` without a sync iterator) reject with the same
- * readability/ownership checks as async — never silently treated as rows.
- */
-export function materializeMergeSourceSync<Source>(
-	source: WriteCommandSource<Source>,
-	op = 'mergeFrom'
-): Source[] {
-	assertReadableQueryable(source, op)
-	if (source == null || typeof (source as SyncQueryable<Source>).toArray !== 'function') {
-		throw new Error(`${op} source must be a queryable with toArray().`)
-	}
-	if (isAsyncQueryable(source)) {
-		throw new Error(`${op} source must be enumerable before changing the target.`)
-	}
-	const raw: unknown = (source as SyncQueryable<Source>).toArray()
-	if (
-		typeof raw === 'string' ||
-		raw == null ||
-		typeof (raw as Iterable<Source>)[Symbol.iterator] !== 'function'
-	) {
-		throw new Error(`${op} source must be enumerable before changing the target.`)
-	}
-	return [...(raw as Iterable<Source>)].map((row) => cloneRow(row as object) as Source)
-}
-
-/** Whether `value` is an async queryable (promise `toArray`, no sync iterator). */
-export function isAsyncQueryable<Source>(value: unknown): value is Queryable<Source> {
-	return (
-		value != null &&
-		typeof (value as Queryable<Source>).toArray === 'function' &&
-		typeof (value as Iterable<Source>)[Symbol.iterator] !== 'function'
-	)
-}
-/** A source-driven delete plan: target indices to remove (each listed once). */
-interface DeleteFromPlan {
-	/** Target indices to remove, ascending, deduplicated. */
-	indices: number[]
-}
-
-/**
- * Plan a `deleteFrom`: pair each target row against every source row with the
- * same clone discipline as `planMerge`. Matches are idempotent — a target hit
- * by several source rows (or a source row hitting several targets) is listed
- * once, never rejected. Throws before mutation on non-function matches or
- * match callback errors, so the caller leaves the target untouched.
- */
-export function planDeleteFrom<Target extends object, Source>(
-	targetSnaps: readonly Target[],
-	sourceRows: readonly Source[],
-	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>,
-	op: 'deleteFrom' | 'delete' = 'deleteFrom'
-): DeleteFromPlan {
-	if (typeof command.match !== 'function') {
-		throw new Error(`${op} match must be a (target, source) predicate.`)
-	}
-	const match = command.match
-	const snapSource = (row: Source): Source => cloneRow(row as object) as Source
-	const hits = new Set<number>()
-	for (let t = 0; t < targetSnaps.length; t++) {
-		const targetSnap = cloneRow(targetSnaps[t])
-		for (let s = 0; s < sourceRows.length; s++) {
-			if (match(cloneRow(targetSnap), snapSource(sourceRows[s]))) {
-				hits.add(t)
-				break
-			}
-		}
-	}
-	const indices = [...hits].sort((a, b) => a - b)
-	if (targetSnaps.length > 0 && indices.length === targetSnaps.length && !command.allowFullTable) {
-		throw new Error(
-			'Empty match selects the whole table: pass { allowFullTable: true } to confirm.'
-		)
-	}
-	assertSingle(command.expected, indices.length, op)
-	return { indices }
-}
-/** A merged source row paired with its target index (`-1` = no target match). */
-interface MergePlan<Target extends object> {
-	sourceIndex: number
-	targetIndex: number
-	patch: Partial<Target> | null
-	insert: Target | null
-}
-
-/**
- * Pair each source row with at most one target row and each target row with at
- * most one source row, computing actions on clones. Throws before mutation on
- * duplicate matches or action errors, so the caller can leave the target
- * untouched.
- */
-export function planMerge<Target extends object, Source>(
-	targetRows: readonly Target[],
-	sourceRows: readonly Source[],
-	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
-): MergePlan<Target>[] {
-	if (typeof command.match !== 'function') {
-		throw new Error('mergeFrom match must be a (target, source) predicate.')
-	}
-	if (command.whenMatched == null && command.whenNotMatched == null) {
-		throw new Error('mergeFrom requires whenMatched and/or whenNotMatched.')
-	}
-	const match = command.match
-	const snapSource = (row: Source): Source => cloneRow(row as object) as Source
-	const plan: MergePlan<Target>[] = sourceRows.map((source, sourceIndex) => {
-		const sourceSnap = snapSource(source)
-		let targetIndex = -1
-		for (let t = 0; t < targetRows.length; t++) {
-			const hit: boolean = match(cloneRow(targetRows[t]), snapSource(sourceSnap))
-			if (!hit) continue
-			if (targetIndex !== -1) {
-				throw new Error(
-					`mergeFrom source row ${sourceIndex} matches multiple target rows; refusing to change the target.`
-				)
-			}
-			targetIndex = t
-		}
-		if (targetIndex === -1) {
-			if (command.whenNotMatched == null) {
-				return { sourceIndex, targetIndex, patch: null, insert: null }
-			}
-			const insert = cloneRow(command.whenNotMatched(snapSource(sourceSnap)))
-			return { sourceIndex, targetIndex, patch: null, insert }
-		}
-		if (command.whenMatched == null) {
-			return { sourceIndex, targetIndex, patch: null, insert: null }
-		}
-		const patch = definedPatch(
-			command.whenMatched(cloneRow(targetRows[targetIndex]), snapSource(sourceSnap))
-		)
-		return { sourceIndex, targetIndex, patch, insert: null }
-	})
-	const claimed = new Map<number, number>()
-	for (const step of plan) {
-		if (step.targetIndex === -1) continue
-		const prior = claimed.get(step.targetIndex)
-		if (prior !== undefined) {
-			throw new Error(
-				`mergeFrom target row ${step.targetIndex} matches multiple source rows (${prior} and ${step.sourceIndex}); refusing to change the target.`
-			)
-		}
-		claimed.set(step.targetIndex, step.sourceIndex)
-	}
-	return plan
-}
-/** Insert-only array path: no merge/deleteFrom planner in the closure. */
-export function runArrayInsert<Target extends object>(
-	rows: Target[],
-	command: Extract<WriteCommand<Target, never>, { readonly kind: 'insert' }>
-): readonly Target[] {
-	assertScalarInsertable(command, rows)
-	const stored = command.rows.map(cloneRow)
-	rows.push(...stored)
-	return stored.map(cloneRow)
-}
-
-type ArrayDirectHandler = (rows: any[], command: any) => readonly any[]
-
-const arrayDirectHandlers: Record<WriteCommand<any, any>['kind'], ArrayDirectHandler> = {
-	insert(rows, command) {
-		assertScalarInsertable(command, rows)
-		const stored = command.rows.map(cloneRow)
-		rows.push(...stored)
-		return stored.map(cloneRow)
-	},
-	update(rows, command) {
-		const predicate = toArrayPredicate(command.match)
-		const indices: number[] = []
-		rows.forEach((row, index) => {
-			if (predicate(row)) indices.push(index)
-		})
-		assertSingle(command.expected, indices.length, 'update')
-		const patches = indices.map((index) => resolvePatch(command.patch, rows[index]))
-		indices.forEach((rowIndex, k) => {
-			Object.assign(rows[rowIndex], patches[k])
-		})
-		return indices.map((index) => cloneRow(rows[index]))
-	},
-	delete(rows, command) {
-		const predicate = toArrayPredicate(command.match)
-		const indices: number[] = []
-		rows.forEach((row, index) => {
-			if (predicate(row)) indices.push(index)
-		})
-		assertSingle(command.expected, indices.length, 'delete')
-		const removed = indices.map((index) => cloneRow(rows[index]))
-		for (let k = indices.length - 1; k >= 0; k--) rows.splice(indices[k], 1)
-		return removed
-	},
-	upsert(rows, command) {
-		const predicate = toArrayPredicate(command.match)
-		const indices: number[] = []
-		rows.forEach((row, index) => {
-			if (predicate(row)) indices.push(index)
-		})
-		if (indices.length > 0) {
-			const patches = indices.map((index) => resolvePatch(command.patch, rows[index]))
-			indices.forEach((rowIndex, k) => {
-				Object.assign(rows[rowIndex], patches[k])
-			})
-			return indices.map((index) => cloneRow(rows[index]))
-		}
-		const stored = cloneRow(command.insert)
-		rows.push(stored)
-		return [cloneRow(stored)]
-	},
-	mergeFrom: (rows, command) => runArrayMergeSync(rows, command),
-	deleteFrom: (rows, command) => runArrayDeleteFromSync(rows, command),
-}
-
-/**
- * In-place command runner over `rows` (live collection or staged copy).
- * Matches and function patches are computed before any mutation, so callback
- * errors and `expected: 'one'` rejections leave the collection untouched.
- * Always returns the affected snapshots; callers derive the count via `.length`.
- */
-export function runArrayDirectSync<Target extends object, Source>(
-	rows: Target[],
-	command: WriteCommand<Target, Source>
-): readonly Target[] {
-	return arrayDirectHandlers[command.kind](rows, command)
-}
-/**
- * Merge pre-materialized source rows into an array target. Matches and
- * actions are fully computed before the array changes, so any failure
- * leaves the array untouched. Updates preserve target order, inserts append
- * in source order, and affected snapshots return in source order.
- */
-export function applyArrayMerge<Target extends object, Source>(
-	rows: Target[],
-	sourceRows: readonly Source[],
-	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
-): readonly Target[] {
-	const targetSnaps = rows.map(cloneRow)
-	const plan = planMerge(targetSnaps, sourceRows, command)
-	const affected: Target[] = []
-	for (const step of plan) {
-		if (step.targetIndex === -1) {
-			if (step.insert !== null) affected.push(cloneRow(step.insert))
-			continue
-		}
-		if (step.patch !== null) {
-			Object.assign(targetSnaps[step.targetIndex], step.patch)
-			affected.push(cloneRow(targetSnaps[step.targetIndex]))
-		}
-	}
-	for (const step of plan) {
-		if (step.targetIndex !== -1 && step.patch !== null) {
-			Object.assign(rows[step.targetIndex], step.patch)
-		}
-	}
-	for (const step of plan) {
-		if (step.targetIndex === -1 && step.insert !== null) rows.push(cloneRow(step.insert))
-	}
-	return affected.map(cloneRow)
-}
-/**
- * Delete a pre-materialized source's hit-set from an array target. The
- * hit-set is fully computed before the array changes, so any match error or
- * guard rejection leaves the array untouched. Removed rows return as
- * independent pre-image clones.
- */
-export function applyArrayDeleteFrom<Target extends object, Source>(
-	rows: Target[],
-	sourceRows: readonly Source[],
-	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
-): readonly Target[] {
-	const targetSnaps = rows.map(cloneRow)
-	const plan = planDeleteFrom(targetSnaps, sourceRows, command)
-	const removed = plan.indices.map((index) => cloneRow(rows[index]))
-	for (let k = plan.indices.length - 1; k >= 0; k--) rows.splice(plan.indices[k], 1)
-	return removed
-}
-
-/**
- * Sync merge: same shared apply as async, with the sync materialization edge.
- */
-export function runArrayMergeSync<Target extends object, Source>(
-	rows: Target[],
-	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
-): readonly Target[] {
-	const sourceRows = materializeMergeSourceSync(command.source)
-	return applyArrayMerge(rows, sourceRows, command)
-}
-
-/**
- * Sync deleteFrom: same shared apply as async, with the sync materialization edge.
- */
-export function runArrayDeleteFromSync<Target extends object, Source>(
-	rows: Target[],
-	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
-): readonly Target[] {
-	const sourceRows = materializeMergeSourceSync(command.source, 'deleteFrom')
-	return applyArrayDeleteFrom(rows, sourceRows, command)
-}
-/** Insert-only Set path: no merge/deleteFrom planner in the closure. */
-export function runSetInsert<Target extends object>(
-	rows: Set<Target>,
-	command: Extract<WriteCommand<Target, never>, { readonly kind: 'insert' }>
-): readonly Target[] {
-	assertScalarInsertable(command, rows)
-	const stored = command.rows.map(cloneRow)
-	for (const row of stored) rows.add(row)
-	return stored.map(cloneRow)
-}
-
-type SetDirectHandler = (
-	rows: Set<any>,
-	scan: (match: Match<any>) => any[],
-	command: any
-) => readonly any[]
-
-const setDirectHandlers: Record<WriteCommand<any, any>['kind'], SetDirectHandler> = {
-	insert(rows, _scan, command) {
-		assertScalarInsertable(command, rows)
-		const stored = command.rows.map(cloneRow)
-		for (const row of stored) rows.add(row)
-		return stored.map(cloneRow)
-	},
-	update(_rows, scan, command) {
-		const matched = scan(command.match)
-		assertSingle(command.expected, matched.length, 'update')
-		const patches = matched.map((row) => resolvePatch(command.patch, row))
-		matched.forEach((row, k) => {
-			Object.assign(row, patches[k])
-		})
-		return matched.map(cloneRow)
-	},
-	delete(rows, scan, command) {
-		const matched = scan(command.match)
-		assertSingle(command.expected, matched.length, 'delete')
-		const removed = matched.map(cloneRow)
-		for (const row of matched) rows.delete(row)
-		return removed
-	},
-	upsert(rows, scan, command) {
-		const matched = scan(command.match)
-		if (matched.length > 0) {
-			const patches = matched.map((row) => resolvePatch(command.patch, row))
-			matched.forEach((row, k) => {
-				Object.assign(row, patches[k])
-			})
-			return matched.map(cloneRow)
-		}
-		const stored = cloneRow(command.insert)
-		rows.add(stored)
-		return [cloneRow(stored)]
-	},
-	mergeFrom: (rows, _scan, command) => runSetMergeSync(rows, command),
-	deleteFrom: (rows, _scan, command) => runSetDeleteFromSync(rows, command),
-}
-
-/** Set-native command runner: mutates the live `Set` directly, no array round-trip. */
-export function runSetDirectSync<Target extends object, Source>(
-	rows: Set<Target>,
-	command: WriteCommand<Target, Source>
-): readonly Target[] {
-	const scan = (match: Match<Target>): Target[] => {
-		const predicate = toArrayPredicate(match)
-		const matched: Target[] = []
-		for (const row of rows) {
-			if (predicate(row)) matched.push(row)
-		}
-		return matched
-	}
-	return setDirectHandlers[command.kind](rows, scan, command)
-}
-/**
- * Merge pre-materialized source rows into a Set target. Works from an
- * ordered snapshot: matched members are patched in place only after the full
- * plan succeeds, inserts are added in source order, and affected snapshots
- * return in source order.
- */
-export function applySetMerge<Target extends object, Source>(
-	rows: Set<Target>,
-	sourceRows: readonly Source[],
-	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
-): readonly Target[] {
-	const members = [...rows]
-	const memberSnaps = members.map(cloneRow)
-	const plan = planMerge(memberSnaps, sourceRows, command)
-	const affected: Target[] = []
-	for (const step of plan) {
-		if (step.targetIndex === -1) {
-			if (step.insert !== null) affected.push(cloneRow(step.insert))
-			continue
-		}
-		if (step.patch !== null) {
-			Object.assign(memberSnaps[step.targetIndex], step.patch)
-			affected.push(cloneRow(memberSnaps[step.targetIndex]))
-		}
-	}
-	members.forEach((member, index) => {
-		Object.assign(member, memberSnaps[index])
-	})
-	for (const step of plan) {
-		if (step.targetIndex === -1 && step.insert !== null) rows.add(cloneRow(step.insert))
-	}
-	return affected.map(cloneRow)
-}
-/**
- * Delete a pre-materialized source's hit-set from a Set target. Works from
- * an ordered snapshot: the hit-set is fully computed before any member is
- * removed, so any match error or guard rejection leaves the set untouched.
- */
-export function applySetDeleteFrom<Target extends object, Source>(
-	rows: Set<Target>,
-	sourceRows: readonly Source[],
-	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
-): readonly Target[] {
-	const members = [...rows]
-	const memberSnaps = members.map(cloneRow)
-	const plan = planDeleteFrom(memberSnaps, sourceRows, command)
-	const removed = plan.indices.map((index) => cloneRow(members[index]))
-	for (const index of plan.indices) rows.delete(members[index])
-	return removed
-}
-
-/** Sync Set merge: same shared apply as async, with the sync materialization edge. */
-export function runSetMergeSync<Target extends object, Source>(
-	rows: Set<Target>,
-	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
-): readonly Target[] {
-	const sourceRows = materializeMergeSourceSync(command.source)
-	return applySetMerge(rows, sourceRows, command)
-}
-/** Sync Set deleteFrom: same shared apply as async, with the sync materialization edge. */
-export function runSetDeleteFromSync<Target extends object, Source>(
-	rows: Set<Target>,
-	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
-): readonly Target[] {
-	const sourceRows = materializeMergeSourceSync(command.source, 'deleteFrom')
-	return applySetDeleteFrom(rows, sourceRows, command)
 }
 /** Backing collection for a writable memory root: a live array or `Set`.
  * `runDirect` dispatches to the array or Set runner based on which one this is.
@@ -553,236 +103,260 @@ export function scalarRowKind(row: unknown): 'number' | 'string' | 'boolean' | '
 }
 
 /**
- * Kind-mismatch guard for scalar/object tables. Only fires when one side is
- * scalar: scalar rows into an object table, or object rows into a scalar
- * table. Object-into-object is the status quo (no check). Non-insert
- * commands keep their own guards (`update`/`upsert` patches stay
- * object-shaped; scalar tables reject them via their `Match`/`Patch` types).
+ * Thin sync table shell: `from` over Array/Set yields this (table-always
+ * surface); any other non-string iterable yields a read-only
+ * `DirectQueryable` view. Carries the CUD verb surface itself — reads work,
+ * writes dispatch through the owning store's `doExecute`, which throws the
+ * `mem-cud` opt-in error until `mem-cud` installs the real runner. Keeps the
+ * read-only sync bundle free of `table.ts`/`cud.ts` verb machinery (verbs are
+ * hand-written one-liners here, not inherited).
  */
-export function assertScalarInsertable(
-	command: { kind: string; rows: readonly unknown[] },
-	target: readonly unknown[] | ReadonlySet<unknown>
-): void {
-	if (command.kind !== 'insert') return
-	const rows = command.rows
-	if (rows.length === 0) return
-	let rowKind: string | null = null
-	let rowIsScalar = true
-	for (const row of rows) {
-		const k = scalarRowKind(row)
-		if (k === null) {
-			rowIsScalar = false
-			break
-		}
-		rowKind ??= k
-		if (rowKind !== k)
-			throw new Error('lq insert: scalar rows must be homogeneous (one primitive kind).')
-	}
-	const existing: unknown[] =
-		target instanceof Set ? [...(target as ReadonlySet<unknown>)] : [...target]
-	const existingKind = existing.length > 0 ? scalarCollectionKind(existing) : null
-	if (!rowIsScalar && existingKind !== null) {
-		throw new Error(
-			`lq insert: scalar table accepts only scalar rows (number/string/boolean/bigint), got object; pass records into an object table instead.`
-		)
-	}
-	if (rowIsScalar && existing.length > 0 && existingKind === null) {
-		throw new Error(
-			'lq insert: scalar rows into an object table — the terminal `select` must be an object literal (`select { … }`) describing the record.'
-		)
-	}
-}
-
-/** Insert-only dispatch: no merge/deleteFrom planner in the closure. */
-export function runDirectInsert<Target extends object>(
-	target: MemHandle<Target>,
-	command: Extract<WriteCommand<Target, never>, { readonly kind: 'insert' }>
-): readonly Target[] {
-	if (target instanceof Set) return runSetInsert(target, command)
-	return runArrayInsert(target as Target[], command)
-}
-
-/** Sync dispatch to the array or Set runner based on the backing collection. */
-export function runDirect<Target extends object, Source>(
-	target: MemHandle<Target>,
-	command: WriteCommand<Target, Source>
-): readonly Target[] {
-	if (target instanceof Set) return runSetDirectSync(target, command)
-	return runArrayDirectSync(target as Target[], command)
-}
-/**
- * Sync dispatch over the same runners as async (no duplicated matching,
- * patch, clone, plan, or guard logic): `mergeFrom`/`deleteFrom` use the
- * sync materialization edge; all other commands already run synchronously.
- */
-export function runDirectSync<Target extends object, Source>(
-	target: MemHandle<Target>,
-	command: WriteCommand<Target, Source>
-): readonly Target[] {
-	if (command.kind === 'mergeFrom') {
-		return target instanceof Set
-			? runSetMergeSync(
-					target,
-					command as Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
-				)
-			: runArrayMergeSync(
-					target as Target[],
-					command as Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
-				)
-	}
-	if (command.kind === 'deleteFrom') {
-		return target instanceof Set
-			? runSetDeleteFromSync(
-					target,
-					command as Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
-				)
-			: runArrayDeleteFromSync(
-					target as Target[],
-					command as Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
-				)
-	}
-	return runDirect(target, command)
-}
-
-/**
- * Synchronous writable memory root: `SyncQueryable` reads over the live
- * backing collection plus sync CUD verbs delegating through the owning
- * `SyncMemStore` (`Async=false` instantiation — same runners, guards, and
- * clone discipline as async). No promises involved.
- *
- * Own members stay hand-written (`queryable`, accessors, iterator); the
- * similar sync-only extras below forward via `idFct` with `SyncQueryable`
- * signatures preserved.
- */
-class SyncMemTableBase<Entry extends object> extends AQueryTable<Entry, MemHandle<Entry>, false> {
-	constructor(
-		private readonly collection: MemHandle<Entry>,
-		readonly owner: SyncMemStore
-	) {
-		super()
-	}
-	get handle(): MemHandle<Entry> {
-		return this.collection
-	}
-	get rows(): MemHandle<Entry> {
-		return this.collection
-	}
-	get store(): SyncMemStore {
-		return this.owner
-	}
-	protected override queryable(): SyncQueryable<Entry> {
-		return new DirectQueryable(this.collection as unknown as Iterable<Entry>, [], this.owner)
-	}
-	/** Public pipeline view for `idFct` forwarding (same object as `queryable()`). */
-	get delegate(): SyncQueryable<Entry> {
-		return this.queryable()
-	}
-	*[Symbol.iterator](): Generator<Entry, void, void> {
-		yield* this.queryable().toArray()
-	}
-}
-
-const SyncMemTableMixed = idFct<typeof SyncMemTableBase, SyncQueryable<object>>(
-	SyncMemTableBase,
-	syncExtrasMethods,
-	(self) => self.delegate
-)
-
-/**
- * Synchronous writable memory root: `SyncQueryable` reads over the live
- * backing collection plus sync CUD verbs delegating through the owning
- * `SyncMemStore` (`Async=false` instantiation — same runners, guards, and
- * clone discipline as async). No promises involved.
- *
- * Own members stay hand-written (`queryable`, accessors, iterator); the
- * similar sync-only extras forward via `idFct` with `SyncQueryable`
- * signatures preserved (`SyncMemTableExtras`).
- */
-export interface SyncMemTable<Entry extends object>
-	extends AQueryTable<Entry, MemHandle<Entry>, false>,
-		SyncMemTableExtras<Entry> {
+export interface SyncMemTableShell<Entry> extends SyncQueryable<Entry> {
 	readonly handle: MemHandle<Entry>
 	readonly rows: MemHandle<Entry>
-	readonly store: SyncMemStore
-	/** Public pipeline view for `idFct` forwarding (same object as `queryable()`). */
+	readonly store: SyncMemStoreShell
+	readonly owner: SyncMemStoreShell
 	readonly delegate: SyncQueryable<Entry>
 	[Symbol.iterator](): Generator<Entry, void, void>
+	insert(rows: readonly Entry[]): number
+	insertGet(rows: readonly Entry[]): readonly Entry[]
+	update(
+		match: Match<Entry>,
+		patch: Partial<Entry> | ((row: Entry) => Partial<Entry>),
+		options?: { allowFullTable?: boolean; expected?: 'one'; extra?: Record<string, unknown> }
+	): number
+	updateGet(
+		match: Match<Entry>,
+		patch: Partial<Entry> | ((row: Entry) => Partial<Entry>),
+		options?: { allowFullTable?: boolean; expected?: 'one'; extra?: Record<string, unknown> }
+	): readonly Entry[]
+	delete(
+		match: Match<Entry>,
+		options?: { allowFullTable?: boolean; expected?: 'one'; extra?: Record<string, unknown> }
+	): number
+	deleteGet(
+		match: Match<Entry>,
+		options?: { allowFullTable?: boolean; expected?: 'one'; extra?: Record<string, unknown> }
+	): readonly Entry[]
+	deleteFrom<Source>(
+		source: WriteCommandSource<Source>,
+		match: (target: Entry, source: Source) => boolean,
+		options?: { allowFullTable?: boolean; expected?: 'one'; extra?: Record<string, unknown> }
+	): number
+	deleteFromGet<Source>(
+		source: WriteCommandSource<Source>,
+		match: (target: Entry, source: Source) => boolean,
+		options?: { allowFullTable?: boolean; expected?: 'one'; extra?: Record<string, unknown> }
+	): readonly Entry[]
+	upsert(
+		match: Match<Entry>,
+		insert: Entry,
+		patch: Partial<Entry> | ((row: Entry) => Partial<Entry>)
+	): number
+	upsertGet(
+		match: Match<Entry>,
+		insert: Entry,
+		patch: Partial<Entry> | ((row: Entry) => Partial<Entry>)
+	): readonly Entry[]
+	mergeFrom<Source>(
+		source: WriteCommandSource<Source>,
+		match: (target: Entry, source: Source) => boolean,
+		actions: {
+			whenMatched?: (target: Entry, source: Source) => Partial<Entry>
+			whenNotMatched: (source: Source) => Entry
+		}
+	): number
+	mergeFromGet<Source>(
+		source: WriteCommandSource<Source>,
+		match: (target: Entry, source: Source) => boolean,
+		actions: {
+			whenMatched?: (target: Entry, source: Source) => Partial<Entry>
+			whenNotMatched: (source: Source) => Entry
+		}
+	): readonly Entry[]
+	supportsReturning(): boolean
+	executeCommand<Source>(command: WriteCommand<Entry, Source>): number
+	executeCommandReturning<Source>(command: WriteCommand<Entry, Source>): readonly Entry[]
 }
-export const SyncMemTable: new <Entry extends object>(
-	collection: MemHandle<Entry>,
-	owner: SyncMemStore
-) => SyncMemTable<Entry> = SyncMemTableMixed as unknown as new <Entry extends object>(
-	collection: MemHandle<Entry>,
-	owner: SyncMemStore
-) => SyncMemTable<Entry>
-/** Scalar-table roots (mem/sync shared): `Set<number>` et al get a table whose
- * `insert` tolerates scalars. Read/write the live collection via
- * `SyncMemStore` (sync) or `MemStore` (async) — same runners, guards, and
- * clone discipline, only the materialization edge differs. */
-export function fromScalar<Entry>(source: MemHandle<Entry>): SyncMemTable<Entry & object>
-export function fromScalar<Entry>(source: never): SyncMemTable<Entry & object>
-export function fromScalar<Entry>(source: MemHandle<Entry>): SyncMemTable<Entry & object> {
-	return SyncMemStore.instance.from(source as MemHandle<object>) as unknown as SyncMemTable<
-		Entry & object
-	>
-}
+
 /**
- * Synchronous in-memory executor sharing the async runners. `Async=false`
- * instantiation of the generic CUD path: `doExecute` runs `runDirectSync`
- * (same matching, defined-patch, clone, plan, and guard logic as async —
- * only the merge/deleteFrom materialization edge is sync) and returns
- * plain `number` / `readonly Entry[]` instead of promises.
+ * Shared sync root: `from` over Array/Set yields a thin `SyncMemTableShell`
+ * (table-always surface, throwing `doExecute`); other iterables yield a
+ * read-only `DirectQueryable` view. `mem-cud` installs the real CUD table
+ * wiring onto this shell at import.
  */
-export class SyncMemStore extends AExecutor<MemHandle, false> {
-	private static shared: SyncMemStore | undefined
+export class SyncMemStoreShell extends AExecutor<MemHandle, false> {
+	private static shared: SyncMemStoreShell | undefined
 	private constructor() {
 		super()
 	}
-	/** Shared sync in-memory store: sync tables only, no promises. */
-	static get instance(): SyncMemStore {
-		SyncMemStore.shared ??= new SyncMemStore()
-		return SyncMemStore.shared
+	/** Shared sync in-memory root factory: table shells for Array/Set, views otherwise. */
+	static get instance(): SyncMemStoreShell {
+		SyncMemStoreShell.shared ??= new SyncMemStoreShell()
+		return SyncMemStoreShell.shared
 	}
 	get owner(): AExecutor<MemHandle, false> {
-		return this
+		return this as unknown as AExecutor<MemHandle, false>
 	}
-	from<Entry>(source: MemHandle<Entry>): SyncMemTable<Entry & object>
-	from<Entry>(source: never): SyncMemTable<Entry & object> | SyncQueryable<Entry>
-	// implementation signature covers all overloads:
-	from(source: MemHandle<unknown> | Iterable<unknown>): SyncMemTable<object>
-	from<Entry extends object>(
-		source: MemHandle<Entry> | IterableRoot<Entry>
-	): SyncMemTable<Entry> | SyncQueryable<Entry> | SyncMemTable<Entry & object> {
-		if (isObjectCollection(source)) {
-			return new SyncMemTable(source as MemHandle<object>, this) as unknown as SyncMemTable<Entry>
+	from<Entry>(source: MemHandle<Entry>): SyncMemTableShell<Entry>
+	from<Entry>(source: never): SyncMemTableShell<Entry>
+	from(source: MemHandle<unknown> | Iterable<unknown>): SyncMemTableShell<object>
+	from<Entry>(source: Iterable<Entry>): SyncQueryable<Entry> | SyncMemTableShell<object>
+	from<Entry>(
+		source: Iterable<Entry> | MemHandle<unknown>
+	): SyncQueryable<Entry> | SyncMemTableShell<object> {
+		if (Array.isArray(source) || source instanceof Set) {
+			const self = this
+			const collection = source as MemHandle<object>
+			const view = SyncMemStore.readableFrom(collection as unknown as Iterable<object>)
+			// Table-always surface: reads delegate to the live view, writes
+			// dispatch through the store so the missing opt-in throws the
+			// `mem-cud` hint (and the installed runner executes post-opt-in).
+			// Hand-written one-liners — no `table.ts` inheritance in the
+			// read-only bundle.
+			const verbs = {
+				supportsReturning() {
+					return self.supportsWriteReturning()
+				},
+				executeCommand<Source>(command: WriteCommand<object, Source>): number {
+					return self.execute(
+						shell as unknown as WriteTarget<object, MemHandle, false>,
+						command as WriteCommand<object, Source>
+					)
+				},
+				executeCommandReturning<Source>(command: WriteCommand<object, Source>): readonly object[] {
+					return self.executeReturning(
+						shell as unknown as WriteTarget<object, MemHandle, false>,
+						command as WriteCommand<object, Source>
+					)
+				},
+				insert(rows: readonly object[]): number {
+					return verbs.executeCommand({ kind: 'insert', rows })
+				},
+				insertGet(rows: readonly object[]): readonly object[] {
+					return verbs.executeCommandReturning({ kind: 'insert', rows })
+				},
+				update(
+					match: Match<object>,
+					patch: Partial<object> | ((row: object) => Partial<object>),
+					options?: { allowFullTable?: boolean; expected?: 'one'; extra?: Record<string, unknown> }
+				): number {
+					return verbs.executeCommand({ ...options, kind: 'update', match, patch })
+				},
+				updateGet(
+					match: Match<object>,
+					patch: Partial<object> | ((row: object) => Partial<object>),
+					options?: { allowFullTable?: boolean; expected?: 'one'; extra?: Record<string, unknown> }
+				): readonly object[] {
+					return verbs.executeCommandReturning({ ...options, kind: 'update', match, patch })
+				},
+				delete(
+					match: Match<object>,
+					options?: { allowFullTable?: boolean; expected?: 'one'; extra?: Record<string, unknown> }
+				): number {
+					return verbs.executeCommand({ ...options, kind: 'delete', match })
+				},
+				deleteGet(
+					match: Match<object>,
+					options?: { allowFullTable?: boolean; expected?: 'one'; extra?: Record<string, unknown> }
+				): readonly object[] {
+					return verbs.executeCommandReturning({ ...options, kind: 'delete', match })
+				},
+				deleteFrom<Source>(
+					source: WriteCommandSource<Source>,
+					match: (target: object, source: Source) => boolean,
+					options?: { allowFullTable?: boolean; expected?: 'one'; extra?: Record<string, unknown> }
+				): number {
+					return verbs.executeCommand({ ...options, kind: 'deleteFrom', source, match })
+				},
+				deleteFromGet<Source>(
+					source: WriteCommandSource<Source>,
+					match: (target: object, source: Source) => boolean,
+					options?: { allowFullTable?: boolean; expected?: 'one'; extra?: Record<string, unknown> }
+				): readonly object[] {
+					return verbs.executeCommandReturning({
+						...options,
+						kind: 'deleteFrom',
+						source,
+						match,
+					})
+				},
+				upsert(
+					match: Match<object>,
+					insert: object,
+					patch: Partial<object> | ((row: object) => Partial<object>)
+				): number {
+					return verbs.executeCommand({ kind: 'upsert', match, insert, patch })
+				},
+				upsertGet(
+					match: Match<object>,
+					insert: object,
+					patch: Partial<object> | ((row: object) => Partial<object>)
+				): readonly object[] {
+					return verbs.executeCommandReturning({ kind: 'upsert', match, insert, patch })
+				},
+				mergeFrom<Source>(
+					source: WriteCommandSource<Source>,
+					match: (target: object, source: Source) => boolean,
+					actions: {
+						whenMatched?: (target: object, source: Source) => Partial<object>
+						whenNotMatched: (source: Source) => object
+					}
+				): number {
+					return verbs.executeCommand({ kind: 'mergeFrom', source, match, ...actions })
+				},
+				mergeFromGet<Source>(
+					source: WriteCommandSource<Source>,
+					match: (target: object, source: Source) => boolean,
+					actions: {
+						whenMatched?: (target: object, source: Source) => Partial<object>
+						whenNotMatched: (source: Source) => object
+					}
+				): readonly object[] {
+					return verbs.executeCommandReturning({
+						kind: 'mergeFrom',
+						source,
+						match,
+						...actions,
+					})
+				},
+			}
+			const shell = Object.assign(Object.create(view), verbs, {
+				handle: collection,
+				rows: collection,
+				store: self,
+				owner: self,
+				delegate: view,
+			})
+			return shell as unknown as SyncMemTableShell<object>
 		}
-		if (scalarCollectionKind(source) !== null) {
-			return new SyncMemTable(
-				source as unknown as MemHandle<object>,
-				this
-			) as unknown as SyncMemTable<Entry>
-		}
+		return SyncMemStore.readableFrom(source as Iterable<Entry>)
+	}
+	static readableFrom<Entry>(source: Iterable<Entry>): SyncQueryable<Entry> {
 		assertReadableQueryable(source, 'from')
 		assertIterableRoot(source as Iterable<Entry>, 'from')
-		return new DirectQueryable(source as Iterable<Entry>, [], this.owner)
+		const owner = SyncMemStore.instance as unknown as AExecutor<MemHandle, false>
+		return new DirectQueryable(source as Iterable<Entry>, [], owner)
 	}
-	protected doExecute<Target extends object, Source = any>(
-		target: WriteTarget<Target, MemHandle, false>,
-		command: WriteCommand<Target, Source>,
-		result: 'count'
-	): number
-	protected doExecute<Target extends object, Source = any>(
-		target: WriteTarget<Target, MemHandle, false>,
-		command: WriteCommand<Target, Source>,
-		result: 'rows'
-	): readonly Target[]
-	protected doExecute<Target extends object, Source = any>(
-		target: WriteTarget<Target, MemHandle, false>,
-		command: WriteCommand<Target, Source>,
-		result: 'count' | 'rows'
-	): number | readonly Target[] {
-		const collection = (target as SyncMemTable<Target>).handle as Target[] | Set<Target>
-		const rows = runDirectSync(collection, command)
-		return result === 'count' ? rows.length : rows
+	protected doExecute(): never {
+		throw new Error(
+			`Sync CUD is not installed: add \`import '@linq.ts/core/mem-cud'\` once ` +
+				`(any file in the app) to enable sync writes.`
+		)
 	}
+}
+
+/**
+ * Readable sync in-memory root shell (see `SyncMemStoreShell`): `from`
+ * returns thin table shells for Array/Set, read-only views otherwise.
+ * `doExecute` throws until `@linq.ts/core/mem-cud` patches the runner.
+ */
+export type SyncMemStore = SyncMemStoreShell
+// (no biome-ignore: `type X` + `const X` in different declarations is the
+// documented type/value-pair pattern, not a redeclaration)
+export const SyncMemStore = SyncMemStoreShell
+
+/** Read-only shell `from`: any non-string iterable yields a live `DirectQueryable` view. */
+export function syncFrom<Entry>(source: Iterable<Entry>): SyncQueryable<Entry> {
+	return SyncMemStore.readableFrom(source)
 }

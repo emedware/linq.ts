@@ -1,3 +1,4 @@
+import { from as memFrom } from '@linq.ts/core'
 import { expect } from 'chai'
 import type { Department, User } from '../../knex/tests/provider'
 import { clearQueries, provider } from '../../knex/tests/provider'
@@ -29,7 +30,7 @@ describe('lq-compile knex parity (emitted calls run on Knex)', () => {
 			'departments',
 			`return (${compiled.code}).toArray()`
 		) as (...args: unknown[]) => Promise<unknown[]>
-		const emitted = await fn(users, users, departments)
+		const emitted = await fn(memFrom, users, departments)
 		const expected = await lq<{
 			user: string
 			dept: string
@@ -48,7 +49,7 @@ describe('lq-compile knex parity (emitted calls run on Knex)', () => {
 		const fn = new Function('from', 'users', `return (${compiled.code}).toArray()`) as (
 			...args: unknown[]
 		) => Promise<unknown[]>
-		const emitted = await fn(users, users)
+		const emitted = await fn(memFrom, users)
 		const expected = await lq<{
 			dept: string
 			n: number
@@ -68,7 +69,7 @@ describe('lq-compile knex parity (emitted calls run on Knex)', () => {
 		const fn = new Function('from', 'users', `return (${compiled.code}).toArray()`) as (
 			...args: unknown[]
 		) => Promise<unknown[]>
-		const emitted = await fn(users, users)
+		const emitted = await fn(memFrom, users)
 		const expected = await lq<{
 			name: string
 			dept: string

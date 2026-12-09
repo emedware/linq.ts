@@ -393,7 +393,8 @@ export function lqPlugin(options: LqPluginOptions = {}): {
 				// Probe the *transformed* result for an existing helper import
 				// (not the pre-transform source: the old template text is gone).
 				// Source-driven writes also need `from` (@linq.ts/core) to wrap
-				// plain-iterable sources; it is guarded the same way.
+				// plain-iterable sources, and every write-target wrap passes
+				// bare `__from` as the wrap fn; it is guarded the same way.
 				if (compiled.some((c) => c.write) && !/__lqEmit/.test(result)) {
 					const anchor = result.match(/^\s*import[^\n]*\n/)
 					const stmt = `import * as __lqEmit from '${emitModule}';\nconst __emit = __lqEmit;\n`
@@ -402,8 +403,8 @@ export function lqPlugin(options: LqPluginOptions = {}): {
 						: stmt + result
 				}
 				if (
-					/__from\(/.test(result) &&
-					!new RegExp(`from ['"]${fromModule.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]`).test(
+					/__from[\s(,)]/.test(result) &&
+					!/(?:import\s*\{[^}]*\bfrom\s+as\s+__from\b|import\s*\*\s*as\s+__from\b|(?:const|let|var)\s+__from\b|function\s+__from\b)/.test(
 						result
 					)
 				) {

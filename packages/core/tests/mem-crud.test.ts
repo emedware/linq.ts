@@ -1,4 +1,5 @@
 import { expect } from 'chai'
+import '../src/mem-cud'
 import { MemStore, MemTable } from '../src/mem'
 import { MemQueryable } from '../src/mem-linq'
 import type { Queryable } from '../src/query'

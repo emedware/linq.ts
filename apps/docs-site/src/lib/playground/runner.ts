@@ -316,63 +316,12 @@ function findWhereArgs(js: string): string[] {
 /**
  * Display form of the emitted chain for the JS tab/pane.
  *
- * `compileBody` emits `((__base) => guard)(baseExpr).where(...).select(...)` so
- * the same code runs against Queryables and raw iterables. For display that
- * guard is ~200 chars of plumbing noise burying the actual query, so strip it
- * and show the fluent chain readers recognize: `from(users).where(...).select(...)`.
- * Evaluation always uses the raw chain — this is presentation only.
+ * `compileBody` emits `from(baseExpr).where(...).select(...)` (both `from`
+ * flavors are idempotent, so the head is already the fluent chain readers
+ * recognize). Display is the raw chain, formatted.
  */
 function displayChain(js: string): string {
-	const guardHead =
-		"((__base) => ((__base !== null && typeof __base === 'object' && typeof __base.where === 'function' && typeof __base.select === 'function') ? __base : from(__base))"
-	const headVariants = [guardHead, guardHead.replaceAll("'", '"')]
-	for (const head of headVariants) {
-		if (!js.startsWith(head)) continue
-		// Shape is `HEAD.op(...).op(...))(base)`: the whole chain is the IIFE
-		// body applied to the source. Split trailing `)(base)` off the end,
-		// lift the source into the `from(...)` head the docs teach.
-		const rest = js.slice(head.length)
-		const split = splitTrailingCall(rest)
-		if (!split) return rest
-		return `from(${split.arg})${split.ops}`
-	}
 	return js
-}
-
-/** Split `OPS...)(arg)` into ops + arg; null when the shape doesn't match. */
-function splitTrailingCall(rest: string): { ops: string; arg: string } | null {
-	const trimmed = rest.trimEnd()
-	if (!trimmed.endsWith(')')) return null
-	// Walk backwards from the final `)` to its matching `(` (string-aware);
-	// the char before it must be `)` for the `)(arg)` IIFE-call shape.
-	let depth = 0
-	let inStr: string | null = null
-	for (let i = trimmed.length - 1; i >= 0; i--) {
-		const ch = trimmed[i]
-		if (inStr) {
-			if (ch === inStr) {
-				// Count preceding backslashes: escaped quote doesn't close.
-				let bs = 0
-				let j = i - 1
-				while (j >= 0 && trimmed[j] === '\\') {
-					bs++
-					j--
-				}
-				if (bs % 2 === 0) inStr = null
-			}
-			continue
-		}
-		if (ch === '"' || ch === "'" || ch === '`') inStr = ch
-		else if (ch === ')') depth++
-		else if (ch === '(') {
-			depth--
-			if (depth === 0) {
-				if (i === 0 || trimmed[i - 1] !== ')') return null
-				return { ops: trimmed.slice(0, i - 1), arg: trimmed.slice(i + 1, -1) }
-			}
-		}
-	}
-	return null
 }
 
 /** Run the lq → JS+SQL+Rows+plan pipeline. */

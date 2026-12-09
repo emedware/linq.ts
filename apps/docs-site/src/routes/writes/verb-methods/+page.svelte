@@ -87,11 +87,13 @@
 
 <h2 class="text-2xl font-bold mt-8">Sync writes (in-memory)</h2>
 <p class="opacity-80 mt-2">
-	<code>core/sync</code> <code>from(rows)</code> over an object collection (<code
-		>Entry[] | Set&lt;Entry&gt;</code
-	>) yields a sync table with the same verbs returning plain counts/snapshots — no promises.
-	Any other non-string iterable yields a read-only <code>SyncQueryable</code>. Matching,
-	defined-patch, clone, plan, and guard logic is shared with async; only
+	<code>core/sync</code> <code>from(rows)</code> over Array/Set yields a live
+	<code>SyncMemTable</code>; any other non-string iterable yields a read-only
+	<code>SyncQueryable</code> view. One additive import —
+	<code>import '@linq.ts/core/mem-cud'</code> (any file in the app) — restores the
+	write runner: tables expose the same verbs returning plain counts/snapshots — no promises.
+	Without the import, writes throw the opt-in error loudly, never
+	silent. Matching, defined-patch, clone, plan, and guard logic is shared with async; only
 	<code>mergeFrom</code>/<code>deleteFrom</code> materialization differs (sync
 	<code>toArray()</code>, rejecting async sources before mutation).
 </p>

@@ -12,14 +12,14 @@ export type TableDeleteOptions = Pick<
 	Extract<WriteCommand<object>, { kind: 'delete' }>,
 	'expected' | 'allowFullTable'
 >
-export type TableMergeActions<Entry extends object, Source> =
+export type TableMergeActions<Entry, Source> =
 	| { whenMatched: (t: Entry, s: Source) => Partial<Entry>; whenNotMatched?: (s: Source) => Entry }
 	| { whenMatched?: (t: Entry, s: Source) => Partial<Entry>; whenNotMatched: (s: Source) => Entry }
 
 export abstract class AStore<Handle = unknown> extends AExecutor<Handle> {
 	abstract beginTransaction(): Promise<Transaction<Handle>>
 	abstract beginScopedTransaction(
-		targets: readonly WriteTarget<object, Handle>[]
+		targets: readonly WriteTarget<unknown, Handle>[]
 	): Promise<Transaction<Handle>>
 	transaction<Ts extends Record<string, AnyTable<Handle>>, R>(
 		targets: Ts,

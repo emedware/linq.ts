@@ -50,7 +50,11 @@
 	</code>
 	roots — no async import, no promise in the path. Write <code>select</code>s must project object
 	rows (<code>select {'{'} n: e.n {'}'}</code>; scalar <code>select e</code> is rejected, same rule
-	as the runtime tag). Full agent guide: <code>packages/lq/skills/build/SKILL.md</code> (ships with
+	as the runtime tag). <code>emit-sync</code> imports
+	<code>SyncWriteOnlyQueryable</code> directly (no ctor param, no splice), so
+	add <code>import '@linq.ts/core/mem-cud'</code> once in the app
+	(hand-written CUD) when in-memory sync writes must execute.
+	Full agent guide: <code>packages/lq/skills/build/SKILL.md</code> (ships with
 	the <code>@linq.ts/lq</code> npm tarball as the <code>lq-build</code> skill).
 </p>
 
@@ -58,17 +62,25 @@
 
 <h2 class="text-2xl font-bold mt-6">Rollup + compiled-sync dogfood</h2>
 <p class="py-4 opacity-80">
-	<code>fixtures/lq-sync</code> applies the skill end to end: one compiled sync <code>lq</code>
-	command inserts even numbers from a source <code>Set</code> into a target <code>Set</code> via
-	<code>@linq.ts/core/sync</code>, then displays <code>2,4,6,8</code>. It installs
-	<code>@linq.ts/core</code>
+	<code>fixtures/lq-sync</code> applies the skill end to end: a read-only entry
+	(<code>from</code>/<code>orderby</code>/<code>select</code> over a source
+	<code>Set</code>, displaying <code>1..8</code>) plus a
+	<code>+mem-cud</code> write entry (one compiled sync <code>lq</code>
+	command inserting even numbers from a source <code>Set</code> into a target
+	<code>Set</code> via <code>@linq.ts/core/sync</code> + the
+	<code>@linq.ts/core/mem-cud</code> opt-in, displaying <code>2,4,6,8</code>).
+	It installs <code>@linq.ts/core</code>
 	+ <code>@linq.ts/lq</code> from packed tarballs (workspace-excluded, like an external user),
-	bundles with rollup twice (plain + terser-minified, deps inlined via <code>nodeResolve</code>),
-	and its test asserts both bundles hold the expected numbers and carry no parser markers (<code>
+	bundles each entry with rollup twice (plain + terser-minified, deps inlined via <code>nodeResolve</code>),
+	and its tests assert every bundle holds the expected numbers and carries no parser markers (<code>
 		desugar
-	</code>, <code>constructLqWrite</code>, <code>acorn</code>). Current sizes:
-	<code>dist/bundle.js 74,214 bytes (gzip 18,097)</code>,
-	<code>dist/bundle.min.js 33,012 bytes (gzip 8,403)</code> (ceilings in
+	</code>, <code>constructLqWrite</code>, <code>acorn</code>); the default carries no CUD
+	machinery while the <code>+mem-cud</code> output keeps it (markers-present assertion guards the
+	<code>sideEffects: false</code> + bare-import retention). Current sizes:
+	read-only <code>dist/bundle.js 39,721 bytes (gzip 10,732)</code>,
+	<code>dist/bundle.min.js 15,706 bytes (gzip 4,595)</code>;
+	<code>+mem-cud dist/bundle-cud.js 72,824 bytes (gzip 18,940)</code>,
+	<code>dist/bundle-cud.min.js 28,980 bytes (gzip 8,015)</code> (ceilings in
 	<code>scripts/report-sizes.mjs</code> + <code>test/bundle.test.mjs</code>). Re-verify with
 	<code>sh fixtures/lq-sync/refresh.sh</code>
 	(repacks tarballs, clean <code>npm install</code>, build + bundle + test).

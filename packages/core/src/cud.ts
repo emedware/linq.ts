@@ -14,11 +14,7 @@ export interface BaseWriteTarget<Handle = unknown, Async extends boolean = true>
  * Flavor-selected: `Async=true` (default) extends the async `Queryable`;
  * `Async=false` extends the sync `SyncQueryable` with zero behavioral drift.
  */
-export type WriteTarget<
-	Entry extends object,
-	Handle = unknown,
-	Async extends boolean = true,
-> = Async extends true
+export type WriteTarget<Entry, Handle = unknown, Async extends boolean = true> = Async extends true
 	? BaseWriteTarget<Handle, Async> & Queryable<Entry>
 	: BaseWriteTarget<Handle, Async> & SyncQueryable<Entry>
 
@@ -41,7 +37,7 @@ export type Patch<Entry> = Partial<Entry> | ((current: Entry) => Partial<Entry>)
 export type WriteCommandSource<Source = any> = Queryable<Source> | SyncQueryable<Source>
 
 /** Write command, flavor-agnostic: both sync and async executors accept the same shape. */
-export type WriteCommand<Target extends object, Source = any> =
+export type WriteCommand<Target, Source = any> =
 	| { readonly kind: 'insert'; readonly rows: readonly Target[] }
 	| {
 			readonly kind: 'update'
@@ -103,7 +99,7 @@ export abstract class AExecutor<Handle = unknown, Async extends boolean = true> 
 	 * @param target - writable root (must share this executor's `owner`)
 	 * @param command - one of `insert`/`update`/`delete`/`upsert`/`mergeFrom`
 	 */
-	execute<Target extends object, Source = any>(
+	execute<Target, Source = any>(
 		target: WriteTarget<Target, Handle, Async>,
 		command: WriteCommand<NoInfer<Target>, Source>
 	): Await<Async, number> {
@@ -113,14 +109,14 @@ export abstract class AExecutor<Handle = unknown, Async extends boolean = true> 
 	/**
 	 * Run a write command, returning affected snapshots (clones, in source order for merges).
 	 */
-	executeReturning<Target extends object, Source = any>(
+	executeReturning<Target, Source = any>(
 		target: WriteTarget<Target, Handle, Async>,
 		command: WriteCommand<NoInfer<Target>, Source>
 	): Await<Async, readonly Target[]> {
 		this.check(target, command)
 		return this.doExecute(target, command, 'rows')
 	}
-	private check<Target extends object, Source>(
+	private check<Target, Source>(
 		target: WriteTarget<Target, Handle, Async>,
 		command: WriteCommand<Target, Source>
 	): void {
@@ -128,17 +124,17 @@ export abstract class AExecutor<Handle = unknown, Async extends boolean = true> 
 			throw new Error('Write target belongs to another CUD executor.')
 		assertWriteAllowed(command)
 	}
-	protected abstract doExecute<Target extends object, Source = any>(
+	protected abstract doExecute<Target, Source = any>(
 		target: WriteTarget<Target, Handle, Async>,
 		command: WriteCommand<Target, Source>,
 		result: 'count'
 	): Await<Async, number>
-	protected abstract doExecute<Target extends object, Source = any>(
+	protected abstract doExecute<Target, Source = any>(
 		target: WriteTarget<Target, Handle, Async>,
 		command: WriteCommand<Target, Source>,
 		result: 'rows'
 	): Await<Async, readonly Target[]>
-	protected abstract doExecute<Target extends object, Source = any>(
+	protected abstract doExecute<Target, Source = any>(
 		target: WriteTarget<Target, Handle, Async>,
 		command: WriteCommand<Target, Source>,
 		result: 'count' | 'rows'
@@ -179,7 +175,7 @@ export interface Transaction<Handle = unknown> extends AExecutor<Handle> {
 	 * @returns `Queryable` over the staged view (guarded: rejects after settlement)
 	 * @throws when the transaction is settled, or the target belongs to another executor
 	 */
-	query<Entry extends object>(target: WriteTarget<Entry, Handle>): Queryable<Entry>
+	query<Entry>(target: WriteTarget<Entry, Handle>): Queryable<Entry>
 }
 
 /**
@@ -337,9 +333,7 @@ export function guardScopedQuery<Entry>(
  * assertWriteAllowed({ kind: 'delete', match: {} }) // throws
  * ```
  */
-export function assertWriteAllowed<Target extends object, Source>(
-	command: WriteCommand<Target, Source>
-): void {
+export function assertWriteAllowed<Target, Source>(command: WriteCommand<Target, Source>): void {
 	if (command.kind !== 'update' && command.kind !== 'delete') return
 	if (typeof command.match === 'function') return
 	const supplied = Object.values(command.match).some((value) => value !== undefined)

@@ -19,8 +19,9 @@ export type {
 } from './cud'
 export { MemStore, mem } from './mem'
 export { DirectQueryable, empty, from, MemQueryable, range, repeat } from './mem-linq'
-export type { MemHandle, SyncMemTable } from './mem-sync'
-export { fromScalar, SyncMemStore, scalarCollectionKind } from './mem-sync'
+export type { MemHandle, SyncMemTableShell } from './mem-sync'
+export { SyncMemStore, scalarCollectionKind } from './mem-sync'
+export type { SyncMemTable } from './mem-cud'
 export type { Await, SameFlavor } from './query'
 export {
 	asPredicate,

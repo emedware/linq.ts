@@ -486,7 +486,7 @@ export const syncExtrasMethods = [
 	'selectMany',
 ] as const
 export type SyncExtrasMethod = (typeof syncExtrasMethods)[number]
-export type SyncMemTableExtras<Entry extends object> = Pick<SyncQueryable<Entry>, SyncExtrasMethod>
+export type SyncMemTableExtras<Entry> = Pick<SyncQueryable<Entry>, SyncExtrasMethod>
 /**
  * Async-view counterparts of the sync extras: same names and parameters as
  * {@link SyncMemTableExtras}, results lifted to the async `Queryable`
@@ -494,7 +494,7 @@ export type SyncMemTableExtras<Entry extends object> = Pick<SyncQueryable<Entry>
  * `zip`/`selectMany` keep their own type parameters identical to the
  * hand-written declarations they replace.
  */
-export type MemTableExtras<Entry extends object> = {
+export type MemTableExtras<Entry> = {
 	reverse(): Queryable<Entry>
 	append(entry: Entry): Queryable<Entry>
 	prepend(entry: Entry): Queryable<Entry>

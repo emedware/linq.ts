@@ -1,18 +1,16 @@
 import type { Transaction, WriteCommand, WriteCommandSource, WriteTarget } from './cud'
 import { AExecutor, guardScopedQuery } from './cud'
-import { DirectQueryable, empty, MemQueryable, range, repeat, setDefaultMemOwner } from './mem-linq'
-import type { MemHandle } from './mem-sync'
 import {
 	applyArrayDeleteFrom,
 	applyArrayMerge,
 	applySetDeleteFrom,
 	applySetMerge,
-	cloneRow,
-	isObjectCollection,
 	runArrayDirectSync,
 	runSetDirectSync,
-	scalarCollectionKind,
-} from './mem-sync'
+} from './mem-cud'
+import { DirectQueryable, empty, MemQueryable, range, repeat, setDefaultMemOwner } from './mem-linq'
+import type { MemHandle } from './mem-sync'
+import { cloneRow, isObjectCollection, scalarCollectionKind } from './mem-sync'
 import type { IterableRoot, MemTableExtras, Queryable, SyncQueryable } from './query'
 import { syncExtrasMethods } from './query'
 import { AStore } from './store'
@@ -20,11 +18,13 @@ import { ATable } from './table'
 import { idFct } from './utils'
 import { assertReadableQueryable } from './write-only-common'
 
-export type { MemHandle, SyncMemTable } from './mem-sync'
+export type { SyncMemTable } from './mem-cud'
+export type { MemHandle } from './mem-sync'
 // Back-compat: `mem.ts` stays the full async+sync entry, so sync helpers
-// historically imported from here keep resolving. New code (and the
-// `@linq.ts/core/sync` entry) imports them from `./mem-sync` directly.
-export { fromScalar, SyncMemStore, scalarCollectionKind } from './mem-sync'
+// historically imported from here keep resolving. The dedicated write edge
+// is `./mem-cud`; new code (and the `@linq.ts/core/sync` entry) imports the
+// table + store from `./mem-sync` directly.
+export { SyncMemStore, scalarCollectionKind } from './mem-sync'
 
 /**
  * Materialize a merge/deleteFrom source once, before the target mutates. Accepts any
@@ -63,7 +63,7 @@ async function runArrayMerge<Target extends object, Source>(
 	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
 ): Promise<readonly Target[]> {
 	const sourceRows = await materializeMergeSource(command.source)
-	return applyArrayMerge(rows, sourceRows, command)
+	return applyArrayMerge(rows as object[], sourceRows, command as never) as readonly Target[]
 }
 /**
  * Delete a materialized source's hit-set from an array target. The source is
@@ -76,7 +76,7 @@ async function runArrayDeleteFrom<Target extends object, Source>(
 	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
 ): Promise<readonly Target[]> {
 	const sourceRows = await materializeMergeSource(command.source, 'deleteFrom')
-	return applyArrayDeleteFrom(rows, sourceRows, command)
+	return applyArrayDeleteFrom(rows as object[], sourceRows, command as never) as readonly Target[]
 }
 /**
  * Merge a materialized source into a Set target. Works from an ordered
@@ -89,7 +89,7 @@ async function runSetMerge<Target extends object, Source>(
 	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
 ): Promise<readonly Target[]> {
 	const sourceRows = await materializeMergeSource(command.source)
-	return applySetMerge(rows, sourceRows, command)
+	return applySetMerge(rows as Set<object>, sourceRows, command as never) as readonly Target[]
 }
 /**
  * Delete a materialized source's hit-set from a Set target. Works from an
@@ -101,7 +101,7 @@ async function runSetDeleteFrom<Target extends object, Source>(
 	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
 ): Promise<readonly Target[]> {
 	const sourceRows = await materializeMergeSource(command.source, 'deleteFrom')
-	return applySetDeleteFrom(rows, sourceRows, command)
+	return applySetDeleteFrom(rows as Set<object>, sourceRows, command as never) as readonly Target[]
 }
 
 /**
@@ -114,7 +114,7 @@ function runArrayDirect<Target extends object, Source>(
 ): Promise<readonly Target[]> | readonly Target[] {
 	if (command.kind === 'mergeFrom') return runArrayMerge(rows, command)
 	if (command.kind === 'deleteFrom') return runArrayDeleteFrom(rows, command)
-	return runArrayDirectSync(rows, command)
+	return runArrayDirectSync(rows as object[], command as never) as readonly Target[]
 }
 
 /** Set-native command runner — async merge/deleteFrom edges via the async materializer. */
@@ -124,7 +124,7 @@ function runSetDirect<Target extends object, Source>(
 ): Promise<readonly Target[]> | readonly Target[] {
 	if (command.kind === 'mergeFrom') return runSetMerge(rows, command)
 	if (command.kind === 'deleteFrom') return runSetDeleteFrom(rows, command)
-	return runSetDirectSync(rows, command)
+	return runSetDirectSync(rows as Set<object>, command as never) as readonly Target[]
 }
 
 /** Dispatch to the array or Set runner based on the backing collection. */
@@ -132,8 +132,13 @@ function runDirect<Target extends object, Source>(
 	target: MemHandle<Target>,
 	command: WriteCommand<Target, Source>
 ): Promise<readonly Target[]> | readonly Target[] {
-	if (target instanceof Set) return runSetDirect(target, command)
-	return runArrayDirect(target, command)
+	if (target instanceof Set)
+		return runSetDirect(target as Set<object>, command as never) as
+			| Promise<readonly Target[]>
+			| readonly Target[]
+	return runArrayDirect(target as object[], command as never) as
+		| Promise<readonly Target[]>
+		| readonly Target[]
 }
 
 /**
@@ -150,7 +155,7 @@ const memTableExtraMethods = syncExtrasMethods.filter(
 	(m): m is Exclude<(typeof syncExtrasMethods)[number], 'reverse'> => m !== 'reverse'
 )
 
-class MemTableBase<Entry extends object> extends ATable<Entry, MemHandle> {
+class MemTableBase<Entry> extends ATable<Entry, MemHandle> {
 	constructor(
 		private readonly collection: MemHandle<Entry>,
 		readonly owner: MemStore
@@ -182,10 +187,10 @@ class MemTableBase<Entry extends object> extends ATable<Entry, MemHandle> {
 	}
 }
 
-const MemTableMixed = idFct<typeof MemTableBase, SyncQueryable<object>>(
-	MemTableBase,
+const MemTableMixed = idFct<typeof MemTableBase, SyncQueryable<unknown>>(
+	MemTableBase as unknown as typeof MemTableBase,
 	memTableExtraMethods,
-	(self) => self.delegate,
+	(self) => self.delegate as unknown as SyncQueryable<unknown>,
 	(result) => result as unknown
 )
 
@@ -203,9 +208,7 @@ const MemTableMixed = idFct<typeof MemTableBase, SyncQueryable<object>>(
  * await provider.execute(target, { kind: 'insert', rows: [{ id: 1 }] })
  * ```
  */
-export interface MemTable<Entry extends object>
-	extends ATable<Entry, MemHandle>,
-		MemTableExtras<Entry> {
+export interface MemTable<Entry> extends ATable<Entry, MemHandle>, MemTableExtras<Entry> {
 	readonly handle: MemHandle<Entry>
 	readonly rows: MemHandle<Entry>
 	readonly store: MemStore
@@ -213,12 +216,10 @@ export interface MemTable<Entry extends object>
 	/** Public sync pipeline view for `idFct` forwarding (same object as `sync()`). */
 	readonly delegate: SyncQueryable<Entry>
 }
-export const MemTable: new <Entry extends object>(
+export const MemTable: new <Entry>(
 	collection: MemHandle<Entry>,
 	owner: MemStore
-) => ATable<Entry, MemHandle> & MemTable<Entry> = MemTableMixed as unknown as new <
-	Entry extends object,
->(
+) => ATable<Entry, MemHandle> & MemTable<Entry> = MemTableMixed as unknown as new <Entry>(
 	collection: MemHandle<Entry>,
 	owner: MemStore
 ) => ATable<Entry, MemHandle> & MemTable<Entry>
@@ -244,24 +245,20 @@ export class MemStore extends AStore<MemHandle> {
 		setDefaultMemOwner(MemStore.shared)
 		return MemStore.shared
 	}
-	from<Entry>(source: MemHandle<Entry>): MemTable<Entry & object>
-	from<Entry>(source: never): MemTable<Entry & object> | Queryable<Entry>
+	from<Entry>(source: MemHandle<Entry>): MemTable<Entry>
+	from<Entry>(source: never): MemTable<Entry> | Queryable<Entry>
 	// implementation signature covers all overloads:
 	from(source: MemHandle<unknown> | Iterable<unknown>): MemTable<object>
-	from<Entry extends object>(
-		source: MemHandle<Entry> | IterableRoot<Entry>
-	): MemTable<Entry> | Queryable<Entry> {
+	from<Entry>(source: MemHandle<Entry> | IterableRoot<Entry>): MemTable<Entry> | Queryable<Entry> {
 		if (isObjectCollection(source)) {
-			return new MemTable(source as MemHandle<object>, this) as unknown as Queryable<Entry>
+			return new MemTable(source as MemHandle<Entry>, this) as unknown as MemTable<Entry>
 		}
 		if (scalarCollectionKind(source) !== null) {
 			// Scalar table: same MemTable runner (insert tolerates scalars;
 			// match/patch stay object-shaped, enforced at execution). One
 			// localized cast — MemTable runners clone via structuredClone,
 			// which handles primitives.
-			return new MemTable(source as unknown as MemHandle<object>, this) as unknown as MemTable<
-				Entry & object
-			>
+			return new MemTable(source as unknown as MemHandle<Entry>, this) as unknown as MemTable<Entry>
 		}
 		return MemQueryable.from(source as IterableRoot<Entry>, this.owner)
 	}
@@ -287,37 +284,37 @@ export class MemStore extends AStore<MemHandle> {
 	 * and roots owned by another executor reject with no mutation.
 	 */
 	beginScopedTransaction(
-		targets: readonly WriteTarget<object, MemHandle>[]
+		targets: readonly WriteTarget<unknown, MemHandle>[]
 	): Promise<MemTransaction> {
 		for (const target of targets) {
 			if (target == null || typeof target !== 'object' || !('handle' in target)) {
 				throw new Error('Transaction target must be a writable root with a handle.')
 			}
-			if ((target as WriteTarget<object, MemHandle>).owner !== this.owner) {
+			if ((target as WriteTarget<unknown, MemHandle>).owner !== this.owner) {
 				throw new Error('Write target belongs to another CUD executor.')
 			}
 		}
 		return Promise.resolve(new MemTransaction(this, this.owner))
 	}
-	protected async doExecute<Target extends object, Source>(
+	protected async doExecute<Target, Source>(
 		t: WriteTarget<Target, MemHandle>,
 		c: WriteCommand<Target, Source>,
 		r: 'count'
 	): Promise<number>
-	protected async doExecute<Target extends object, Source>(
+	protected async doExecute<Target, Source>(
 		t: WriteTarget<Target, MemHandle>,
 		c: WriteCommand<Target, Source>,
 		r: 'rows'
 	): Promise<readonly Target[]>
-	protected async doExecute<Target extends object, Source>(
+	protected async doExecute<Target, Source>(
 		target: WriteTarget<Target, MemHandle>,
 		command: WriteCommand<Target, Source>,
 		result: 'count' | 'rows'
 	): Promise<number | readonly Target[]> {
-		const rows = await runDirect(
-			(target as ATable<Target, MemHandle>).handle as Target[] | Set<Target>,
-			command
-		)
+		const rows = (await runDirect(
+			(target as ATable<Target, MemHandle>).handle as unknown as MemHandle<object>,
+			command as WriteCommand<object, Source>
+		)) as readonly Target[]
 		return result === 'count' ? rows.length : rows
 	}
 }
@@ -369,16 +366,14 @@ export class MemTransaction extends AExecutor<MemHandle> implements Transaction<
 	 * @returns guarded `Queryable` over the staged copy (live rows untouched until `commit()`)
 	 * @throws when the transaction is settled, or the target belongs to another executor
 	 */
-	query<Entry extends object>(target: WriteTarget<Entry, MemHandle>): Queryable<Entry> {
+	query<Entry>(target: WriteTarget<Entry, MemHandle>): Queryable<Entry> {
 		if (this.settled) throw new Error('Transaction has already been committed or rolled back.')
 		if ((target as WriteTarget<Entry, MemHandle>).owner !== this.owner)
 			throw new Error('Write target belongs to another CUD executor.')
 		const stagedView = MemQueryable.from(this.stagingFor(target) as IterableRoot<Entry>, this.owner)
 		return guardScopedQuery(stagedView, () => this.settled)
 	}
-	private stagingFor<Entry extends object>(
-		target: WriteTarget<Entry, MemHandle>
-	): Entry[] | Set<Entry> {
+	private stagingFor<Entry>(target: WriteTarget<Entry, MemHandle>): Entry[] | Set<Entry> {
 		const live = target.handle as unknown
 		let copy = this.staged.get(live as MemHandle) as Entry[] | Set<Entry> | undefined
 		if (!copy) {
@@ -392,24 +387,27 @@ export class MemTransaction extends AExecutor<MemHandle> implements Transaction<
 		}
 		return copy
 	}
-	protected doExecute<Target extends object, Source>(
+	protected doExecute<Target, Source>(
 		t: WriteTarget<Target, MemHandle>,
 		c: WriteCommand<Target, Source>,
 		r: 'count'
 	): Promise<number>
-	protected doExecute<Target extends object, Source>(
+	protected doExecute<Target, Source>(
 		t: WriteTarget<Target, MemHandle>,
 		c: WriteCommand<Target, Source>,
 		r: 'rows'
 	): Promise<readonly Target[]>
-	protected async doExecute<Target extends object, Source>(
+	protected async doExecute<Target, Source>(
 		t: WriteTarget<Target, MemHandle>,
 		c: WriteCommand<Target, Source>,
 		r: 'count' | 'rows'
 	): Promise<number | readonly Target[]> {
 		if (this.settled)
 			return Promise.reject(new Error('Transaction has already been committed or rolled back.'))
-		const rows = await runDirect(this.stagingFor(t), c)
+		const rows = (await runDirect(
+			this.stagingFor(t) as unknown as MemHandle<object>,
+			c as WriteCommand<object, Source>
+		)) as readonly Target[]
 		return r === 'count' ? rows.length : rows
 	}
 	async commit(): Promise<void> {

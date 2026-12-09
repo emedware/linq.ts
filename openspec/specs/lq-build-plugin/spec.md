@@ -78,12 +78,20 @@ Build validation SHALL recognize the shared CUD grammar and diagnostics. Compile
 
 ### Requirement: Sync read emission uses injected sync from
 
-Compiled sync read templates SHALL route base-root detection through the injected sync `__from` helper rather than a bare `from` reference.
+Compiled sync read templates SHALL wrap the base through the injected sync
+`__from` helper, and async templates through the bare `from` reference.
+Both roots are idempotent — plain iterables become roots, existing
+queryables pass through with no double-wrap.
 
 #### Scenario: Plain iterable read source compiles
 
 - **WHEN** compiling `` lq`from n in ${plainIterable} orderby n select n` `` for a sync bundle
-- **THEN** the emitted code calls the injected sync `__from` for non-queryable bases (no `ReferenceError`), returns the same rows as the runtime tag, and the bundle imports `from` only from the sync entry.
+- **THEN** the emitted code calls the injected sync `__from` unconditionally (no `ReferenceError`), returns the same rows as the runtime tag, and the bundle imports `from` only from the sync entry.
+
+#### Scenario: Queryable base passes through
+
+- **WHEN** compiling `` lq`from u in ${users} select u` `` where `${users}` is already a queryable
+- **THEN** the emitted `__from(${users})` / `from(${users})` returns the same pipeline (no double-wrap), with byte-identical rows to the runtime tag.
 
 ### Requirement: Sync write emission targets sync helper
 

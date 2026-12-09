@@ -1,4 +1,5 @@
 import { from, mem, writeOptions } from '@linq.ts/core'
+import '@linq.ts/core/mem-cud'
 import { expect } from 'chai'
 import lq from '../src/index'
 

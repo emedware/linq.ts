@@ -1,7 +1,7 @@
 import { defineConfig } from 'tsdown'
 
 export default defineConfig({
-	entry: ['src/index.ts', 'src/provide.ts', 'src/sync.ts'],
+	entry: ['src/index.ts', 'src/provide.ts', 'src/sync.ts', 'src/mem-cud.ts'],
 	format: ['esm', 'cjs'],
 	dts: true,
 	clean: true,

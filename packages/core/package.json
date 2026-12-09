@@ -18,6 +18,11 @@
       "types": "./dist/sync.d.ts",
       "import": "./dist/sync.js",
       "require": "./dist/sync.cjs"
+    },
+    "./mem-cud": {
+      "types": "./dist/mem-cud.d.ts",
+      "import": "./dist/mem-cud.js",
+      "require": "./dist/mem-cud.cjs"
     }
   },
   "sideEffects": false,

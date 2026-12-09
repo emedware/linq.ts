@@ -54,7 +54,7 @@ export function isTable(value: unknown): boolean {
  * `ATable` (async `Queryable`) and sync tables (sync `SyncQueryable`)
  * each expose their flavor's read surface.
  */
-export abstract class ATableBase<Entry extends object, Handle, Async extends boolean = true>
+export abstract class ATableBase<Entry, Handle, Async extends boolean = true>
 	implements BaseWriteTarget<Handle, Async>
 {
 	/** Capability brand (see {@link TABLE_SOURCE}). */
@@ -166,11 +166,11 @@ export abstract class ATableBase<Entry extends object, Handle, Async extends boo
  * shared surface excludes; `SyncMemTable` keeps `syncQueryable()`, the
  * `SyncQueryable` memory-only extras, and the sync iterator.
  */
-export abstract class AQueryTable<
-	Entry extends object,
+export abstract class AQueryTable<Entry, Handle, Async extends boolean = true> extends ATableBase<
+	Entry,
 	Handle,
-	Async extends boolean = true,
-> extends ATableBase<Entry, Handle, Async> {
+	Async
+> {
 	/** Flavor pipeline both leaves provide (`queryable()` async, `syncQueryable()` sync). */
 	protected abstract queryable(): Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
 	/**
@@ -377,7 +377,7 @@ installForwardingStubs(
 		self.source() as unknown as Record<string, (...args: never[]) => unknown>
 )
 
-export abstract class ATable<Entry extends object, Handle>
+export abstract class ATable<Entry, Handle>
 	extends AQueryTable<Entry, Handle, true>
 	implements Queryable<Entry>
 {

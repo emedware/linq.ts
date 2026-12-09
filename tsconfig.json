@@ -13,6 +13,7 @@
 			"@linq.ts/core": ["./packages/core/src/index"],
 			"@linq.ts/core/provide": ["./packages/core/src/provide"],
 			"@linq.ts/core/sync": ["./packages/core/src/sync"],
+			"@linq.ts/core/mem-cud": ["./packages/core/src/mem-cud"],
 			"@linq.ts/lq": ["./packages/lq/src/index"],
 			"@linq.ts/lq/plugin": ["./packages/lq/src/plugin"],
 			"@linq.ts/lq/grammars": ["./packages/lq/src/grammars"],

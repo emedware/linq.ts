@@ -15,12 +15,38 @@ const resolve = () =>
 export default defineConfig([
 	{
 		input: 'src/main.ts',
-		output: { file: 'dist/bundle.js', format: 'es', sourcemap: true },
+		output: { file: 'dist/bundle.js', format: 'es' },
 		plugins: [compile, ts(), resolve()],
 	},
 	{
 		input: 'src/main.ts',
-		output: { file: 'dist/bundle.min.js', format: 'es', sourcemap: true },
+		output: { file: 'dist/bundle.min.js', format: 'es' },
+		plugins: [compile, ts(), resolve(), terser()],
+	},
+	// `+mem-cud` write variant: same pipeline over the CUD entry point, so
+	// the old full-sync ceilings keep guarding the write path.
+	{
+		input: 'src/main-cud.ts',
+		output: { file: 'dist/bundle-cud.js', format: 'es' },
+		plugins: [compile, ts(), resolve()],
+	},
+	{
+		input: 'src/main-cud.ts',
+		output: { file: 'dist/bundle-cud.min.js', format: 'es' },
+		plugins: [compile, ts(), resolve(), terser()],
+	},
+	// No-opt-in negative control (verbs, no `lq` template): same insert shape
+	// as `main-cud.ts` but WITHOUT the `mem-cud` side-effect import, so the
+	// bundle must carry no CUD machinery and must throw the opt-in error at
+	// execution. `compile` is a no-op here (no `lq` template) — that's the point.
+	{
+		input: 'src/main-cud-oops.ts',
+		output: { file: 'dist/bundle-cud-oops.js', format: 'es' },
+		plugins: [compile, ts(), resolve()],
+	},
+	{
+		input: 'src/main-cud-oops.ts',
+		output: { file: 'dist/bundle-cud-oops.min.js', format: 'es' },
 		plugins: [compile, ts(), resolve(), terser()],
 	},
 ])
