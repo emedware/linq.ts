@@ -40,7 +40,13 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <Code snippet={codeHtml['core-filter-sql']} />
 
+<h2 class="text-2xl font-bold mt-8">Explicit <code>bind</code> for closure values</h2>
+<p class="py-2 opacity-80 text-sm">
+	Hand-written lambdas can close over outer variables the same way: <code>from(rows).bind({`{ k }`}).where((e) =&gt; e.stuff &gt; k)</code>. <code>bind</code> maps names to snapshotted scalar values (<code>number | string | boolean | null | undefined</code>), evaluated at the call site — mutating the outer variable later changes nothing on any provider. Bind first, before the operator that mentions the names: an unbound free identifier fails at parse time naming the missing key. Lambda parameters shadow bind keys; bind keys colliding with a range/<code>let</code> name (or a <code>__</code>-sentinel, except the compiler's own <code>__vN</code>) throw. On knex/IDB/sheets a bound identifier lowers to a <code>?</code> parameter like an inlined literal; on mem/sync the run closure is frozen at composition, so rows match knex exactly.
+</p>
+
 <h2 class="text-2xl font-bold mt-8">IndexedDB: index plans plus residual filtering</h2>
+
 <p class="py-2 opacity-80 text-sm">
 	The same calls run in the browser: equality on the keyPath (or a declared index field) lowers to <code>IDBKeyRange</code>, everything else filters client-side with local value-equality, and composition opens no database. Wheres after a projection, join, or <code>groupBy</code> match the new shape. See <a class="link" href="/idb/queries">Queries &amp; key ranges</a>.
 </p>

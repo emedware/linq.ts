@@ -1,6 +1,9 @@
 import { from } from '@linq.ts/core'
+import { from as syncFrom } from '@linq.ts/core/sync'
 import { expect } from 'chai'
+import { resetBindSyntheticCounter } from '../src/desugar'
 import * as lqEmitRead from '../src/emit-read'
+import * as lqEmitReadSync from '../src/emit-read-sync'
 import lq from '../src/index'
 import { compileBody, compileSource, validateSource } from '../src/plugin'
 
@@ -19,6 +22,16 @@ async function runCompiled(code: string, scope: Record<string, unknown>): Promis
 		...args: unknown[]
 	) => Promise<unknown[]>
 	return fn({ ...lqEmitRead, from }, ...names.map((n) => scope[n]))
+}
+
+/** Evaluate sync-flavored emitted code with sync `from` + placeholder values in scope. */
+async function runCompiledSync(code: string, scope: Record<string, unknown>): Promise<unknown[]> {
+	const names = Object.keys(scope)
+	// eslint-disable-next-line @typescript-eslint/no-implied-eval
+	const fn = new Function('__emit', ...names, `return (${code}).toArray()`) as (
+		...args: unknown[]
+	) => unknown[]
+	return fn({ ...lqEmitReadSync, from: syncFrom }, ...names.map((n) => scope[n]))
 }
 
 describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
@@ -267,17 +280,17 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 		)
 	})
 
-	it('receiver shorthand with a bound placeholder validates; compile needs the opt-in', async () => {
-		// Value placeholders in expression position are a compile error by
-		// design without the opt-in: validate passes, compile throws naming
-		// the flag. Runtime rows still match between the forms.
+	it('receiver shorthand with a bound placeholder compiles via emitted bind', async () => {
+		// Value placeholders in expression position emit `.bind({ k })`: validate
+		// passes and compile succeeds; runtime rows match between the forms.
 		const bodies = [
 			'from u in ${users} where u.age > ${min} select u.{ name }',
 			'from u in ${users} where u.age > ${min} select { name: u.name }',
 		]
 		for (const body of bodies) {
 			expect(validateSource(lqFile(body), 'f.ts'), body).to.deep.equal([])
-			expect(() => compileSource(lqFile(body), 'f.ts'), body).to.throw(/allowValuePlaceholders/)
+			const [compiled] = compileSource(lqFile(body), 'f.ts')
+			expect(compiled.code, body).to.contain('.bind({ min })')
 		}
 		const users = [
 			{ name: 'a', age: 20 },
@@ -294,17 +307,17 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 		expect(expanded).to.deep.equal([{ name: 'b' }])
 	})
 
-	it('value placeholders compile on mem roots with single evaluation', async () => {
-		// `where u.age > ${min}` + `select { n: ${k} }`: verbatim splice, one
-		// evaluation each. Runs through the mem (closure-executing) path.
+	it('value placeholders compile via emitted bind with single evaluation', async () => {
+		// `where u.age > ${min}` + `select { n: ${k} }`: bare identifiers emit
+		// `.bind({ min, k })`, evaluated once at construction.
 		const users = [
 			{ name: 'a', age: 20 },
 			{ name: 'b', age: 30 },
 		]
-		const code = compileBody('from u in ${users} where u.age > ${min} select { n: ${k} }', {
-			allowValuePlaceholders: true,
-		}) as string
+		resetBindSyntheticCounter()
+		const code = compileBody('from u in ${users} where u.age > ${min} select { n: ${k} }') as string
 		expect(code, 'should compile').to.be.a('string')
+		expect(code).to.contain('.bind({ min, k })')
 		let minEvals = 0
 		let kEvals = 0
 		const mkMin = (): number => {
@@ -329,16 +342,34 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 		expect(emitted).to.deep.equal(runtime)
 	})
 
-	it('value placeholders need the opt-in by default (knex-safe)', () => {
-		// Without the opt-in, value placeholders are a compile error naming
-		// the flag (Knex lowers lambdas through `parsePredicate`, which rejects
-		// free identifiers — the runtime tag inlines them as `?` bindings).
-		expect(() => compileBody('from u in ${users} where u.age > ${min} select u.name')).to.throw(
-			/allowValuePlaceholders/
+	it('complex placeholder emits a global synthetic bind', async () => {
+		resetBindSyntheticCounter()
+		const code = compileBody('from u in ${users} where u.age > ${k + 1} select u.name') as string
+		expect(code).to.contain('const __v0 = (k + 1)')
+		expect(code).to.contain('.bind({ __v0 })')
+		expect(code).to.contain('u.age > __v0')
+		// A second template never collides on __vN.
+		const code2 = compileBody('from u in ${users} where u.age > ${k + 2} select u.name') as string
+		expect(code2).to.contain('__v1')
+		const min = 25
+		const users = [
+			{ name: 'a', age: 20 },
+			{ name: 'b', age: 30 },
+		]
+		await check(
+			'from u in ${users} where u.age > ${k + 1} select u.name',
+			{ users, k: min },
+			() => {
+				const v0 = min + 1
+				return Promise.resolve(
+					from(users)
+						.bind({ v0 })
+						.where((u) => u.age > v0)
+						.select((u) => u.name)
+						.toArray()
+				)
+			}
 		)
-		expect(
-			validateSource(lqFile('from u in ${users} where u.age > ${min} select u.name'), 'f.ts')
-		).to.deep.equal([])
 	})
 
 	it('let alpha-rename on range-var collision compiles with parity', async () => {
@@ -393,6 +424,47 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 						.toArray()
 				)
 		)
+	})
+
+	it('sync flavor hoists every placeholder to a const with no .bind call', async () => {
+		resetBindSyntheticCounter()
+		const code = compileBody('from u in ${users} where u.age > ${min} select { n: ${k} }', {
+			flavor: 'sync',
+		}) as string
+		expect(code, 'should compile').to.be.a('string')
+		expect(code).to.not.contain('.bind(')
+		expect(code).to.contain('const __v0 = (min)')
+		expect(code).to.contain('const __v1 = (k)')
+		expect(code).to.contain('u.age > __v0')
+		expect(code).to.contain('{ n: __v1 }')
+		const users = [
+			{ name: 'a', age: 20 },
+			{ name: 'b', age: 30 },
+		]
+		const emitted = await runCompiledSync(code, { users, min: 25, k: 7 })
+		expect(emitted).to.deep.equal([{ n: 7 }])
+		const emittedAgain = await runCompiledSync(code, { users, min: 35, k: 8 })
+		expect(emittedAgain).to.deep.equal([])
+	})
+
+	it('sync flavor snapshots hoisted values (evaluate-once, not live closure)', async () => {
+		resetBindSyntheticCounter()
+		const code = compileBody('from u in ${users} where u.age > ${min} select u.name', {
+			flavor: 'sync',
+		}) as string
+		expect(code).to.not.contain('.bind(')
+		expect(code).to.contain('const __v0 = (min)')
+		// The hoisted const is read through the lambda: rows reflect the value
+		// at emission-evaluation time, even if the outer variable later mutates.
+		let min = 25
+		const users = [
+			{ name: 'a', age: 20 },
+			{ name: 'b', age: 30 },
+		]
+		const emitted = await runCompiledSync(code, { users, min })
+		min = 999
+		expect(emitted).to.deep.equal(['b'])
+		void min
 	})
 
 	it('duplicate output fields fail validation in both forms', () => {

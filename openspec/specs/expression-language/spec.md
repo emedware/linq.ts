@@ -30,3 +30,11 @@ The system SHALL expose `parsePredicate`, `parseObject`, `parseValue`, `parseJoi
 #### Scenario: Closure capture rejected
 - **WHEN** parsing `where(u => u.name === evil)` where `evil` is a closure local
 - **THEN** parsing throws an unsupported-free-identifier error rather than compiling it as a column.
+
+### Requirement: Parse entry points accept a bindings scope
+
+The system SHALL extend `parsePredicate`, `parseObject`, `parseValue`, `parseJoinResult`, `parseGroupResult` (and scalar/join/group variants) with an explicit bindings scope mapping names to scalar values. A bare identifier matching a bound name lowers to a bound parameter; unmatched bare identifiers keep throwing the unsupported-free-identifier error.
+
+#### Scenario: Bound identifier compiles, unbound still rejects
+- **WHEN** parsing `where(u => u.age > k)` with scope `{ k: 5 }`
+- **THEN** the IR is `age > DbAtom(5)`; without the scope it throws as today.

@@ -1,7 +1,9 @@
 // Deferred cross-source join `Queryable` (transparent-join-across 3.2).
+import { type Bindings, freezeLambda, mergeBindings, toBindings } from './bindings'
 import { installUnsupportedStubs } from './write-only-common'
 
 const stubMethods = [
+	'bind',
 	'concat',
 	'union',
 	'unionBy',
@@ -43,6 +45,7 @@ export class DeferredCrossJoin<Entry> {
 	private failure: unknown = null
 	private state: 'idle' | 'running' | 'completed' | 'failed' = 'idle'
 	private ops: CrossJoinOp[] = []
+	private bindings: Bindings = {}
 	constructor(
 		private readonly runRows: () => Promise<Entry[]>,
 		owner?: object
@@ -90,15 +93,36 @@ export class DeferredCrossJoin<Entry> {
 	}
 	private branching<R>(op: CrossJoinOp): DeferredCrossJoin<R> {
 		const next = new DeferredCrossJoin<R>(() => this.dispatch() as unknown as Promise<R[]>)
-		const child = next as unknown as { ops: CrossJoinOp[] }
+		const child = next as unknown as { ops: CrossJoinOp[]; bindings: Bindings }
+		child.bindings = { ...this.bindings }
 		child.ops = [...this.ops, op]
 		return next
 	}
+	bind(
+		values: Record<string, number | string | boolean | null | undefined>
+	): DeferredCrossJoin<Entry> {
+		const next = toBindings(values as Record<string, unknown>)
+		const out = new DeferredCrossJoin<Entry>(() => this.dispatch() as unknown as Promise<Entry[]>)
+		const child = out as unknown as { ops: CrossJoinOp[]; bindings: Bindings }
+		child.ops = [...this.ops]
+		child.bindings = mergeBindings(this.bindings, next)
+		return out
+	}
 	where(p: (entry: Entry) => boolean): DeferredCrossJoin<Entry> {
-		return this.branching({ kind: 'where', run: p as (row: never) => boolean })
+		const frozen =
+			Object.keys(this.bindings).length === 0
+				? p
+				: (freezeLambda(p as (...a: never[]) => unknown, this.bindings) as (
+						entry: Entry
+					) => boolean)
+		return this.branching({ kind: 'where', run: frozen as (row: never) => boolean })
 	}
 	select<O>(s: (entry: Entry) => O): DeferredCrossJoin<O> {
-		return this.branching({ kind: 'select', run: s as (row: never) => unknown })
+		const frozen =
+			Object.keys(this.bindings).length === 0
+				? s
+				: (freezeLambda(s as (...a: never[]) => unknown, this.bindings) as (entry: Entry) => O)
+		return this.branching({ kind: 'select', run: frozen as (row: never) => unknown })
 	}
 	skip(n: number): DeferredCrossJoin<Entry> {
 		return this.branching({ kind: 'skip', n })

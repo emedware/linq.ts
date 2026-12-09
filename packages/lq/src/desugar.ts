@@ -59,6 +59,7 @@ import {
 	splitJoinFragment,
 	splitLetFragment,
 	splitOrderbyKeys,
+	splitPlaceholders,
 	splitUpdateDeleteHeadFragment,
 } from './parser'
 
@@ -2098,36 +2099,32 @@ export function analyzeStructure(
  * Verbose compile-mode diagnostic for a valid-but-uncompilable read template.
  * Returns null when the template analyzes (compilable) — callers must check
  * validation first: an invalid shape reports its validation diagnostic, not
- * this fallback reason. Covers the four surviving fallbacks (value
- * placeholders without the opt-in, pair-carry second-`from`, `join` after
- * `select ... into`, `where` after `group ... into`) plus a generic tail for
- * any other analysis rejection.
+ * this fallback reason. Covers the three surviving structural fallbacks
+ * (pair-carry second-`from`, `join` after `select ... into`, `where` after
+ * `group ... into`) plus a generic tail for any other analysis rejection.
  */
 export function explainReadFallback(
 	body: string,
 	valuesLength: number,
-	options: AnalyzeOptions = {}
+	_options: AnalyzeOptions = {}
 ): string | null {
-	if (!hasValuePlaceholderOutsideSource(body) || options.allowValuePlaceholders) {
-		const fallback: { message: string } = { message: '' }
-		try {
-			const result = analyzeStructureInner(body, valuesLength, options, fallback)
-			if (result) return null
-		} catch {
-			return 'template is not statically analyzable in compile mode'
-		}
-		if (fallback.message) return fallback.message
+	void _options
+	const fallback: { message: string } = { message: '' }
+	try {
+		const result = analyzeStructureInner(body, valuesLength, {}, fallback)
+		if (result) return null
+	} catch {
 		return 'template is not statically analyzable in compile mode'
 	}
-	return (
-		'value placeholders in expression position need `lqPlugin({ allowValuePlaceholders: true })` ' +
-		'(mem/sync roots only — knex lowers lambdas through `parsePredicate`, which rejects free ' +
-		'identifiers, so the runtime tag inlines values as `?` bindings instead)'
-	)
+	if (fallback.message) return fallback.message
+	return 'template is not statically analyzable in compile mode'
 }
 
-/** NUL value-placeholder marker outside a whole-`in ${src}` source position. */
-function hasValuePlaceholderOutsideSource(body: string): boolean {
+/** NUL value-placeholder marker outside a whole-`in ${src}` source position.
+ * Kept for documentation: value placeholders in expression position now emit
+ * `.bind()` instead of gating compilation.
+ */
+function _hasValuePlaceholderOutsideSource(body: string): boolean {
 	// Whole-source positions are exactly `in \0N\0`; strip them, then any
 	// remaining marker is a value placeholder in expression position.
 	const stripped = body.replace(/\bin\s+\0\d+\0/g, '')
@@ -2141,34 +2138,41 @@ function hasValuePlaceholderOutsideSource(body: string): boolean {
  * it accepts, `desugar` also accepts — the plugin double-checks by running
  * `desugar` with stub values, so emission never diverges from runtime.
  *
- * Compile-analysis options. `allowValuePlaceholders` widens the parse probe
- * so value placeholders (`\0N\0`, e.g. `where u.age > ${min}`) compile for
- * closure-executing roots (mem/sync, which run lambdas natively). Knex lowers
- * lambdas through `parsePredicate`, which rejects free identifiers — so the
- * strict gate (default) throws in compile mode (the runtime tag inlines
- * values as `?` bindings).
+ * Value placeholders (`\0N\0`, e.g. `where u.age > ${min}`) always compile
+ * now. Async: bare identifiers emit `.bind({ k })`, complex expressions
+ * emit a global `const __vN = (expr)` + `.bind({ __vN })`, so bound
+ * identifiers lower to `?` parameters on every provider exactly like inlined
+ * literals. Sync: every placeholder hoists to a `const __vN = (expr)` (the
+ * const itself is the evaluated-once snapshot) with NO `.bind` call — sync
+ * never parses lambdas, so there is nothing for `bind`/freeze to do.
  * `flavor` selects the emit target: `'async'` (default) emits
  * `constructLqEmitWrite` + bare-`__from` chains; `'sync'` emits
  * `constructLqEmitWriteSync` + bare-`__from` chains (flavor `from`) for
  * sync bundles.
  */
 export interface AnalyzeOptions {
-	allowValuePlaceholders?: boolean
 	flavor?: 'async' | 'sync'
 }
 
 function analyzeStructureInner(
 	body: string,
 	valuesLength: number,
-	options: AnalyzeOptions = {},
+	_options: AnalyzeOptions = {},
 	fallback?: { message: string }
 ): LqAnalysis | null {
+	void _options
 	const reject = (message: string): null => {
 		if (fallback && !fallback.message) fallback.message = message
 		return null
 	}
 	const parsed = parseLqBody(body, valuesLength)
 	if (parsed.clauses.length === 0 || parsed.clauses[0].kind !== 'from') return null
+	// Whole-body value expressions for the parse probe (index-aligned with
+	// NUL markers). Bare identifiers mask to their own name (they emit
+	// `.bind({ k })`, so they are bound — never free); complex expressions
+	// mask to a `__vN` synthetic. `compileBody`'s emission reads the same
+	// verbatim exprs via `splitPlaceholders`.
+	const exprsForProbe = splitPlaceholders(body).exprs
 	const rangeVars = new Set<string>()
 	const lets: Record<string, string> = {}
 	const pendingJoins: {
@@ -2189,13 +2193,16 @@ function analyzeStructureInner(
 	let groupIntoPending = false
 	/** `select ... into` continuations seen (nested `into` chains supported). */
 	let selectIntoCount = 0
-	// Value placeholders (`\0N\0`) mask to `0` for the probe (mirrors
-	// `checkWriteSelectObject`) when `allowValuePlaceholders` is set; emission
-	// splices the verbatim `${...}` exprs. Strict by default: Knex lowers
-	// lambdas through `parsePredicate` (free identifiers rejected), so only
-	// closure-executing roots (mem/sync) opt in.
+	// Value placeholders (NUL) mask to valid identifiers for the parse probe:
+	// bare-identifier placeholders mask to their own name (they emit
+	// `.bind({ k })`, so they are bound — never free); complex expressions
+	// mask to a `__vN` synthetic matching emission. Strict syntax check only
+	// (no identifier discovery — the key comes from the placeholder index).
 	const probeText = (frag: string): string =>
-		options.allowValuePlaceholders ? maskValuePlaceholders(frag) : frag
+		frag.replace(/\0(\d+)\0/g, (_m, n) => {
+			const raw = (exprsForProbe[Number(n)] ?? '0').trim()
+			return /^[A-Za-z_][A-Za-z0-9_]*$/.test(raw) ? raw : `__v${n}`
+		})
 	const parseable = (frag: string): boolean => {
 		try {
 			parse(`(function(){ return (${probeText(frag)}); })`, { ecmaVersion: 2020 })
@@ -2716,6 +2723,20 @@ function outerUsedLater(clauses: { text: string }[], fromIdx: number, name: stri
 }
 
 /**
+ * Module-global synthetic counter for complex placeholder emission
+ * (`__vN`). Global — not per-queryable, not per-template — so two templates
+ * in one file never collide. Monotonic within the process; output stability
+ * is not promised (build artifact, not API). `__`-prefixed by construction so
+ * range-var collision is impossible.
+ */
+let bindSyntheticCounter = 0
+
+/** Reset the synthetic counter (tests only). */
+export function resetBindSyntheticCounter(): void {
+	bindSyntheticCounter = 0
+}
+
+/**
  * Emit the equivalent method-call chain for a statically analyzable
  * template. `exprs` are the verbatim `${...}` expressions from
  * `splitPlaceholders` (index-aligned with NUL markers). The base source
@@ -2730,13 +2751,54 @@ export function emitMethodCalls(
 	analysis: LqAnalysis,
 	markedBody: string,
 	exprs: string[],
-	_options: AnalyzeOptions = {}
+	options: AnalyzeOptions = {}
 ): string {
-	void _options
+	const sync = options.flavor === 'sync'
 	const letsMap = new Map<string, string>(Object.entries(analysis.lets))
+	/** All live names a bind key must not collide with: range vars + lets (async emission only). */
+	const liveNames = new Set<string>([...collectRangeNames(analysis), ...Object.keys(analysis.lets)])
+	/** Value-placeholder bindings: marker index → emitted bind key (async) or hoisted const (sync). */
+	const bindKeys = new Map<number, string>()
+	/** `const __vN = (expr)` prologues for complex placeholders (async) or every placeholder (sync), in order. */
+	const bindPreludes: string[] = []
+	const isBareIdentifier = (expr: string): boolean => /^[A-Za-z_][A-Za-z0-9_]*$/.test(expr.trim())
+	/**
+	 * Emit key for a marker index. Async: bare identifiers bind under their own
+	 * name, anything else under a `__vN` synthetic (range/`let` collisions
+	 * rejected). Sync: every placeholder hoists to a `__vN` const — the const
+	 * itself IS the snapshot (evaluated once), so no `.bind` call runs and the
+	 * sync bundle never needs the `bind`/freeze machinery.
+	 */
+	const keyForMarker = (idx: number): string => {
+		const existing = bindKeys.get(idx)
+		if (existing) return existing
+		const raw = (exprs[idx] ?? 'undefined').trim()
+		let key: string
+		if (!sync && isBareIdentifier(raw)) {
+			key = raw
+			if (liveNames.has(key))
+				throw new Error(
+					`lq: cannot compile template: value placeholder \${${idx}} binds '${key}' which collides with a range/let name — rename the range variable or the outer variable.`
+				)
+		} else {
+			key = `__v${bindSyntheticCounter++}`
+			bindPreludes.push(`const ${key} = (${exprs[idx] ?? 'undefined'})`)
+		}
+		bindKeys.set(idx, key)
+		return key
+	}
 	const splice = (frag: string): string => {
 		const withLets = applyLets(frag, letsMap)
-		return withLets.replace(/\0(\d+)\0/g, (_m, n) => exprs[Number(n)] ?? 'undefined')
+		return withLets.replace(/\0(\d+)\0/g, (_m, n) => {
+			const idx = Number(n)
+			// Whole-source markers never reach expression splicing (the base
+			// emits verbatim); guard anyway so a stray marker is loud.
+			if (idx === analysis.sourceIndex)
+				throw new Error(
+					`lq: cannot compile template: source placeholder \${${idx}} in expression position — the first \`from\` source must be the whole \`in \${src}\`.`
+				)
+			return keyForMarker(idx)
+		})
 	}
 	const r0 = analysis.rangeVar
 	const baseExpr = exprs[analysis.sourceIndex]
@@ -2896,7 +2958,40 @@ export function emitMethodCalls(
 			scope = ['__result']
 		}
 	}
-	return parts.join('')
+	const joined = parts.join('')
+	if (bindKeys.size === 0) return joined
+	// Sync: every placeholder already hoisted to a `__vN` const (the const is
+	// the snapshot) — no `.bind` call, so the sync bundle never touches the
+	// bind/freeze machinery. Async keeps `.bind({ k })` / `.bind({ __vN })`.
+	if (sync) {
+		const prelude = bindPreludes.join('; ')
+		return `(() => { ${prelude}; return (${joined}); })()`
+	}
+	const names = [...bindKeys.values()]
+	if (new Set(names).size !== names.length)
+		throw new Error(
+			'lq: cannot compile template: duplicate bind key after synthetic naming — this is a compiler bug.'
+		)
+	const head = `${fromRef}(${baseExpr})`
+	const chain = `${head}.bind({ ${names.join(', ')} })${joined.slice(head.length)}`
+	// Complex placeholders declare `const __vN = (expr)` prologues: wrap the
+	// chain in an IIFE so the emission stays a single expression.
+	if (bindPreludes.length === 0) return chain
+	const prelude = bindPreludes.join('; ')
+	return `(() => { ${prelude}; return (${chain}); })()`
+}
+
+/** All range-ish names a bind key must not collide with: range var, join/group scopes, into aliases. */
+function collectRangeNames(analysis: LqAnalysis): string[] {
+	const out = new Set<string>([analysis.rangeVar])
+	for (const op of analysis.ops) {
+		const o = op as unknown as Record<string, string | undefined>
+		for (const f of ['rangeVar', 'outerVar', 'innerVar', 'intoVar', 'groupVar'] as const) {
+			const v = o[f]
+			if (typeof v === 'string' && v !== '' && !v.startsWith('__')) out.add(v)
+		}
+	}
+	return [...out]
 }
 
 /** Nearest unconsumed `group` before select op `k`, mirroring `findPendingGroup`. */

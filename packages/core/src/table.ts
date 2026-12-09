@@ -173,6 +173,36 @@ export abstract class AQueryTable<Entry, Handle, Async extends boolean = true> e
 	source(): Queryable<Entry> & SyncQueryable<Entry> {
 		return this.queryable() as Queryable<Entry> & SyncQueryable<Entry>
 	}
+	/**
+	 * Bind closure values for remotely compiled lambdas.
+	 *
+	 * Bind FIRST — before the first operator that mentions the names. Values
+	 * snapshot at the call, frozen for the rest of the chain: mutating the
+	 * outer variable later (`k = 2`) changes nothing on any provider — mem,
+	 * sync, knex, IDB and sheets all observe the frozen value (mem/sync freeze
+	 * run closures at composition; knex/IDB/sheets lower bound identifiers to
+	 * `?` parameters). A `bind` MUST precede its first use: parsing a free
+	 * identifier with no active binding throws the free-identifier diagnostic
+	 * with a "did you forget `.bind` before this operator?" hint.
+	 *
+	 * Lambda parameters shadow bind keys (standard JS scoping); the `lq`
+	 * compiler rejects a bind key colliding with a visible range/`let` name.
+	 * Shorthand (`.bind({ k })`) is the documented convention; aliasing
+	 * (`.bind({ v: k })`) binds identically under its written key — the runtime
+	 * object carries no spelling of how it was written. Typos fail at parse
+	 * time with the free-identifier hint naming the missing key.
+	 *
+	 * Table roots forward to their provider pipeline: `table.bind({ k })`
+	 * returns a bound queryable view (reads only — write targets stay tables).
+	 */
+	bind(
+		values: Record<string, number | string | boolean | null | undefined>
+	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
+		const q = this.queryable() as unknown as {
+			bind(v: Record<string, number | string | boolean | null | undefined>): unknown
+		}
+		return q.bind(values) as Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	}
 	declare where: (
 		p: Predicate<Entry>
 	) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>

@@ -17,22 +17,14 @@
 
 ## lq compile coverage (what compile mode accepts vs rejects — no silent fallback)
 
-`compile` emits verbatim method calls. Anything it rejects throws a verbose
-build error — the `lq` tag is never kept as-is. Invalid shapes fail with the
-runtime-identical validation diagnostic; the four valid-but-uncompilable
-shapes below fail with a WHY diagnostic (opt-in flag or restructuring hint).
+`compile` emits `.bind()`-carrying method calls (`where u.age > ${min}` →
+`__emit.from(users).bind({ min }).where((u) => (u.age > min))`; complex
+expressions emit a `const __vN = (expr)` + `.bind({ __vN })`). Anything it
+rejects throws a verbose build error — the `lq` tag is never kept as-is.
+Invalid shapes fail with the runtime-identical validation diagnostic; the
+structural four below fail with a WHY diagnostic (restructuring hint).
 `validate-only` mode and the runtime tag accept all valid shapes, including
 the four below.
-
-### Value placeholders in expressions (opt-in)
-
-- `where u.age > ${min}`, `select { n: ${k} }`, and any fragment with a NUL
-  marker outside a whole-`in ${src}` source.
-- Default: compile error naming `allowValuePlaceholders` (knex lowers lambdas
-  through `parsePredicate`, which rejects free identifiers — the runtime tag
-  inlines values as `?` bindings). Opt in per mem/sync app with
-  `lqPlugin({ allowValuePlaceholders: true })`; the stub re-run stays
-  authoritative.
 
 ### Valid-but-uncompilable (verbose compile error, runtime + validate-only OK)
 

@@ -48,14 +48,6 @@ export {
 export interface LqPluginOptions {
 	mode?: 'validate-only' | 'compile'
 	tag?: string
-	/** Compile-mode roots that execute lambdas natively (closures OK).
-	 * When set, value placeholders in expression position compile; Knex
-	 * ({ default }) keeps the strict gate — its lambdas lower through
-	 * `parsePredicate`, which rejects free identifiers, so those templates
-	 * stay on the runtime tag (values inline as `?` bindings).
-	 * Accepts `'mem'` (also used for `@linq.ts/core/sync` closure roots).
-	 */
-	allowValuePlaceholders?: AnalyzeOptions['allowValuePlaceholders']
 	/** Emit flavor: `'async'` (default) targets `constructLqEmitWrite` +
 	 * bare-`__from` with `@linq.ts/lq/emit` + `@linq.ts/core` imports;
 	 * `'sync'` targets `constructLqEmitWriteSync` + bare-`__from` with
@@ -403,7 +395,6 @@ export function lqPlugin(options: LqPluginOptions = {}): {
 			if (mode === 'compile') {
 				const flavor = options.flavor ?? 'async'
 				const compiled = compileSource(code, id, tag, {
-					allowValuePlaceholders: options.allowValuePlaceholders,
 					flavor,
 				})
 				if (compiled.length === 0) return null

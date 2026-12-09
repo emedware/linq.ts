@@ -1,5 +1,7 @@
 // Transparent-join-across entry is intentionally NOT in the default bundle.
 // See `src/join-across-entry.ts` (config-only public surface).
+
+export * from './bindings'
 export * from './bound-table'
 export * from './cross-join'
 export * from './cud'

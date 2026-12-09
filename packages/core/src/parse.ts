@@ -1,5 +1,6 @@
 import { type Expression, type Literal, parse } from 'acorn'
-import { type AnalyzedObject, DbObject, type DbValue, DbVariable } from './lx-types'
+import type { Bindings } from './bindings'
+import { type AnalyzedObject, DbAtom, DbObject, type DbValue, DbVariable } from './lx-types'
 import { parseExpression, toDbValue } from './nodes'
 import type { SyncQueryable } from './query'
 
@@ -17,7 +18,10 @@ import type { SyncQueryable } from './query'
  * parseObject((u: User) => ({ name: u.name })) // DbObject { name: DbVariable }
  * ```
  */
-export function parseObject<Entry, Output>(selector: (entry: Entry) => Output): DbObject<Output> {
+export function parseObject<Entry, Output>(
+	selector: (entry: Entry) => Output,
+	bindings: Bindings = {}
+): DbObject<Output> {
 	const source = selector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
 
@@ -41,7 +45,10 @@ export function parseObject<Entry, Output>(selector: (entry: Entry) => Output): 
 		if (prop.type === 'Property') {
 			const key =
 				prop.key.type === 'Identifier' ? prop.key.name : String((prop.key as Literal).value)
-			const value = toDbValue(parseExpression(prop.value as Expression), {})
+			const value = toDbValue(
+				parseExpression(prop.value as Expression, withBindingsScope({}, bindings)),
+				{}
+			)
 			properties[key] = value
 		}
 		// Skip spread elements and method definitions as they're not supported in our object literals
@@ -61,7 +68,10 @@ export function parseObject<Entry, Output>(selector: (entry: Entry) => Output): 
  * @returns `DbValue` IR for the predicate
  * @throws when the source is not a function, or references unsupported syntax
  */
-export function parsePredicate<Entry>(predicate: (entry: Entry) => boolean): DbValue {
+export function parsePredicate<Entry>(
+	predicate: (entry: Entry) => boolean,
+	bindings: Bindings = {}
+): DbValue {
 	const source = predicate.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
 
@@ -83,13 +93,13 @@ export function parsePredicate<Entry>(predicate: (entry: Entry) => boolean): DbV
 		// For block statements, get the first statement
 		const statement = body.body[0]
 		if (statement.type === 'ExpressionStatement') {
-			return toDbValue(parseExpression(statement.expression), {})
+			return toDbValue(parseExpression(statement.expression, withBindingsScope({}, bindings)), {})
 		}
 		throw new Error('Expected an expression statement in the function body')
 	}
 
 	// For arrow functions with implicit return, the body is already the expression
-	return toDbValue(parseExpression(body), {})
+	return toDbValue(parseExpression(body, withBindingsScope({}, bindings)), {})
 }
 
 /**
@@ -101,6 +111,23 @@ export type ParseScope = 'outer' | 'inner'
 
 function scopeSentinel(scope: ParseScope): DbVariable {
 	return new DbVariable(scope === 'outer' ? '__outer' : '__inner', {})
+}
+
+/**
+ * Merge a bindings snapshot into a parser variable map. Lambda params and
+ * sentinels already in `base` win (params shadow bind keys); every bound name
+ * becomes a `DbAtom` literal so bound identifiers lower exactly like inlined
+ * values on every engine.
+ */
+export function withBindingsScope(
+	base: Record<string, DbValue>,
+	bindings: Bindings = {}
+): Record<string, DbValue> {
+	const out: Record<string, DbValue> = { ...base }
+	for (const [name, value] of Object.entries(bindings)) {
+		if (!(name in out)) out[name] = new DbAtom(value as never)
+	}
+	return out
 }
 
 /**
@@ -116,7 +143,8 @@ function scopeSentinel(scope: ParseScope): DbVariable {
  */
 export function parseValue<Entry, Output>(
 	selector: (entry: Entry) => Output,
-	scope?: ParseScope
+	scopeOrBindings?: ParseScope | Bindings,
+	maybeBindings?: Bindings
 ): DbValue {
 	const source = selector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
@@ -133,13 +161,21 @@ export function parseValue<Entry, Output>(
 		throw new Error('Expected a function or arrow function')
 	}
 
+	const scope: ParseScope | undefined =
+		typeof scopeOrBindings === 'string' ? scopeOrBindings : undefined
+	const bindings: Bindings =
+		typeof scopeOrBindings === 'string'
+			? (maybeBindings ?? {})
+			: ((scopeOrBindings as Bindings) ?? {})
 	// Map the lambda parameter to the join-side sentinel so member
 	// expressions compile scope-qualified (`__outer.dept`).
 	const params = functionNode.params
-	const variableMap: Record<string, DbValue> =
+	const variableMap: Record<string, DbValue> = withBindingsScope(
 		scope !== undefined && params.length === 1 && params[0].type === 'Identifier'
 			? { [params[0].name]: scopeSentinel(scope) }
-			: {}
+			: {},
+		bindings
+	)
 
 	// Extract the actual expression from the function body
 	const body = functionNode.body
@@ -166,7 +202,8 @@ export function parseValue<Entry, Output>(
  * @throws when params are not exactly two identifiers, or the body is not an object literal
  */
 export function parseJoinResult<Outer, Inner, Result>(
-	result: (outer: Outer, inner: Inner | null) => Result
+	result: (outer: Outer, inner: Inner | null) => Result,
+	bindings: Bindings = {}
 ): DbObject<Result> {
 	const source = result.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
@@ -198,10 +235,13 @@ export function parseJoinResult<Outer, Inner, Result>(
 
 	// `o` → `__outer.*`, `i` → `__inner.*` so the engine can qualify each
 	// column with its table alias (see engine.ts join compiler).
-	const joinVarMap: Record<string, DbValue> = {
-		[outerParam.name]: new DbVariable('__outer', {}),
-		[innerParam.name]: new DbVariable('__inner', {}),
-	}
+	const joinVarMap: Record<string, DbValue> = withBindingsScope(
+		{
+			[outerParam.name]: new DbVariable('__outer', {}),
+			[innerParam.name]: new DbVariable('__inner', {}),
+		},
+		bindings
+	)
 
 	// Extract the actual expression from the function body
 	const body = functionNode.body
@@ -244,7 +284,8 @@ export function parseJoinResult<Outer, Inner, Result>(
  * @throws when params are not exactly two identifiers, or the body is not an object literal
  */
 export function parseGroupResult<Entry, Key, Result>(
-	resultSelector: (key: Key, entries: SyncQueryable<Entry>) => Result
+	resultSelector: (key: Key, entries: SyncQueryable<Entry>) => Result,
+	bindings: Bindings = {}
 ): DbObject<Result> {
 	const source = resultSelector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
@@ -279,10 +320,13 @@ export function parseGroupResult<Entry, Key, Result>(
 	const properties: Record<string, DbValue> = {}
 
 	// `key` → group key, `entries` → aggregate sentinel (see nodes.ts capture).
-	const groupVarMap: Record<string, DbValue> = {
-		[keyParam.name]: new DbVariable('__key', {}),
-		[itemsParam.name]: new DbVariable('__items', {}),
-	}
+	const groupVarMap: Record<string, DbValue> = withBindingsScope(
+		{
+			[keyParam.name]: new DbVariable('__key', {}),
+			[itemsParam.name]: new DbVariable('__items', {}),
+		},
+		bindings
+	)
 
 	for (const prop of expr.properties) {
 		if (prop.type === 'Property') {
@@ -311,7 +355,8 @@ export function parseGroupResult<Entry, Key, Result>(
  * @throws when params are not exactly two identifiers, or the body is not an object literal
  */
 export function parseGroupJoinResult<Outer, Inner, Result>(
-	result: (outer: Outer, group: SyncQueryable<Inner>) => Result
+	result: (outer: Outer, group: SyncQueryable<Inner>) => Result,
+	bindings: Bindings = {}
 ): DbObject<Result> {
 	const source = result.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
@@ -335,10 +380,13 @@ export function parseGroupJoinResult<Outer, Inner, Result>(
 		throw new Error('Parameters must be identifiers')
 	}
 	// `o` → `__outer.*`, `g` → `__items` group sentinel (aggregates only).
-	const joinVarMap: Record<string, DbValue> = {
-		[outerParam.name]: new DbVariable('__outer', {}),
-		[groupParam.name]: new DbVariable('__items', {}),
-	}
+	const joinVarMap: Record<string, DbValue> = withBindingsScope(
+		{
+			[outerParam.name]: new DbVariable('__outer', {}),
+			[groupParam.name]: new DbVariable('__items', {}),
+		},
+		bindings
+	)
 	const body = functionNode.body
 	const expr =
 		body.type === 'BlockStatement'
@@ -370,7 +418,10 @@ export function parseGroupJoinResult<Outer, Inner, Result>(
  * @returns `DbValue` IR for the scalar expression
  * @throws when the source is not a function, or the body has no return value
  */
-export function parseScalarLambda<Entry, Output>(selector: (entry: Entry) => Output): DbValue {
+export function parseScalarLambda<Entry, Output>(
+	selector: (entry: Entry) => Output,
+	bindings: Bindings = {}
+): DbValue {
 	const source = selector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
 	let fn = ast.body[0] as any
@@ -378,9 +429,10 @@ export function parseScalarLambda<Entry, Output>(selector: (entry: Entry) => Out
 	if (fn.type !== 'FunctionDeclaration' && fn.type !== 'ArrowFunctionExpression')
 		throw new Error('Expected a function or arrow function')
 	const params = fn.params
-	const variableMap: Record<string, DbValue> = {}
+	const paramMap: Record<string, DbValue> = {}
 	if (params.length === 1 && params[0].type === 'Identifier')
-		variableMap[params[0].name] = new DbVariable(params[0].name, {})
+		paramMap[params[0].name] = new DbVariable(params[0].name, {})
+	const variableMap: Record<string, DbValue> = withBindingsScope(paramMap, bindings)
 	const body = fn.body
 	const expr: Expression =
 		body.type === 'BlockStatement'
@@ -404,7 +456,8 @@ export function parseScalarLambda<Entry, Output>(selector: (entry: Entry) => Out
  * @throws when params are not exactly two identifiers, or the body has no return value
  */
 export function parseBinaryPredicate<Target, Source>(
-	predicate: (target: Target, source: Source) => boolean
+	predicate: (target: Target, source: Source) => boolean,
+	bindings: Bindings = {}
 ): DbValue {
 	const source = predicate.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
@@ -420,10 +473,13 @@ export function parseBinaryPredicate<Target, Source>(
 	if (params.length !== 2 || params[0].type !== 'Identifier' || params[1].type !== 'Identifier') {
 		throw new Error('Expected exactly two parameters: target and source')
 	}
-	const varMap: Record<string, DbValue> = {
-		[params[0].name]: new DbVariable('__outer', {}),
-		[params[1].name]: new DbVariable('__inner', {}),
-	}
+	const varMap: Record<string, DbValue> = withBindingsScope(
+		{
+			[params[0].name]: new DbVariable('__outer', {}),
+			[params[1].name]: new DbVariable('__inner', {}),
+		},
+		bindings
+	)
 	const body = functionNode.body
 	const expr =
 		body.type === 'BlockStatement'
@@ -448,7 +504,8 @@ export function parseBinaryPredicate<Target, Source>(
  * @throws when params are not exactly two identifiers, or the body is not an object literal
  */
 export function parseBinaryObject<Target, Source, Result>(
-	selector: (target: Target, source: Source) => Result
+	selector: (target: Target, source: Source) => Result,
+	bindings: Bindings = {}
 ): DbObject<Result> {
 	const source = selector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
@@ -464,10 +521,13 @@ export function parseBinaryObject<Target, Source, Result>(
 	if (params.length !== 2 || params[0].type !== 'Identifier' || params[1].type !== 'Identifier') {
 		throw new Error('Expected exactly two parameters: target and source')
 	}
-	const varMap: Record<string, DbValue> = {
-		[params[0].name]: new DbVariable('__outer', {}),
-		[params[1].name]: new DbVariable('__inner', {}),
-	}
+	const varMap: Record<string, DbValue> = withBindingsScope(
+		{
+			[params[0].name]: new DbVariable('__outer', {}),
+			[params[1].name]: new DbVariable('__inner', {}),
+		},
+		bindings
+	)
 	const body = functionNode.body
 	const expr =
 		body.type === 'BlockStatement'
@@ -505,7 +565,8 @@ export function parseBinaryObject<Target, Source, Result>(
  * @throws when the param is not a single identifier, or the body is not an object literal
  */
 export function parseSourceObject<Source, Result>(
-	selector: (source: Source) => Result
+	selector: (source: Source) => Result,
+	bindings: Bindings = {}
 ): DbObject<Result> {
 	const source = selector.toString()
 	const ast = parse(source, { ecmaVersion: 2020 })
@@ -521,9 +582,12 @@ export function parseSourceObject<Source, Result>(
 	if (params.length !== 1 || params[0].type !== 'Identifier') {
 		throw new Error('Expected exactly one parameter: source')
 	}
-	const varMap: Record<string, DbValue> = {
-		[params[0].name]: new DbVariable('__inner', {}),
-	}
+	const varMap: Record<string, DbValue> = withBindingsScope(
+		{
+			[params[0].name]: new DbVariable('__inner', {}),
+		},
+		bindings
+	)
 	const body = functionNode.body
 	const expr =
 		body.type === 'BlockStatement'

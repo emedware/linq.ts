@@ -15,6 +15,7 @@ import {
 } from './write-only-common'
 
 const asyncStubs = [
+	'bind',
 	'where',
 	'select',
 	'first',
@@ -248,6 +249,7 @@ export class WriteOnlyQueryable<Entry> implements Queryable<Entry> {
 	}
 
 	// -- Unsupported Queryable members: throw without consuming or selecting a mode. --
+	declare bind: Queryable<Entry>['bind']
 	declare where: Queryable<Entry>['where']
 	declare select: Queryable<Entry>['select']
 	declare first: Queryable<Entry>['first']

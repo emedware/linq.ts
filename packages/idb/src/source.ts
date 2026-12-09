@@ -1,5 +1,6 @@
 import {
 	assertReadableQueryable,
+	type Bindings,
 	buildDictionary,
 	buildHashSet,
 	buildLookup,
@@ -7,9 +8,11 @@ import {
 	DirectQueryable,
 	elementAtOrDefaultImpl,
 	firstOrDefaultImpl,
+	freezeLambda,
 	type IterableRoot,
 	type LxValue,
 	lastOrDefaultImpl,
+	mergeBindings,
 	normalizeJoinMode,
 	normalizeOptionalPredicate,
 	normalizeRequiredPredicate,
@@ -28,6 +31,7 @@ import {
 	throwEmpty,
 	throwMoreThanOne,
 	throwOutOfRange,
+	toBindings,
 	validateIndexArg,
 } from '@linq.ts/core/provide'
 import { evalDbValue, evalPredicate } from './eval'
@@ -45,14 +49,17 @@ import type { IndexedDbConfig, IndexedDbDiagnostics, IndexedDbStoreDecl } from '
 
 export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 	readonly owner: object
+	private bindings: Bindings = {}
 	constructor(
 		private readonly config: IndexedDbConfig,
 		private readonly storeName: string,
 		private readonly ops: IdbOp[] = [],
 		owner?: object,
-		private readonly diagnostics?: IndexedDbDiagnostics
+		private readonly diagnostics?: IndexedDbDiagnostics,
+		bindings: Bindings = {}
 	) {
 		this.owner = owner ?? {}
+		this.bindings = { ...bindings }
 	}
 	get __diagnostics(): IndexedDbDiagnostics | undefined {
 		return this.diagnostics
@@ -74,7 +81,8 @@ export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 			this.storeName,
 			[...this.ops, op],
 			this.owner,
-			this.diagnostics
+			this.diagnostics,
+			this.bindings
 		)
 	}
 	private cloneAs<Output>(ops: IdbOp[]): IndexedDbQueryable<Output> {
@@ -83,15 +91,33 @@ export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 			this.storeName,
 			ops,
 			this.owner,
-			this.diagnostics
+			this.diagnostics,
+			this.bindings
 		)
+	}
+	/** Explicit bind: snapshot + last-wins merge; run closures freeze at composition. */
+	bind(values: Record<string, number | string | boolean | null | undefined>): Queryable<Entry> {
+		const next = toBindings(values as Record<string, unknown>)
+		return new IndexedDbQueryable<Entry>(
+			this.config,
+			this.storeName,
+			[...this.ops],
+			this.owner,
+			this.diagnostics,
+			mergeBindings(this.bindings, next)
+		)
+	}
+	/** Freeze one row-callback against the active snapshot (no-op when no binds). */
+	protected freeze<T extends (row: never) => unknown>(run: T): T {
+		if (Object.keys(this.bindings).length === 0) return run
+		return freezeLambda(run as (...args: never[]) => unknown, this.bindings) as T
 	}
 	where(predicate: Predicate<Entry>): Queryable<Entry> {
 		if (typeof predicate === 'function') {
-			const parsed = parsePredicate(predicate)
+			const parsed = parsePredicate(predicate, this.bindings)
 			return this.cloneWith({
 				kind: 'where',
-				run: predicate as (row: never) => boolean,
+				run: this.freeze(predicate as (row: never) => boolean),
 				parsed,
 			})
 		}
@@ -100,7 +126,7 @@ export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 			const filter = normalizeRequiredPredicate(predicate, 'where')
 			return this.cloneWith({
 				kind: 'where',
-				run: filter as (row: never) => boolean,
+				run: this.freeze(filter as (row: never) => boolean),
 				parsed,
 			})
 		}
@@ -108,11 +134,14 @@ export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 	}
 	select<Output>(selector: (entry: Entry) => Output): Queryable<Output> {
 		try {
-			const parsed = parseObject(selector as (entry: Entry) => Record<string, unknown>)
+			const parsed = parseObject(
+				selector as (entry: Entry) => Record<string, unknown>,
+				this.bindings
+			)
 			const run = (row: never): unknown => evalDbValue(parsed as never, row)
 			return this.cloneAs<Output>([...this.ops, { kind: 'select', run }])
 		} catch {
-			const parsed = parseScalarLambda(selector)
+			const parsed = parseScalarLambda(selector, this.bindings)
 			const run = (row: never): unknown => evalDbValue(parsed, row)
 			return this.cloneAs<Output>([...this.ops, { kind: 'selectScalar', run }])
 		}
@@ -292,11 +321,11 @@ export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 		// the compiled closure is not parseable source.
 		const parsed =
 			typeof predicate === 'function'
-				? parsePredicate(predicate)
+				? parsePredicate(predicate, this.bindings)
 				: partialToDbValue(predicate as Partial<Entry>)
 		return this.cloneWith({
 			kind: 'where',
-			run: filter as (row: never) => boolean,
+			run: this.freeze(filter as (row: never) => boolean),
 			parsed,
 		})
 	}
@@ -411,7 +440,10 @@ export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 		})
 	}
 	distinctBy<Key>(keySelector: (entry: Entry) => Key): Queryable<Entry> {
-		return this.cloneWith({ kind: 'distinctBy', run: keySelector as (row: never) => unknown })
+		return this.cloneWith({
+			kind: 'distinctBy',
+			run: this.freeze(keySelector as (row: never) => unknown),
+		})
 	}
 	reverse(): Queryable<Entry> {
 		if (!this.ops.some((o) => o.kind === 'order'))
@@ -448,13 +480,13 @@ export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 	orderBy(selector: (entry: Entry) => unknown): Queryable<Entry> {
 		return this.cloneWith({
 			kind: 'order',
-			orders: [{ run: selector as (row: never) => unknown, direction: 'asc' }],
+			orders: [{ run: this.freeze(selector as (row: never) => unknown), direction: 'asc' }],
 		})
 	}
 	orderByDescending(selector: (entry: Entry) => unknown): Queryable<Entry> {
 		return this.cloneWith({
 			kind: 'order',
-			orders: [{ run: selector as (row: never) => unknown, direction: 'desc' }],
+			orders: [{ run: this.freeze(selector as (row: never) => unknown), direction: 'desc' }],
 		})
 	}
 	thenBy(selector: (entry: Entry) => unknown): Queryable<Entry> {
@@ -469,16 +501,17 @@ export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 						kind: 'order',
 						orders: [
 							...last.orders,
-							{ run: selector as (row: never) => unknown, direction: 'asc' as const },
+							{ run: this.freeze(selector as (row: never) => unknown), direction: 'asc' as const },
 						],
 					},
 				],
 				this.owner,
-				this.diagnostics
+				this.diagnostics,
+				this.bindings
 			)
 		return this.cloneWith({
 			kind: 'order',
-			orders: [{ run: selector as (row: never) => unknown, direction: 'asc' }],
+			orders: [{ run: this.freeze(selector as (row: never) => unknown), direction: 'asc' }],
 		})
 	}
 	thenByDescending(selector: (entry: Entry) => unknown): Queryable<Entry> {
@@ -493,16 +526,17 @@ export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 						kind: 'order',
 						orders: [
 							...last.orders,
-							{ run: selector as (row: never) => unknown, direction: 'desc' as const },
+							{ run: this.freeze(selector as (row: never) => unknown), direction: 'desc' as const },
 						],
 					},
 				],
 				this.owner,
-				this.diagnostics
+				this.diagnostics,
+				this.bindings
 			)
 		return this.cloneWith({
 			kind: 'order',
-			orders: [{ run: selector as (row: never) => unknown, direction: 'desc' }],
+			orders: [{ run: this.freeze(selector as (row: never) => unknown), direction: 'desc' }],
 		})
 	}
 	skip(n: number): Queryable<Entry> {
@@ -625,12 +659,15 @@ export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 		return this.toArray()
 	}
 	cast<Output>(fn: (entry: Entry) => Output): Queryable<Output> {
-		return this.cloneAs<Output>([...this.ops, { kind: 'cast', run: fn as (row: never) => unknown }])
+		return this.cloneAs<Output>([
+			...this.ops,
+			{ kind: 'cast', run: this.freeze(fn as (row: never) => unknown) },
+		])
 	}
 	ofType<Output extends Entry>(guard: (entry: Entry) => entry is Output): Queryable<Output> {
 		return this.cloneAs<Output>([
 			...this.ops,
-			{ kind: 'ofType', run: guard as (row: never) => boolean },
+			{ kind: 'ofType', run: this.freeze(guard as (row: never) => boolean) },
 		])
 	}
 	count(predicate?: Predicate<Entry>): Promise<number> {

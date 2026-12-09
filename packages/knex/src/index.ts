@@ -4,6 +4,7 @@ import {
 	ATable,
 	assertReadableQueryable,
 	assertWriteAllowed,
+	type Bindings,
 	buildDictionary,
 	buildHashSet,
 	buildLookup,
@@ -16,6 +17,7 @@ import {
 	DirectQueryable,
 	elementAtOrDefaultImpl,
 	firstOrDefaultImpl,
+	freezeLambda,
 	guardScopedQuery,
 	InvalidOperationException,
 	type IterableRoot,
@@ -24,6 +26,7 @@ import {
 	type LxValue,
 	lastOrDefaultImpl,
 	type Match,
+	mergeBindings,
 	normalizeJoinMode,
 	normalizeOptionalPredicate,
 	normalizeRequiredPredicate,
@@ -47,6 +50,7 @@ import {
 	stableKey,
 	type Transaction,
 	throwEmpty,
+	toBindings,
 	type WriteCommand,
 	type WriteTarget,
 } from '@linq.ts/core/provide'
@@ -282,15 +286,28 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		}
 		return postProcessKnexQuery(this.state.query.clone()) as Promise<Entry[]>
 	}
+	bind(values: Record<string, number | string | boolean | null | undefined>): Queryable<Entry> {
+		const next = toBindings(values as Record<string, unknown>) as Bindings
+		const merged: Bindings = { ...this.state.bindings, ...next }
+		return new KnexQueryable<Entry>(
+			this.knex as Knex,
+			this.state.tableName,
+			{ ...this.state, bindings: merged },
+			this.owner
+		)
+	}
 	where(predicate: Predicate<Entry>): Queryable<Entry> {
-		return this.cloneWith(toKnexPartialWhere(predicate))
+		return this.cloneWith(toKnexPartialWhere(predicate, this.state.bindings))
 	}
 	select<Output>(selector: (entry: Entry) => Output): Queryable<Output> {
 		try {
-			const parsed = parseObject(selector as (entry: Entry) => Record<string, unknown>)
+			const parsed = parseObject(
+				selector as (entry: Entry) => Record<string, unknown>,
+				this.state.bindings
+			)
 			return this.cloneWith(toKnexSelect(parsed)) as unknown as KnexQueryable<Output>
 		} catch {
-			const scalar = parseScalarLambda(selector)
+			const scalar = parseScalarLambda(selector, this.state.bindings)
 			const next = this.cloneWith(toKnexSelectScalar(scalar)) as unknown as KnexQueryable<Output>
 			next.state.scalarMode = true
 			return next
@@ -355,7 +372,9 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		const q =
 			predicate === undefined || predicate === null
 				? this
-				: (this.cloneWith(toKnexPartialWhere(predicate)) as KnexQueryable<Entry>)
+				: (this.cloneWith(
+						toKnexPartialWhere(predicate, this.state.bindings)
+					) as KnexQueryable<Entry>)
 		const rows = await q.probe(1)
 		if (rows.length === 0)
 			throw new InvalidOperationException('Sequence contains no elements (first)')
@@ -368,7 +387,9 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		const q =
 			predicate === undefined || predicate === null
 				? this
-				: (this.cloneWith(toKnexPartialWhere(predicate)) as KnexQueryable<Entry>)
+				: (this.cloneWith(
+						toKnexPartialWhere(predicate, this.state.bindings)
+					) as KnexQueryable<Entry>)
 		const rows = await q.probe(2)
 		if (rows.length === 0)
 			throw new InvalidOperationException('Sequence contains no elements (single)')
@@ -383,7 +404,9 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		const q =
 			predicate === undefined || predicate === null
 				? this
-				: (this.cloneWith(toKnexPartialWhere(predicate)) as KnexQueryable<Entry>)
+				: (this.cloneWith(
+						toKnexPartialWhere(predicate, this.state.bindings)
+					) as KnexQueryable<Entry>)
 		if (q.state.orders.length === 0) {
 			// Unordered: COUNT probe, then the last row by offset — never
 			// materialize the full set. Empty table throws InvalidOperation.
@@ -425,7 +448,9 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		const base =
 			predicate === undefined || predicate === null
 				? this
-				: (this.cloneWith(toKnexPartialWhere(predicate)) as KnexQueryable<Entry>)
+				: (this.cloneWith(
+						toKnexPartialWhere(predicate, this.state.bindings)
+					) as KnexQueryable<Entry>)
 		const rows = await (base.state.query
 			.clone()
 			.select((base.knex as Knex).raw('1 as v'))
@@ -437,7 +462,7 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		return neg.length === 0
 	}
 	private async negated(predicate: Predicate<Entry>): Promise<Entry[]> {
-		const mutator = toKnexNegatedPartialWhere(predicate)
+		const mutator = toKnexNegatedPartialWhere(predicate, this.state.bindings)
 		const q = mutator(this.state.query.clone()) as Knex.QueryBuilder
 		return postProcessKnexQuery<Entry>(q.limit(1))
 	}
@@ -544,7 +569,7 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		// Keyed union in one statement: UNION ALL the two branches, then keep the
 		// first row per key with ROW_NUMBER() outside the union (so both branches
 		// keep identical column counts).
-		const kb = parseScalarLambda(keySelector as (entry: Entry) => Key)
+		const kb = parseScalarLambda(keySelector as (entry: Entry) => Key, this.state.bindings)
 		if (!(kb instanceof DbVariable)) {
 			throw new Error(
 				'unionBy() with a computed key expression is not supported on Knex: use a plain column key, or materialize with toArray() first'
@@ -608,7 +633,7 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 			)
 		// Keys present on both sides (INTERSECT of projected keys), then keep
 		// outer rows whose key is in that set — single statement via WHERE IN.
-		const kb = parseScalarLambda(keySelector as (entry: Entry) => Key)
+		const kb = parseScalarLambda(keySelector as (entry: Entry) => Key, this.state.bindings)
 		if (!(kb instanceof DbVariable)) {
 			throw new Error(
 				'intersectBy() with a computed key expression is not supported on Knex: use a plain column key, or materialize with toArray() first'
@@ -665,7 +690,7 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 			)
 		// Keep outer rows whose key is absent from the inner side — single
 		// statement via WHERE NOT IN. Plain-column keys only.
-		const kb = parseScalarLambda(keySelector as (entry: Entry) => Key)
+		const kb = parseScalarLambda(keySelector as (entry: Entry) => Key, this.state.bindings)
 		if (!(kb instanceof DbVariable)) {
 			throw new Error(
 				'exceptBy() with a computed key expression is not supported on Knex: use a plain column key, or materialize with toArray() first'
@@ -701,7 +726,7 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		// (PARTITION BY <key>) numbers rows per key, then the outer query keeps
 		// rn = 1. Single-column keys only; expression keys reject explicitly.
 		// (sqlite ≥3.25, pg, mssql support window functions; mysql 8+ too.)
-		const keyDb = parseScalarLambda(keySelector as (entry: Entry) => Key)
+		const keyDb = parseScalarLambda(keySelector as (entry: Entry) => Key, this.state.bindings)
 		const keyExpr = toKnexExpr(keyDb)
 		const keyCol = keyDb instanceof DbVariable ? keyDb.name : null
 		if (keyCol === null) {
@@ -867,9 +892,20 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 				'Knex groupJoin of in-memory rows is not supported: pass a table name or a KnexQueryable over one table'
 			)
 		}
-		const parsedOuterKey = parseValue(outerKey as (entry: Entry) => LxValue, 'outer')
-		const parsedInnerKey = parseValue(innerKey as unknown as (entry: Entry) => LxValue, 'inner')
-		const parsedResult = parseGroupJoinResult<OuterOf<Entry>, Inner, Result>(result as never)
+		const parsedOuterKey = parseValue(
+			outerKey as (entry: Entry) => LxValue,
+			'outer',
+			this.state.bindings
+		)
+		const parsedInnerKey = parseValue(
+			innerKey as unknown as (entry: Entry) => LxValue,
+			'inner',
+			this.state.bindings
+		)
+		const parsedResult = parseGroupJoinResult<OuterOf<Entry>, Inner, Result>(
+			result as never,
+			this.state.bindings
+		)
 		const innerAlias = innerSubquery
 			? nextSubqueryAlias(this.state.subqueryCount)
 			: nextJoinAlias(this.state.joinCount)
@@ -963,7 +999,7 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		selector: (entry: Entry) => any,
 		direction: 'asc' | 'desc'
 	): Queryable<Entry> {
-		const parsed = parseValue(selector)
+		const parsed = parseValue(selector, this.state.bindings)
 		const orders: KnexOrdering[] = [{ selector: parsed, direction }]
 		return this.cloneWith(toKnexOrderChain(orders), { orders })
 	}
@@ -971,7 +1007,7 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		selector: (entry: Entry) => any,
 		direction: 'asc' | 'desc'
 	): Queryable<Entry> {
-		const parsed = parseValue(selector)
+		const parsed = parseValue(selector, this.state.bindings)
 		const orders: KnexOrdering[] = [...this.state.orders, { selector: parsed, direction }]
 		return this.cloneWith(toKnexOrderChain(orders), { orders })
 	}
@@ -1091,9 +1127,13 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 				innerSubquery: innerSubquery ?? undefined,
 				innerAlias,
 				outerAlias,
-				outerKey: parseValue(outerKey as (entry: Entry) => LxValue, 'outer'),
-				innerKey: parseValue(innerKey as unknown as (entry: Entry) => LxValue, 'inner'),
-				result: parseJoinResult(result),
+				outerKey: parseValue(outerKey as (entry: Entry) => LxValue, 'outer', this.state.bindings),
+				innerKey: parseValue(
+					innerKey as unknown as (entry: Entry) => LxValue,
+					'inner',
+					this.state.bindings
+				),
+				result: parseJoinResult(result, this.state.bindings),
 				mode,
 			})(outerBase(query))
 		const patch: Partial<Omit<KnexQueryState<Entry>, 'query' | 'tableName'>> =
@@ -1119,7 +1159,10 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		// mark the state. Join inners are routed to subquery embedding while
 		// plain post-group terminals reuse this same builder directly.
 		return this.cloneWith(
-			toKnexGroupBy(parseValue(keySelector), parseGroupResult<Entry, Key, Result>(resultSelector))
+			toKnexGroupBy(
+				parseValue(keySelector, this.state.bindings),
+				parseGroupResult<Entry, Key, Result>(resultSelector, this.state.bindings)
+			)
 		) as unknown as KnexQueryable<Result>
 	}
 	/**
@@ -1279,7 +1322,7 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 	async count(predicate?: Predicate<Entry>): Promise<number> {
 		const base = this.aggregateBase()
 		if (predicate !== undefined && predicate !== null) {
-			toKnexPartialWhere(predicate)(base)
+			toKnexPartialWhere(predicate, this.state.bindings)(base)
 		}
 		const r = await base.count('* as count').first()
 		return Number(r?.count ?? 0)
@@ -1300,7 +1343,9 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 			throw new Error(
 				`parameterless ${fn.toLowerCase()}() over a table row is not supported on Knex: pass a selector (e.g. .sum((u) => u.age)), or materialize scalars with toArray() first`
 			)
-		const inner = toKnexExpr(parseScalarLambda(selector as (entry: Entry) => number))
+		const inner = toKnexExpr(
+			parseScalarLambda(selector as (entry: Entry) => number, this.state.bindings)
+		)
 		const base = this.aggregateBase()
 		const q = base.select(
 			base.client.raw(`${fn}(${inner.text}) as value`, inner.bindings as string[])
@@ -1330,7 +1375,9 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		return this.aggregateOne('MAX', s as (entry: Entry) => number)
 	}
 	async minBy<Key>(keySelector: (entry: Entry) => Key): Promise<Entry | null> {
-		const e = toKnexExpr(parseScalarLambda(keySelector as (entry: Entry) => Key))
+		const e = toKnexExpr(
+			parseScalarLambda(keySelector as (entry: Entry) => Key, this.state.bindings)
+		)
 		const rows = await postProcessKnexQuery<Entry>(
 			this.state.query
 				.clone()
@@ -1340,7 +1387,9 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		return rows[0] ?? null
 	}
 	async maxBy<Key>(keySelector: (entry: Entry) => Key): Promise<Entry | null> {
-		const e = toKnexExpr(parseScalarLambda(keySelector as (entry: Entry) => Key))
+		const e = toKnexExpr(
+			parseScalarLambda(keySelector as (entry: Entry) => Key, this.state.bindings)
+		)
 		const rows = await postProcessKnexQuery<Entry>(
 			this.state.query
 				.clone()
@@ -1441,9 +1490,30 @@ class KnexClientRowsQueryable<T> implements Queryable<T> {
 		if (this.cache === null) this.cache = await this.fn()
 		return this.cache
 	}
+	private bindings: Bindings = {}
+	bind(values: Record<string, number | string | boolean | null | undefined>): Queryable<T> {
+		const next = toBindings(values as Record<string, unknown>)
+		const out = new KnexClientRowsQueryable<T>(
+			this.knex,
+			this.table,
+			() => this.rows(),
+			this.ord,
+			this.owner
+		)
+		;(out as unknown as { bindings: Bindings }).bindings = mergeBindings(
+			this.bindings,
+			next as Bindings
+		)
+		return out
+	}
 	where(_p: Predicate<T>): Queryable<T> {
 		const filter = normalizeRequiredPredicate(_p as Predicate<T>, 'where')
-		return KnexClientRowsQueryable.fromSync(this, (s) => s.where(filter as (row: T) => boolean))
+		const frozen = (
+			Object.keys(this.bindings).length === 0
+				? filter
+				: freezeLambda(filter as (...a: never[]) => unknown, this.bindings)
+		) as (row: T) => boolean
+		return KnexClientRowsQueryable.fromSync(this, (s) => s.where(frozen as (row: T) => boolean))
 	}
 	select<O>(_s: (entry: T) => O): Queryable<O> {
 		return KnexClientRowsQueryable.fromSync(this, (s) => s.select(_s)) as unknown as Queryable<O>

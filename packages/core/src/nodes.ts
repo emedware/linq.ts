@@ -129,7 +129,7 @@ export function toDbValue(node: PredicateNode, variableMap: Record<string, DbVal
 			// silently compiling it as a `??` column reference.
 			throw new Error(
 				`Unsupported free identifier '${node.name}': only lambda-parameter properties can be compiled. ` +
-					`Inline the value as a literal or pass it through a supported operator.`
+					`Inline the value as a literal, bind it with \`.bind({ ${node.name} })\` before this operator, or pass it through a supported operator.`
 			)
 		}
 	}
@@ -205,11 +205,15 @@ export function parseExpression(
 	if (expr.type === 'Identifier') {
 		const name = expr.name
 		if (name in variableMap) {
-			const mapped = (variableMap[name] as DbVariable).name
+			const mapped = variableMap[name]
+			// Bound identifiers (`DbAtom`) lower exactly like inlined literals:
+			// return the literal node so `toDbValue` emits `?` with the value.
+			if (mapped instanceof DbAtom) return { type: 'literal', value: mapped.value }
+			const vname = (mapped as DbVariable).name
 			// Sentinels (`__key`, `__items`) travel in `object` so member
 			// handling can tell `key.<col>` from a plain column; the old
 			// shape (property only) collapsed that distinction.
-			return { type: 'member', object: mapped, property: mapped }
+			return { type: 'member', object: vname, property: vname }
 		}
 		return { type: 'identifier', name }
 	}

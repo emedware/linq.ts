@@ -15,6 +15,7 @@ import {
 } from './write-only-common'
 
 const syncStubs = [
+	'bind',
 	'where',
 	'select',
 	'reverse',
@@ -187,6 +188,7 @@ export class SyncWriteOnlyQueryable<Entry> implements Omit<SyncQueryable<Entry>,
 		return (out as readonly Entry[]).map(cloneSnapshot)
 	}
 	// -- Unsupported SyncQueryable members: throw without consuming or selecting a mode. --
+	declare bind: SyncQueryable<Entry>['bind']
 	declare where: SyncQueryable<Entry>['where']
 	declare select: SyncQueryable<Entry>['select']
 	declare reverse: SyncQueryable<Entry>['reverse']

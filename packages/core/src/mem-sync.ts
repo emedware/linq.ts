@@ -327,6 +327,9 @@ export class SyncMemStoreShell extends AExecutor<MemHandle, false> {
 				store: self,
 				owner: self,
 				delegate: view,
+				bind(values: Record<string, number | string | boolean | null | undefined>) {
+					return (view as SyncQueryable<object>).bind(values)
+				},
 			})
 			return shell as unknown as SyncMemTableShell<object>
 		}

@@ -315,6 +315,26 @@ interface QueryableShape<Entry, Async extends boolean, Self> {
 	readonly owner: object
 	/** Type-only entry witness shared by query and writable sources. */
 	readonly entry?: Entry
+	/**
+	 * Bind closure values for remotely compiled lambdas: `.bind({ k }).where((e) => e.x > k)`.
+	 *
+	 * Bind FIRST — before the first operator that mentions the names. Values
+	 * snapshot at the call, frozen for the rest of the chain: mutating the
+	 * outer variable later (`k = 2`) changes nothing on any provider — mem,
+	 * sync, knex, IDB and sheets all observe the frozen value (mem/sync freeze
+	 * run closures at composition; knex/IDB/sheets lower bound identifiers to
+	 * `?` parameters). A `bind` MUST precede its first use: parsing a free
+	 * identifier with no active binding throws the free-identifier diagnostic
+	 * with a "did you forget `.bind` before this operator?" hint.
+	 *
+	 * Lambda parameters shadow bind keys (standard JS scoping); the `lq`
+	 * compiler rejects a bind key colliding with a visible range/`let` name.
+	 * Shorthand (`.bind({ k })`) is the documented convention; aliasing
+	 * (`.bind({ v: k })`) binds identically under its written key — the runtime
+	 * object carries no spelling of how it was written. Typos fail at parse
+	 * time with the free-identifier hint naming the missing key.
+	 */
+	bind(values: Record<string, number | string | boolean | null | undefined>): Self
 	where(predicate: Predicate<Entry>): Self
 	select<Output>(selector: (entry: Entry) => Output): SameFlavor<Async, Output>
 	toArray(): Await<Async, Entry[]>

@@ -9,13 +9,16 @@ import type {
 } from '@linq.ts/core/provide'
 import {
 	assertReadableQueryable,
+	type Bindings,
 	buildDictionary,
 	buildHashSet,
 	buildLookup,
 	DirectQueryable,
 	elementAtOrDefaultImpl,
 	firstOrDefaultImpl,
+	freezeLambda,
 	lastOrDefaultImpl,
+	mergeBindings,
 	normalizeJoinMode,
 	normalizeOptionalPredicate,
 	normalizeRequiredPredicate,
@@ -31,6 +34,7 @@ import {
 	throwEmpty,
 	throwMoreThanOne,
 	throwOutOfRange,
+	toBindings,
 	validateIndexArg,
 } from '@linq.ts/core/provide'
 import { decodeCell } from './decode'
@@ -117,21 +121,39 @@ export async function fetchTableRows(
 
 export class SheetsQueryable<Entry> implements Queryable<Entry> {
 	readonly owner: object
+	private bindings: Bindings = {}
 	constructor(
 		private ctx: SourceCtx,
 		private tableName: string,
-		private ops: SheetsOp[] = []
+		private ops: SheetsOp[] = [],
+		bindings: Bindings = {}
 	) {
 		this.owner = ctx.owner
+		this.bindings = { ...bindings }
 	}
 	get __table(): string {
 		return this.tableName
 	}
 	private cloneWith(op: SheetsOp): SheetsQueryable<Entry> {
-		return new SheetsQueryable<Entry>(this.ctx, this.tableName, [...this.ops, op])
+		return new SheetsQueryable<Entry>(this.ctx, this.tableName, [...this.ops, op], this.bindings)
 	}
 	private cloneAs<Output>(ops: SheetsOp[]): SheetsQueryable<Output> {
-		return new SheetsQueryable<Output>(this.ctx, this.tableName, ops)
+		return new SheetsQueryable<Output>(this.ctx, this.tableName, ops, this.bindings)
+	}
+	/** Explicit bind: snapshot + last-wins merge; run closures freeze at composition. */
+	bind(values: Record<string, number | string | boolean | null | undefined>): Queryable<Entry> {
+		const next = toBindings(values as Record<string, unknown>)
+		return new SheetsQueryable<Entry>(
+			this.ctx,
+			this.tableName,
+			[...this.ops],
+			mergeBindings(this.bindings, next)
+		)
+	}
+	/** Freeze one row-callback against the active snapshot (no-op when no binds). */
+	protected freeze<T extends (row: never) => unknown>(run: T): T {
+		if (Object.keys(this.bindings).length === 0) return run
+		return freezeLambda(run as (...args: never[]) => unknown, this.bindings) as T
 	}
 	private async table(): Promise<SheetsTableMeta> {
 		return resolveTable({
@@ -162,39 +184,42 @@ export class SheetsQueryable<Entry> implements Queryable<Entry> {
 		if (!filter) return this
 		const parsed =
 			typeof predicate === 'function'
-				? parsePredicate(predicate)
+				? parsePredicate(predicate, this.bindings)
 				: partialToDbValue(predicate as Partial<Entry>)
 		void parsed
-		return this.cloneWith({ kind: 'where', run: filter as (row: never) => boolean })
+		return this.cloneWith({ kind: 'where', run: this.freeze(filter as (row: never) => boolean) })
 	}
 	where(predicate: Predicate<Entry>): Queryable<Entry> {
 		if (typeof predicate === 'function') {
-			const parsed = parsePredicate(predicate)
+			const parsed = parsePredicate(predicate, this.bindings)
 			void parsed
-			return this.cloneWith({ kind: 'where', run: predicate as (row: never) => boolean })
+			return this.cloneWith({
+				kind: 'where',
+				run: this.freeze(predicate as (row: never) => boolean),
+			})
 		}
 		if (predicate !== null && typeof predicate === 'object') {
 			const parsed = partialToDbValue(predicate as Partial<Entry>)
 			void parsed
 			const filter = normalizeRequiredPredicate(predicate, 'where')
-			return this.cloneWith({ kind: 'where', run: filter as (row: never) => boolean })
+			return this.cloneWith({ kind: 'where', run: this.freeze(filter as (row: never) => boolean) })
 		}
 		throw new Error('where predicate must be a function or a partial object')
 	}
 	select<Output>(selector: (entry: Entry) => Output): Queryable<Output> {
 		try {
-			const parsed = parseObject(selector as (e: Entry) => Record<string, unknown>)
+			const parsed = parseObject(selector as (e: Entry) => Record<string, unknown>, this.bindings)
 			void parsed
 			return this.cloneAs<Output>([
 				...this.ops,
-				{ kind: 'select', run: selector as (row: never) => unknown },
+				{ kind: 'select', run: this.freeze(selector as (row: never) => unknown) },
 			])
 		} catch {
-			const parsed = parseScalarLambda(selector)
+			const parsed = parseScalarLambda(selector, this.bindings)
 			void parsed
 			return this.cloneAs<Output>([
 				...this.ops,
-				{ kind: 'selectScalar', run: selector as (row: never) => unknown },
+				{ kind: 'selectScalar', run: this.freeze(selector as (row: never) => unknown) },
 			])
 		}
 	}
@@ -309,7 +334,10 @@ export class SheetsQueryable<Entry> implements Queryable<Entry> {
 		})
 	}
 	distinctBy<Key>(keySelector: (entry: Entry) => Key): Queryable<Entry> {
-		return this.cloneWith({ kind: 'distinctBy', run: keySelector as (row: never) => unknown })
+		return this.cloneWith({
+			kind: 'distinctBy',
+			run: this.freeze(keySelector as (row: never) => unknown),
+		})
 	}
 	reverse(): Queryable<Entry> {
 		return this.cloneWith({ kind: 'reverse' })
@@ -342,49 +370,59 @@ export class SheetsQueryable<Entry> implements Queryable<Entry> {
 	orderBy(selector: (entry: Entry) => unknown): Queryable<Entry> {
 		return this.cloneWith({
 			kind: 'order',
-			orders: [{ run: selector as (row: never) => unknown, direction: 'asc' }],
+			orders: [{ run: this.freeze(selector as (row: never) => unknown), direction: 'asc' }],
 		})
 	}
 	orderByDescending(selector: (entry: Entry) => unknown): Queryable<Entry> {
 		return this.cloneWith({
 			kind: 'order',
-			orders: [{ run: selector as (row: never) => unknown, direction: 'desc' }],
+			orders: [{ run: this.freeze(selector as (row: never) => unknown), direction: 'desc' }],
 		})
 	}
 	thenBy(selector: (entry: Entry) => unknown): Queryable<Entry> {
 		const last = this.ops[this.ops.length - 1]
 		if (last?.kind === 'order')
-			return new SheetsQueryable<Entry>(this.ctx, this.tableName, [
-				...this.ops.slice(0, -1),
-				{
-					kind: 'order',
-					orders: [
-						...last.orders,
-						{ run: selector as (row: never) => unknown, direction: 'asc' as const },
-					],
-				},
-			])
+			return new SheetsQueryable<Entry>(
+				this.ctx,
+				this.tableName,
+				[
+					...this.ops.slice(0, -1),
+					{
+						kind: 'order',
+						orders: [
+							...last.orders,
+							{ run: this.freeze(selector as (row: never) => unknown), direction: 'asc' as const },
+						],
+					},
+				],
+				this.bindings
+			)
 		return this.cloneWith({
 			kind: 'order',
-			orders: [{ run: selector as (row: never) => unknown, direction: 'asc' }],
+			orders: [{ run: this.freeze(selector as (row: never) => unknown), direction: 'asc' }],
 		})
 	}
 	thenByDescending(selector: (entry: Entry) => unknown): Queryable<Entry> {
 		const last = this.ops[this.ops.length - 1]
 		if (last?.kind === 'order')
-			return new SheetsQueryable<Entry>(this.ctx, this.tableName, [
-				...this.ops.slice(0, -1),
-				{
-					kind: 'order',
-					orders: [
-						...last.orders,
-						{ run: selector as (row: never) => unknown, direction: 'desc' as const },
-					],
-				},
-			])
+			return new SheetsQueryable<Entry>(
+				this.ctx,
+				this.tableName,
+				[
+					...this.ops.slice(0, -1),
+					{
+						kind: 'order',
+						orders: [
+							...last.orders,
+							{ run: this.freeze(selector as (row: never) => unknown), direction: 'desc' as const },
+						],
+					},
+				],
+				this.bindings
+			)
 		return this.cloneWith({
 			kind: 'order',
-			orders: [{ run: selector as (row: never) => unknown, direction: 'desc' }],
+			orders: [{ run: this.freeze(selector as (row: never) => unknown), direction: 'desc' }],
 		})
 	}
 	skip(n: number): Queryable<Entry> {
@@ -503,12 +541,15 @@ export class SheetsQueryable<Entry> implements Queryable<Entry> {
 		return this.toArray()
 	}
 	cast<Output>(fn: (entry: Entry) => Output): Queryable<Output> {
-		return this.cloneAs<Output>([...this.ops, { kind: 'cast', run: fn as (row: never) => unknown }])
+		return this.cloneAs<Output>([
+			...this.ops,
+			{ kind: 'cast', run: this.freeze(fn as (row: never) => unknown) },
+		])
 	}
 	ofType<Output extends Entry>(guard: (entry: Entry) => entry is Output): Queryable<Output> {
 		return this.cloneAs<Output>([
 			...this.ops,
-			{ kind: 'ofType', run: guard as (row: never) => boolean },
+			{ kind: 'ofType', run: this.freeze(guard as (row: never) => boolean) },
 		])
 	}
 	count(predicate?: Predicate<Entry>): Promise<number> {

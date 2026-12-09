@@ -413,9 +413,12 @@ export function toKnexWhere(predicate: DbValue): (query: any) => any {
  * @param predicate - `Predicate<Entry>` (function or `Partial<Entry>`)
  * @returns mutator applying the `WHERE` to a `Knex.QueryBuilder`
  */
-export function toKnexPartialWhere<Entry>(predicate: Predicate<Entry>): (query: any) => any {
+export function toKnexPartialWhere<Entry>(
+	predicate: Predicate<Entry>,
+	bindings: import('@linq.ts/core/provide').Bindings = {}
+): (query: any) => any {
 	if (typeof predicate === 'function') {
-		const parsed = parsePredicate(predicate)
+		const parsed = parsePredicate(predicate, bindings)
 		if (parsed instanceof DbAtom && parsed.value === true) return (query) => query
 		return toKnexWhere(parsed)
 	}
@@ -454,9 +457,12 @@ export function toKnexPartialWhere<Entry>(predicate: Predicate<Entry>): (query: 
  * @param predicate - `Predicate<Entry>` (function or `Partial<Entry>`)
  * @returns mutator restricting the builder to counterexample rows
  */
-export function toKnexNegatedPartialWhere<Entry>(predicate: Predicate<Entry>): (query: any) => any {
+export function toKnexNegatedPartialWhere<Entry>(
+	predicate: Predicate<Entry>,
+	bindings: import('@linq.ts/core/provide').Bindings = {}
+): (query: any) => any {
 	if (typeof predicate === 'function') {
-		const expr = toKnexExpr(parsePredicate(predicate), true)
+		const expr = toKnexExpr(parsePredicate(predicate, bindings), true)
 		return (q) =>
 			q.whereNot((b: Knex.QueryBuilder) => {
 				void b.whereRaw(expr.text, expr.bindings as string[])
@@ -686,6 +692,7 @@ function toKnexJoinObject(obj: DbObject<any>, scope: KnexScope): SqlExpr {
 
 export interface KnexQueryState<_Input> {
 	query: Knex.QueryBuilder
+	bindings: import('@linq.ts/core/provide').Bindings
 	tableName: string
 	/** Display alias for the root. Equals `tableName` for plain tables; the
 	 *  generated `__sqN` alias once the root is a composed subquery. Join
@@ -712,6 +719,7 @@ export interface KnexQueryState<_Input> {
 export function initialKnexState<Entry>(knex: Knex, tableName: string): KnexQueryState<Entry> {
 	return {
 		query: knex(tableName),
+		bindings: {},
 		tableName,
 		rootAlias: tableName,
 		orders: [],

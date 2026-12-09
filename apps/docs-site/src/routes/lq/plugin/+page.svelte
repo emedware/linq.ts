@@ -21,9 +21,11 @@
 	templates (<code>update</code>/<code>delete</code>/<code>insert</code> heads validate through the
 	shared write path with the same diagnostics); in <code>compile</code> (opt-in) mode it
 	additionally rewrites statically analyzable templates to
-	<code>from(...).where(...).select(...)</code>
+	<code>from(...).bind(...).where(...).select(...)</code>
 	chains for reads and parser-free direct-verb write calls (via <code>@linq.ts/lq/emit</code>
-	helpers) for writes — each referenced placeholder expression is evaluated once at construction,
+	helpers) for writes — value placeholders emit <code>.bind({`{ k }`})</code> for bare
+	identifiers and <code>const __vN = (expr)</code> + <code>.bind({`{ __vN }`})</code> otherwise,
+	each referenced placeholder expression evaluated once at construction,
 	guards run at execution with the same source diagnostics, so compiled writes execute once and
 	match the runtime tag. Unanalyzable templates are left on the runtime tag untouched rather than
 	half-compiled (custom tag names via <code>lqPlugin({'{'} tag: 'linq' {'}'})</code>), so compile
