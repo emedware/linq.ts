@@ -227,6 +227,32 @@ const rows = await users
 	.toArray()
 // [{ user: 'Alice', dept: 'IT' }, { user: 'Bob', dept: null }]`,
 	},
+	'core-join-across': {
+		lang: 'ts',
+		code: `// cross-source join: independent reads + explicit transfer opt-in
+import { joinAcross } from '@linq.ts/core'
+
+// array + remote, either orientation; remote + remote works too
+const rows = await joinAcross(
+	[{ id: 1, dept: 'HR' }],
+	hrDepts, // Knex queryable on its own connection
+	(u) => u.dept,
+	(d) => d.name,
+	(u, d) => ({ id: u.id, dept: d?.name ?? null }),
+	{ allowTransfer: true, knownInnerSize: 1 },
+)
+
+// composite keys and an extra range condition push down as one
+// bound inline relation where supported, else evaluate locally
+const senior = await joinAcross(
+	staff,
+	bands, // [{ dept, minAge }]
+	(u) => [u.age, u.dept],
+	(b) => [b.minAge, b.dept],
+	(u, b) => u.name,
+	{ allowTransfer: true, match: (u, b) => u.age >= b.minAge },
+)`,
+	},
 	'core-setops': {
 		lang: 'ts',
 		code: `// union / intersect / except (+ *By keyed variants), concat, distinct

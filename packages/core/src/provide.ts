@@ -1,5 +1,6 @@
 export * from './bound-table'
 export * from './cud'
+export * from './join-across'
 export * from './lx-types'
 export * from './mem'
 export type {

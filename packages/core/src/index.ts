@@ -17,6 +17,26 @@ export type {
 	WriteCommandSource,
 	WriteTarget,
 } from './cud'
+export type {
+	DestinationKeyShape,
+	JoinAcrossDetailed as JoinAcrossDetailedResult,
+	JoinAcrossInlineSpec,
+	JoinAcrossLimits,
+	JoinAcrossMetrics,
+	JoinAcrossOptions,
+	JoinAcrossSource,
+	JoinAcrossStrategyKind,
+	JoinPushdownCapable,
+	NormalizedJoinLimits,
+} from './join-across'
+export {
+	chooseJoinStrategy,
+	destinationKeyShapeOf,
+	estimateTransferBytes,
+	joinAcross,
+	joinAcrossDetailed,
+	pushdownCapableOf,
+} from './join-across'
 export { MemStore, mem } from './mem'
 export type { SyncMemTable } from './mem-cud'
 export { DirectQueryable, empty, from, MemQueryable, range, repeat } from './mem-linq'
