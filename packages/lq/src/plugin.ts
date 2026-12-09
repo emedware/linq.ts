@@ -54,8 +54,8 @@ export interface LqPluginOptions {
 	 */
 	allowValuePlaceholders?: AnalyzeOptions['allowValuePlaceholders']
 	/** Emit flavor: `'async'` (default) targets `constructLqEmitWrite` +
-	 * bare-`from` with `@linq.ts/lq/emit` + `@linq.ts/core` imports;
-	 * `'sync'` targets `constructLqEmitWriteSync` + `__from` with
+	 * bare-`__from` with `@linq.ts/lq/emit` + `@linq.ts/core` imports;
+	 * `'sync'` targets `constructLqEmitWriteSync` + bare-`__from` with
 	 * `@linq.ts/lq/emit-sync` + `@linq.ts/core/sync` imports, so sync
 	 * bundles never retain the async write class.
 	 */
@@ -387,29 +387,17 @@ export function lqPlugin(options: LqPluginOptions = {}): {
 				}
 				const sync = flavor === 'sync'
 				const emitModule = sync ? '@linq.ts/lq/emit-sync' : '@linq.ts/lq/emit'
-				const fromModule = sync ? '@linq.ts/core/sync' : '@linq.ts/core'
-				// Write emissions call the `lq/emit` helpers: splice a guarded
-				// import so emitted files keep working without hand edits.
-				// Probe the *transformed* result for an existing helper import
-				// (not the pre-transform source: the old template text is gone).
-				// Source-driven writes also need `from` (@linq.ts/core) to wrap
-				// plain-iterable sources, and every write-target wrap passes
-				// bare `__from` as the wrap fn; it is guarded the same way.
-				if (compiled.some((c) => c.write) && !/__lqEmit/.test(result)) {
+				const readModule = sync ? '@linq.ts/lq/emit-read-sync' : '@linq.ts/lq/emit-read'
+				// One namespace import per output shape: reads reference `__emit.from`
+				// via the CUD-free `emit-read*` modules; writes reference `__emit.*`
+				// via the full `emit*` modules (which also re-export flavor `from`).
+				// Probe the *transformed* result for existing imports (not the
+				// pre-transform source: the old template text is gone).
+				const readOnly = !compiled.some((c) => c.write)
+				const wantModule = readOnly ? readModule : emitModule
+				if (/__lqEmit|__emit\./.test(result) && !/__lqEmit/.test(result)) {
 					const anchor = result.match(/^\s*import[^\n]*\n/)
-					const stmt = `import * as __lqEmit from '${emitModule}';\nconst __emit = __lqEmit;\n`
-					result = anchor
-						? result.slice(0, anchor[0].length) + stmt + result.slice(anchor[0].length)
-						: stmt + result
-				}
-				if (
-					/__from[\s(,)]/.test(result) &&
-					!/(?:import\s*\{[^}]*\bfrom\s+as\s+__from\b|import\s*\*\s*as\s+__from\b|(?:const|let|var)\s+__from\b|function\s+__from\b)/.test(
-						result
-					)
-				) {
-					const anchor = result.match(/^\s*import[^\n]*\n/)
-					const stmt = `import { from as __from } from '${fromModule}';\n`
+					const stmt = `import * as __lqEmit from '${wantModule}';\nconst __emit = __lqEmit;\n`
 					result = anchor
 						? result.slice(0, anchor[0].length) + stmt + result.slice(anchor[0].length)
 						: stmt + result

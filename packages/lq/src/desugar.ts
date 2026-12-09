@@ -999,9 +999,11 @@ export function emitWriteCall(
 	const mkPred = (frag: string): string => `(${scopeParams}) => (${inlineFrag(frag)})`
 	let build: string
 	// Guard-then-wrap: raw Array/Set targets auto-wrap through the
-	// idempotent flavor `__from` before the binding check (runtime
+	// idempotent flavor `__emit.from` before the binding check (runtime
 	// `coerceWriteTarget` parity); write-only commands still reject.
-	const wrapHead = `const __tgt = __emit.wrapLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex}, __from);`
+	// (`__emit` here is the write namespace `emit`/`emit-sync`, which also
+	// re-exports flavor `from`; reads use the CUD-free `emit-read` modules.)
+	const wrapHead = `const __tgt = __emit.wrapLqWriteTarget(${t}, ${oplit}, ${analysis.targetIndex}, __emit.from);`
 	if (analysis.op === 'insert' && analysis.sourceIndex < 0) {
 		const sel = inlineFrag(analysis.selectFrag as string)
 		build =
@@ -1046,7 +1048,7 @@ export function emitWriteCall(
 			preds.length === 0
 				? keyMatch
 				: `((${scopeParams}) => ((${keyMatch})(${scopeParams}) && (${preds.map((p) => `(${p})(${scopeParams})`).join(' && ')})))`
-		const wrapSrc = `(r) => __from(r)`
+		const wrapSrc = `(r) => __emit.from(r)`
 		if (analysis.op === 'delete') {
 			build =
 				`(${fn}(__o) => { ${wrapHead}` +
@@ -1061,20 +1063,18 @@ export function emitWriteCall(
 		}
 	}
 	const vals = exprs.map((_, i) => (referenced.has(i) ? `__s.__v${i}` : 'undefined')).join(', ')
-	// Every write emission references the module-level `__from` binding
-	// (raw targets/sources wrap through the idempotent flavor `from`;
-	// tables pass through). The plugin splices
-	// `import { from as __from } from '<flavor>'` when the transformed
-	// result references `__from(` without importing it — so async takes
-	// `__from` as a factory param (uniform with merge sources), sync closes
-	// over the module binding.
+	// Write emission references the `__emit` write namespace only (`from`
+	// re-exported per flavor there too + write helpers). The plugin splices
+	// one namespace import; reads reference the same spelling via the
+	// CUD-free `emit-read` modules, so read-only bundles stay CUD-free
+	// while the emitted code shape is uniform.
 	if (sync) {
 		// Sync write-only: `constructLqEmitWriteSync` closes over
 		// `SyncWriteOnlyQueryable` directly — no ctor param, no plugin splice.
 		const inner = `((__v) => __emit.${helper}({ target: __v[${analysis.targetIndex}], command: ${build} }))([${vals}])`
 		return `((__s) => ${inner})({ ${decls.join(', ')} })`
 	}
-	const call = `((__s, __from) => ((__v) => __emit.${helper}({ target: __v[${analysis.targetIndex}], command: ${build} }))([${vals}]))({ ${decls.join(', ')} }, __from)`
+	const call = `((__s) => ((__v) => __emit.${helper}({ target: __v[${analysis.targetIndex}], command: ${build} }))([${vals}]))({ ${decls.join(', ')} })`
 	return call
 }
 interface LqWriteDispatch {
@@ -2108,8 +2108,9 @@ export function analyzeStructure(
  * strict gate (default) keeps those templates on the runtime tag, which
  * inlines values as `?` bindings.
  * `flavor` selects the emit target: `'async'` (default) emits
- * `constructLqEmitWrite`/bare-`from` chains; `'sync'` emits
- * `constructLqEmitWriteSync`/`__from` chains for sync bundles. */
+ * `constructLqEmitWrite` + bare-`__from` chains; `'sync'` emits
+ * `constructLqEmitWriteSync` + bare-`__from` chains (flavor `from`) for
+ * sync bundles. */
 export interface AnalyzeOptions {
 	allowValuePlaceholders?: boolean
 	flavor?: 'async' | 'sync'
@@ -2671,9 +2672,9 @@ export function emitMethodCalls(
 	analysis: LqAnalysis,
 	markedBody: string,
 	exprs: string[],
-	options: AnalyzeOptions = {}
+	_options: AnalyzeOptions = {}
 ): string {
-	const sync = options.flavor === 'sync'
+	void _options
 	const letsMap = new Map<string, string>(Object.entries(analysis.lets))
 	const splice = (frag: string): string => {
 		const withLets = applyLets(frag, letsMap)
@@ -2683,9 +2684,10 @@ export function emitMethodCalls(
 	const baseExpr = exprs[analysis.sourceIndex]
 	// Base is always wrapped: both `from` flavors are idempotent —
 	// plain iterables become roots, existing queryables pass through
-	// (no double-wrap). Async uses the runtime tag's bare `from`;
-	// sync uses the injected sync `__from` (guarded core/sync import).
-	const fromRef = sync ? '__from' : 'from'
+	// (no double-wrap). Reads use the `__emit` namespace too: `from` lives
+	// in the CUD-free `emit-read` / `emit-read-sync` modules, so a read-only
+	// bundle imports one namespace and never touches write machinery.
+	const fromRef = '__emit.from'
 	const parts: string[] = [`${fromRef}(${baseExpr})`]
 	let scope: string[] = [r0]
 	type EmitJoinStash = {

@@ -20,6 +20,7 @@ export {
 	readLqEmitSource,
 	wrapLqWriteTarget,
 } from './emit-common'
+export * from './emit-read'
 export { WriteOnlyQueryable }
 
 /** Lazy write command sharing `WriteOnlyQueryable` single-execution semantics. */

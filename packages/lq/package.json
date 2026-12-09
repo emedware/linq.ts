@@ -29,6 +29,16 @@
 			"import": "./dist/emit-sync.js",
 			"require": "./dist/emit-sync.cjs"
 		},
+		"./emit-read": {
+			"types": "./dist/emit-read.d.ts",
+			"import": "./dist/emit-read.js",
+			"require": "./dist/emit-read.cjs"
+		},
+		"./emit-read-sync": {
+			"types": "./dist/emit-read-sync.d.ts",
+			"import": "./dist/emit-read-sync.js",
+			"require": "./dist/emit-read-sync.cjs"
+		},
 		"./sync-types": {
 			"types": "./dist/sync-types.d.ts",
 			"import": "./dist/sync-types.js",

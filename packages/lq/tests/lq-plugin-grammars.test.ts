@@ -4,6 +4,7 @@ import '@linq.ts/core/mem-cud'
 import { from as syncFrom } from '@linq.ts/core/sync'
 import { expect } from 'chai'
 import * as lqEmit from '../src/emit'
+import * as lqEmitRead from '../src/emit-read'
 import * as lqEmitSync from '../src/emit-sync'
 import { GRAMMAR_DEF } from '../src/grammar-def'
 import { getMonarchDef, getTextMateGrammar, getTreeSitterRules } from '../src/grammars'
@@ -82,12 +83,12 @@ describe('lq-build-plugin', () => {
 			.select((u) => u.name)
 			.toArray()
 		// eslint-disable-next-line @typescript-eslint/no-implied-eval
-		const fn = new Function('from', 'users', `return ${compiled.code}.toArray()`) as (
-			f: typeof from,
+		const fn = new Function('__emit', 'users', `return ${compiled.code}.toArray()`) as (
+			emit: typeof lqEmitRead,
 			u: typeof users
 		) => Promise<unknown[]>
-		expect(await fn(from, users)).to.deep.equal(runtimeRows)
-		expect(await fn(from, users)).to.deep.equal(['b'])
+		expect(await fn({ ...lqEmitRead, from }, users)).to.deep.equal(runtimeRows)
+		expect(await fn({ ...lqEmitRead, from }, users)).to.deep.equal(['b'])
 	})
 	it('compile mode falls back to the runtime tag when not statically analyzable', () => {
 		// `where` after a `group ... into` keeps runtime-only key-pushdown

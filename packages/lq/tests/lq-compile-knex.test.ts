@@ -2,6 +2,7 @@ import { from as memFrom } from '@linq.ts/core'
 import { expect } from 'chai'
 import type { Department, User } from '../../knex/tests/provider'
 import { clearQueries, provider } from '../../knex/tests/provider'
+import * as lqEmitRead from '../src/emit-read'
 import lq from '../src/index'
 import { compileSource } from '../src/plugin'
 
@@ -25,12 +26,12 @@ describe('lq-compile knex parity (emitted calls run on Knex)', () => {
 		expect(compiled, 'should compile').to.not.equal(undefined)
 		// eslint-disable-next-line @typescript-eslint/no-implied-eval
 		const fn = new Function(
-			'from',
+			'__emit',
 			'users',
 			'departments',
 			`return (${compiled.code}).toArray()`
 		) as (...args: unknown[]) => Promise<unknown[]>
-		const emitted = await fn(memFrom, users, departments)
+		const emitted = await fn({ ...lqEmitRead, from: memFrom }, users, departments)
 		const expected = await lq<{
 			user: string
 			dept: string
@@ -46,10 +47,10 @@ describe('lq-compile knex parity (emitted calls run on Knex)', () => {
 		const [compiled] = compileSource(lqFile(body), 'f.ts')
 		expect(compiled, 'should compile').to.not.equal(undefined)
 		// eslint-disable-next-line @typescript-eslint/no-implied-eval
-		const fn = new Function('from', 'users', `return (${compiled.code}).toArray()`) as (
+		const fn = new Function('__emit', 'users', `return (${compiled.code}).toArray()`) as (
 			...args: unknown[]
 		) => Promise<unknown[]>
-		const emitted = await fn(memFrom, users)
+		const emitted = await fn({ ...lqEmitRead, from: memFrom }, users)
 		const expected = await lq<{
 			dept: string
 			n: number
@@ -66,10 +67,10 @@ describe('lq-compile knex parity (emitted calls run on Knex)', () => {
 		const [compiled] = compileSource(lqFile(body), 'f.ts')
 		expect(compiled, 'should compile').to.not.equal(undefined)
 		// eslint-disable-next-line @typescript-eslint/no-implied-eval
-		const fn = new Function('from', 'users', `return (${compiled.code}).toArray()`) as (
+		const fn = new Function('__emit', 'users', `return (${compiled.code}).toArray()`) as (
 			...args: unknown[]
 		) => Promise<unknown[]>
-		const emitted = await fn(memFrom, users)
+		const emitted = await fn({ ...lqEmitRead, from: memFrom }, users)
 		const expected = await lq<{
 			name: string
 			dept: string

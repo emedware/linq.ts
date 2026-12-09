@@ -1,5 +1,6 @@
 import { from } from '@linq.ts/core'
 import { expect } from 'chai'
+import * as lqEmitRead from '../src/emit-read'
 import lq from '../src/index'
 import { compileBody, compileSource, validateSource } from '../src/plugin'
 
@@ -14,10 +15,10 @@ function lqFile(body: string): string {
 async function runCompiled(code: string, scope: Record<string, unknown>): Promise<unknown[]> {
 	const names = Object.keys(scope)
 	// eslint-disable-next-line @typescript-eslint/no-implied-eval
-	const fn = new Function('from', ...names, `return (${code}).toArray()`) as (
+	const fn = new Function('__emit', ...names, `return (${code}).toArray()`) as (
 		...args: unknown[]
 	) => Promise<unknown[]>
-	return fn(from, ...names.map((n) => scope[n]))
+	return fn({ ...lqEmitRead, from }, ...names.map((n) => scope[n]))
 }
 
 describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
@@ -315,10 +316,10 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 			return 7
 		}
 		// eslint-disable-next-line @typescript-eslint/no-implied-eval
-		const fn = new Function('from', 'users', 'min', 'k', `return (${code}).toArray()`) as (
+		const fn = new Function('__emit', 'users', 'min', 'k', `return (${code}).toArray()`) as (
 			...args: unknown[]
 		) => Promise<unknown[]>
-		const emitted = await fn(from, users, mkMin(), mkK())
+		const emitted = await fn({ ...lqEmitRead, from }, users, mkMin(), mkK())
 		expect(emitted).to.deep.equal([{ n: 7 }])
 		expect(minEvals).to.equal(1)
 		expect(kEvals).to.equal(1)

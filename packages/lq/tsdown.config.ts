@@ -7,6 +7,8 @@ export default defineConfig({
 		'src/grammars.ts',
 		'src/emit.ts',
 		'src/emit-sync.ts',
+		'src/emit-read.ts',
+		'src/emit-read-sync.ts',
 		'src/sync-types.ts',
 	],
 	format: ['esm', 'cjs'],
