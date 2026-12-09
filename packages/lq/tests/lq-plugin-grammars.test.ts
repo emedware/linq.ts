@@ -90,15 +90,18 @@ describe('lq-build-plugin', () => {
 		expect(await fn({ ...lqEmitRead, from }, users)).to.deep.equal(runtimeRows)
 		expect(await fn({ ...lqEmitRead, from }, users)).to.deep.equal(['b'])
 	})
-	it('compile mode falls back to the runtime tag when not statically analyzable', () => {
-		// `where` after a `group ... into` keeps runtime-only key-pushdown
-		// semantics: validation passes, yet compile leaves it for the runtime tag.
+	it('compile mode throws a verbose error (no silent fallback) when not statically analyzable', () => {
+		// `where` after a `group ... into` is valid (runtime key-pushdown)
+		// but uncompilable: validation passes, compile throws WHY instead of
+		// leaving the runtime tag as-is.
 		const plugin = lqPlugin({ mode: 'compile' })
 		const src = lqFile(
 			'from u in ${users} group u by u.deptId into g where g.key > 1 select { dept: g.key, n: g.count() }'
 		)
 		expect(validateSource(src, 'f.ts')).to.deep.equal([])
-		expect((plugin.transform as (c: string, id: string) => unknown)(src, 'f.ts')).to.equal(null)
+		expect(() => (plugin.transform as (c: string, id: string) => unknown)(src, 'f.ts')).to.throw(
+			/runtime-only/
+		)
 	})
 
 	it('compile mode emits double orderby as the last key list (replace)', () => {
@@ -184,8 +187,11 @@ describe('lq-build-plugin', () => {
 		expect(idEvals).to.equal(1)
 		expect(await compiled.count()).to.equal(1)
 		expect(rows2).to.deep.equal([{ id: 1, age: 34 }])
-		// Unsupported emission shapes fall back to the runtime tag.
-		expect(compileBody('update u in ${t} orderby u.id select { age: 1 }')).to.equal(null)
+		// Unsupported write shapes fail validation — and a template that is
+		// valid but uncompilable throws in compile mode (never silent).
+		expect(() => compileBody('update u in ${t} orderby u.id select { age: 1 }')).to.throw(
+			/orderby.*not supported/
+		)
 		expect(
 			validateSource(lqFile('update u in ${t} orderby u.id select { age: 1 }'), 'f.ts')
 		).to.have.length(1)

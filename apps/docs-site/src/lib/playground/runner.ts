@@ -39,7 +39,7 @@ export interface PlaygroundModules {
 		indexes: Map<string, string>
 	) => unknown
 	describePlan: (plan: unknown) => string
-	compileBody: (body: string, options?: any) => string | null
+	compileBody: (body: string, options?: any) => string
 	splitFromFragment: (fragment: string) => { rangeVar: string; source: string } | null
 	LqSyntaxError: new (
 		...args: never[]
@@ -331,16 +331,11 @@ export async function runLq(
 	scope: Record<string, unknown> = {},
 	printWidth = 80
 ): Promise<PlaygroundResult> {
-	let js: string | null = null
+	let js: string
 	try {
 		js = mods.compileBody(body)
 	} catch (e) {
 		throw normalizeError(mods, e)
-	}
-	if (js === null) {
-		throw {
-			message: 'This shape is not statically analyzable — try a filter/project/join/group query.',
-		}
 	}
 	// `${name}` placeholders resolve via eval scope: SQL scope binds knex
 	// tables (display only), rows scope binds mem queryables over sampleRows.

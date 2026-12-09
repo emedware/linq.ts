@@ -233,20 +233,20 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 		).to.match(/only the first `from` takes/)
 	})
 
-	it('join after select into falls back to the runtime tag', async () => {
+	it('join after select into is a compile error (key-rebasing is runtime-only)', () => {
 		const src = lqFile(
 			'from u in ${users} select u into a join d in ${depts} on a.deptId equals d.id select d.name'
 		)
 		expect(validateSource(src, 'f.ts')).to.deep.equal([])
-		expect(compileSource(src, 'f.ts')).to.deep.equal([])
+		expect(() => compileSource(src, 'f.ts')).to.throw(/join.*into.*runtime-only/)
 	})
 
-	it('where after group into falls back to the runtime tag', async () => {
+	it('where after group into is a compile error (key-pushdown is runtime-only)', () => {
 		const src = lqFile(
 			'from u in ${users} group u by u.deptId into g where g.key > 1 select { dept: g.key, n: g.count() }'
 		)
 		expect(validateSource(src, 'f.ts')).to.deep.equal([])
-		expect(compileSource(src, 'f.ts')).to.deep.equal([])
+		expect(() => compileSource(src, 'f.ts')).to.throw(/where.*group.*into.*runtime-only/)
 	})
 
 	it('receiver shorthand compiles to the ordinary object emission', async () => {
@@ -267,17 +267,17 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 		)
 	})
 
-	it('receiver shorthand with a bound placeholder validates and falls back like the expanded form', async () => {
-		// Value placeholders in expression position are runtime-tag shapes by
-		// design (the static gate rejects NUL markers): both forms validate
-		// clean, both fall back to the runtime tag, and runtime rows match.
+	it('receiver shorthand with a bound placeholder validates; compile needs the opt-in', async () => {
+		// Value placeholders in expression position are a compile error by
+		// design without the opt-in: validate passes, compile throws naming
+		// the flag. Runtime rows still match between the forms.
 		const bodies = [
 			'from u in ${users} where u.age > ${min} select u.{ name }',
 			'from u in ${users} where u.age > ${min} select { name: u.name }',
 		]
 		for (const body of bodies) {
 			expect(validateSource(lqFile(body), 'f.ts'), body).to.deep.equal([])
-			expect(compileSource(lqFile(body), 'f.ts'), body).to.deep.equal([])
+			expect(() => compileSource(lqFile(body), 'f.ts'), body).to.throw(/allowValuePlaceholders/)
 		}
 		const users = [
 			{ name: 'a', age: 20 },
@@ -329,11 +329,13 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 		expect(emitted).to.deep.equal(runtime)
 	})
 
-	it('value placeholders keep the strict gate by default (knex-safe)', () => {
-		// Without the opt-in, value placeholders fall back to the runtime tag
-		// (Knex lowers lambdas through `parsePredicate`, which rejects free
-		// identifiers — the runtime tag inlines them as `?` bindings instead).
-		expect(compileBody('from u in ${users} where u.age > ${min} select u.name')).to.equal(null)
+	it('value placeholders need the opt-in by default (knex-safe)', () => {
+		// Without the opt-in, value placeholders are a compile error naming
+		// the flag (Knex lowers lambdas through `parsePredicate`, which rejects
+		// free identifiers — the runtime tag inlines them as `?` bindings).
+		expect(() => compileBody('from u in ${users} where u.age > ${min} select u.name')).to.throw(
+			/allowValuePlaceholders/
+		)
 		expect(
 			validateSource(lqFile('from u in ${users} where u.age > ${min} select u.name'), 'f.ts')
 		).to.deep.equal([])

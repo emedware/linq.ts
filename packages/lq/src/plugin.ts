@@ -6,8 +6,9 @@
  *    and fail the build with the same clause-index diagnostics the runtime
  *    tag throws;
  *  - `compile` (opt-in): emit the equivalent `from(...).where(...).select(...)`
- *    call sequence with sourcemaps; templates that are not statically
- *    analyzable fall back to the runtime tag unchanged (never diverge).
+ *    call sequence with sourcemaps; anything not statically analyzable throws
+ *    a verbose build error (never kept as-is: invalid shapes report the
+ *    validation diagnostic, valid-but-uncompilable shapes report WHY).
  *
  * Never imported by the runtime entry (`index.ts`) — enforced by the
  * import-boundary test.
@@ -20,11 +21,13 @@ import {
 	desugar,
 	emitMethodCalls,
 	emitWriteCall,
+	explainReadFallback,
 	type LqAnalysis,
 	validateWriteTemplate,
 } from './desugar'
 import { markSourcePlaceholders, parseLqBody, splitPlaceholders } from './parser'
 
+export { explainReadFallback } from './desugar'
 export type { ParsedClause, ParsedQuery } from './parser'
 export {
 	expandReceiverBody,
@@ -278,19 +281,19 @@ export function validateSourceWithRanges(
 
 /**
  * Compile one template body to its method-call chain (reads) or direct-verb
- * write call (writes), or null when it is not statically analyzable (falls
- * back to the runtime tag). Shares the `analyzeStructure` /
- * `analyzeWriteStructure` gates with validation, so anything that compiles
- * also validates and vice versa.
+ * write call (writes). Anything `analyzeStructure` / `analyzeWriteStructure`
+ * rejects throws a verbose build error — compile mode never keeps the `lq`
+ * tag as-is: valid-but-uncompilable shapes report WHY they don't compile
+ * (opt-in flag, restructuring hint), invalid shapes report the runtime-
+ * identical validation diagnostic. `validate-only` mode (and the runtime
+ * tag itself) is unaffected.
  *
  * Write emission uses the parser-free `lq/emit` helpers: every referenced
  * placeholder expression (target, insertion source, AND value placeholders
  * in where/select fragments) is spliced verbatim and evaluated once at
  * construction (like the runtime tag), while guards run at execution.
- * Unsupported emission shapes (non-primitive value checks, dynamic-source
- * failures) fall back to the runtime tag.
  */
-export function compileBody(body: string, options: AnalyzeOptions = {}): string | null {
+export function compileBody(body: string, options: AnalyzeOptions = {}): string {
 	// NOTE: structural analysis needs the sentinel-marked form
 	// (`markSourcePlaceholders`), NOT `splitPlaceholders`' brace form — see
 	// `validateBody`'s note. `emit*` splices the verbatim `exprs`, so only
@@ -305,20 +308,36 @@ export function compileBody(body: string, options: AnalyzeOptions = {}): string 
 			stubs[writeAnalysis.targetIndex] = stubWriteTarget()
 			if (writeAnalysis.sourceIndex >= 0) stubs[writeAnalysis.sourceIndex] = []
 			validateWriteTemplate(marked, stubs)
-		} catch {
-			return null
+		} catch (e) {
+			throw new Error(`lq: cannot compile write template: ${(e as Error).message}`)
 		}
 		return emitWriteCall(writeAnalysis, exprs, options)
 	}
 	const analysis = analyzeStructure(marked, exprs.length, options)
-	if (!analysis) return null
+	if (!analysis) throwReadFallback(body, exprs.length, options)
 	try {
 		// Emitted lambdas must parse exactly as the runtime tag parses them.
 		desugar(marked, analysisPlaceholders(analysis, exprs.length)).run()
-	} catch {
-		return null
+	} catch (e) {
+		throw new Error(`lq: cannot compile template: ${(e as Error).message}`)
 	}
 	return emitMethodCalls(analysis, marked, exprs, options)
+}
+
+/** Throw the validation diagnostic if invalid, else the fallback reason. */
+function throwReadFallback(body: string, valuesLength: number, options: AnalyzeOptions): never {
+	const { marked, count } = markSourcePlaceholders(body)
+	try {
+		validateBody(body)
+	} catch (e) {
+		throw new Error(`lq: cannot compile template: ${(e as Error).message}`)
+	}
+	void marked
+	void count
+	throw new Error(
+		`lq: cannot compile template (${explainReadFallback(marked, valuesLength, options) ?? 'not statically analyzable'}). ` +
+			`Use the runtime tag (validate-only mode) instead.`
+	)
 }
 
 function analysisPlaceholders(analysis: LqAnalysis, count: number): unknown[] {
@@ -331,7 +350,9 @@ function analysisPlaceholders(analysis: LqAnalysis, count: number): unknown[] {
 }
 
 /** Compile every statically analyzable template in `source`. Write emissions
- * reference the `lq/emit` helpers, so the transform splices that import. */
+ * reference the `lq/emit` helpers, so the transform splices that import.
+ * Invalid templates are skipped (validation already failed the build);
+ * valid-but-uncompilable templates throw the verbose compile diagnostic. */
 export function compileSource(
 	source: string,
 	id: string,
@@ -340,8 +361,14 @@ export function compileSource(
 ): LqCompiledTemplate[] {
 	const out: LqCompiledTemplate[] = []
 	for (const t of findLqTemplates(source, tag)) {
+		// Validate THIS template only (whole-file errors may belong to a
+		// sibling): invalid → skip (its diagnostic already fails the build
+		// via validateSource); valid-but-uncompilable → compileBody throws
+		// the verbose reason.
+		const BT = String.fromCharCode(96)
+		const single = `${tag}${BT}${t.body}${BT}`
+		if (validateSource(single, id, tag).length > 0) continue
 		const chain = compileBody(t.body, options)
-		if (chain === null) continue
 		const { marked } = markSourcePlaceholders(t.body)
 		const head = parseLqBody(marked, 0).clauses[0]
 		const write =

@@ -17,30 +17,39 @@ and fail the build with the same clause-index diagnostics the runtime tag throws
 - **WHEN** building a file containing `` lq`from u in ${users} where x > 0 select u` ``
 - **THEN** the build fails naming clause 2 and the unknown range variable `x`.
 
-### Requirement: Compile mode with runtime fallback
+### Requirement: Compile mode with verbose errors (never silent)
 
 The system SHALL offer an opt-in `compile` mode emitting the equivalent
-`from(…).where(u => …).select(u => …)` call sequence with sourcemaps; templates
-that are not statically analyzable SHALL fall back to the runtime tag unchanged,
-never silently diverging.
+`from(…).where(u => …).select(u => …)` call sequence with sourcemaps; anything
+not statically analyzable SHALL throw a verbose build error — never kept as a
+runtime `lq` tag as-is. Invalid shapes report the runtime-identical validation
+diagnostic; valid-but-uncompilable shapes (value placeholders without the
+opt-in, pair-carry second-`from` with later outer use, `join` after `into`,
+`where` after `group ... into`, stub re-run divergence) report WHY they don't
+compile with a fix hint.
 
 #### Scenario: Compiled output parity
 - **WHEN** compiling `` lq`from u in ${users} where u.age > 25 select u.name` ``
 - **THEN** the emitted calls return byte-identical rows to the runtime tag on both
-  providers, and non-static templates still run via the runtime tag.
+  providers.
 
 #### Scenario: Compiled continuation parity
 - **WHEN** compiling `` lq`from u in ${users} where u.age > 25 select u.age into a where a > 30 select a` ``
 - **THEN** the emitted calls return byte-identical rows to the runtime tag on both
-  providers, and an unsupported shape still runs via the runtime tag.
+  providers.
+
+#### Scenario: Uncompilable shape throws WHY
+- **WHEN** compiling a valid-but-uncompilable shape (e.g. `where` after `group ... into`)
+- **THEN** the build fails with a diagnostic naming the reason and the fix
+  (project with `select` first), and `validate-only` mode passes the same file.
 
 ### Requirement: Compile emission slice
 
 Compile emission SHALL cover `select … into` continuations, value placeholders
 in expression position on memory/sync roots, longer `from` chains as
 `selectMany` continuations, collision-renamed `let` bindings, and double
-`orderby` with replace semantics; shapes outside the supported slice fall back
-with no error.
+`orderby` with replace semantics; shapes outside the supported slice throw a
+verbose compile error.
 
 #### Scenario: Value placeholders compile
 - **WHEN** compiling `` lq`from u in ${users} where u.age > ${min} select { n: ${k} }` `` over a memory root
@@ -54,7 +63,8 @@ with no error.
 
 Invalid shapes (missing terminal `select`, duplicate output keys, unresolvable
 receivers, write shapes outside the head/filter/object-select grammar) SHALL
-fail the build with the runtime-identical diagnostic, never fall back.
+fail the build with the runtime-identical diagnostic — in both `validate-only`
+and `compile` modes.
 
 #### Scenario: Invalid shape diagnostics
 - **WHEN** compiling a template with no terminal `select`, duplicate output keys, or a write shape outside the head/filter/object-select grammar
@@ -62,7 +72,7 @@ fail the build with the runtime-identical diagnostic, never fall back.
 
 ### Requirement: CUD runtime and compile parity
 
-Build validation SHALL recognize the shared CUD grammar and diagnostics. Compile mode SHALL construct the same deferred write-only queryable with equivalent target/source guards and lifecycle behavior as runtime mode. Unsupported compile shapes SHALL retain runtime fallback without executing writes during compilation or construction. Source expressions SHALL be evaluated once when constructing the operation.
+Build validation SHALL recognize the shared CUD grammar and diagnostics. Compile mode SHALL construct the same deferred write-only queryable with equivalent target/source guards and lifecycle behavior as runtime mode. Unsupported compile shapes SHALL throw the verbose compile error without executing writes during compilation or construction. Source expressions SHALL be evaluated once when constructing the operation.
 
 #### Scenario: Compiled increment
 - **WHEN** a computed update template is compiled and its result is consumed twice
@@ -110,10 +120,10 @@ The system SHALL emit analyzable write templates as direct CUD-verb calls over t
 - **WHEN** compiling `` lq`insert in ${t} from s in ${src} where s.active select { id: s.id }` `` against `core/sync` roots and bundling with no `@linq.ts/lq` runtime import
 - **THEN** the output contains no `constructLqWrite`, `desugar`, `unknown range variable`, or `acorn` markers, and executes the same insert as the runtime tag.
 
-### Requirement: Single-evaluation and fallback parity
+### Requirement: Single-evaluation and no silent fallback
 
-Compiled write emission SHALL evaluate each referenced placeholder expression exactly once at construction and SHALL fall back to the runtime tag (with `constructLqWrite`) for shapes outside the supported slice, never half-compiling.
+Compiled write emission SHALL evaluate each referenced placeholder expression exactly once at construction and SHALL throw the verbose compile error for shapes outside the supported slice, never half-compiling.
 
-#### Scenario: Fallback keeps semantics
-- **WHEN** a write template is not statically analyzable
-- **THEN** the template is left on the runtime tag unchanged and executes exactly as today.
+#### Scenario: Uncompilable write throws
+- **WHEN** a write template is valid but not statically analyzable in compile mode
+- **THEN** the build fails with the verbose diagnostic.

@@ -2095,22 +2095,63 @@ export function analyzeStructure(
 }
 
 /**
+ * Verbose compile-mode diagnostic for a valid-but-uncompilable read template.
+ * Returns null when the template analyzes (compilable) — callers must check
+ * validation first: an invalid shape reports its validation diagnostic, not
+ * this fallback reason. Covers the four surviving fallbacks (value
+ * placeholders without the opt-in, pair-carry second-`from`, `join` after
+ * `select ... into`, `where` after `group ... into`) plus a generic tail for
+ * any other analysis rejection.
+ */
+export function explainReadFallback(
+	body: string,
+	valuesLength: number,
+	options: AnalyzeOptions = {}
+): string | null {
+	if (!hasValuePlaceholderOutsideSource(body) || options.allowValuePlaceholders) {
+		const fallback: { message: string } = { message: '' }
+		try {
+			const result = analyzeStructureInner(body, valuesLength, options, fallback)
+			if (result) return null
+		} catch {
+			return 'template is not statically analyzable in compile mode'
+		}
+		if (fallback.message) return fallback.message
+		return 'template is not statically analyzable in compile mode'
+	}
+	return (
+		'value placeholders in expression position need `lqPlugin({ allowValuePlaceholders: true })` ' +
+		'(mem/sync roots only — knex lowers lambdas through `parsePredicate`, which rejects free ' +
+		'identifiers, so the runtime tag inlines values as `?` bindings instead)'
+	)
+}
+
+/** NUL value-placeholder marker outside a whole-`in ${src}` source position. */
+function hasValuePlaceholderOutsideSource(body: string): boolean {
+	// Whole-source positions are exactly `in \0N\0`; strip them, then any
+	// remaining marker is a value placeholder in expression position.
+	const stripped = body.replace(/\bin\s+\0\d+\0/g, '')
+	return /\0\d+\0/.test(stripped)
+}
+
+/**
  * Full structural analysis. Mirrors the `desugar` validation pass
  * clause-for-clause (same splitters, same order/scope rules), minus value
  * binding: no `in ${...}` arity checks, no expression evaluation. Anything
  * it accepts, `desugar` also accepts — the plugin double-checks by running
  * `desugar` with stub values, so emission never diverges from runtime.
- */
-/** Compile-analysis options. `allowValuePlaceholders` widens the parse probe
+ *
+ * Compile-analysis options. `allowValuePlaceholders` widens the parse probe
  * so value placeholders (`\0N\0`, e.g. `where u.age > ${min}`) compile for
  * closure-executing roots (mem/sync, which run lambdas natively). Knex lowers
  * lambdas through `parsePredicate`, which rejects free identifiers — so the
- * strict gate (default) keeps those templates on the runtime tag, which
- * inlines values as `?` bindings.
+ * strict gate (default) throws in compile mode (the runtime tag inlines
+ * values as `?` bindings).
  * `flavor` selects the emit target: `'async'` (default) emits
  * `constructLqEmitWrite` + bare-`__from` chains; `'sync'` emits
  * `constructLqEmitWriteSync` + bare-`__from` chains (flavor `from`) for
- * sync bundles. */
+ * sync bundles.
+ */
 export interface AnalyzeOptions {
 	allowValuePlaceholders?: boolean
 	flavor?: 'async' | 'sync'
@@ -2119,8 +2160,13 @@ export interface AnalyzeOptions {
 function analyzeStructureInner(
 	body: string,
 	valuesLength: number,
-	options: AnalyzeOptions = {}
+	options: AnalyzeOptions = {},
+	fallback?: { message: string }
 ): LqAnalysis | null {
+	const reject = (message: string): null => {
+		if (fallback && !fallback.message) fallback.message = message
+		return null
+	}
 	const parsed = parseLqBody(body, valuesLength)
 	if (parsed.clauses.length === 0 || parsed.clauses[0].kind !== 'from') return null
 	const rangeVars = new Set<string>()
@@ -2206,7 +2252,11 @@ function analyzeStructureInner(
 					.trim()
 					.match(/^([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)$/)
 				if (!mm || !rangeVars.has(mm[1])) return null
-				if (outerUsedLater(parsed.clauses, parsed.clauses.indexOf(rawClause), mm[1])) return null
+				if (outerUsedLater(parsed.clauses, parsed.clauses.indexOf(rawClause), mm[1]))
+					return reject(
+						`second \`from ${selParts.rangeVar} in ${mm[1]}.${mm[2]}\` keeps outer \`${mm[1]}\` alive in a later clause — ` +
+							`pair-carry only lowers when the outer dies at that clause (materialize the later use with toArray() first)`
+					)
 				ops.push({
 					type: 'selectMany',
 					rangeVar: selParts.rangeVar,
@@ -2235,7 +2285,11 @@ function analyzeStructureInner(
 			// `where` after `group ... into` is runtime-only (key-pushdown):
 			// fall back to the runtime tag. `where` after `select ... into`
 			// emits as a chained call on the into scope.
-			if (groupIntoPending) return null
+			if (groupIntoPending)
+				return reject(
+					`\`where\` after \`group ... into\` keeps runtime-only key-pushdown semantics — ` +
+						`project with \`select\` first`
+				)
 			ops.push({ type: 'where', text: frag })
 			continue
 		}
@@ -2243,7 +2297,11 @@ function analyzeStructureInner(
 			if (selectSeen) return null
 			// `join` after an `into` continuation: the executor rebases keys
 			// through the into-expression — runtime-only, so fall back.
-			if (groupIntoPending || selectIntoCount > 0) return null
+			if (groupIntoPending || selectIntoCount > 0)
+				return reject(
+					`\`join\` after an \`into\` continuation keeps runtime-only key-rebasing semantics — ` +
+						`project with \`select\` first, or materialize with toArray()`
+				)
 			const s = splitJoinFragment(frag)
 			if (!s) return null
 			const srcIdx = sourcePlaceholderIndex(s.srcText)
