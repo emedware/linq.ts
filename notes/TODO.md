@@ -3,12 +3,8 @@
 ## Before publish
 
 - google sheet dogfood finish & smooth
-- optimize so that simple R-O array fun (with lq-bundle plugin) can be worth - have a fixture (dogfood) doing that for bundle size increase calculation
-- build/sync: add mem-cud when lq compiles a cud kw
-- 
-### Docs
-
-- playground
+- lq fallbacks
+- manage-cross-source-joins
 
 ## Whenever
 
@@ -18,26 +14,6 @@
 - graphql provider? other providers?
 - review EFlight
 - find a way to give whole predicates in placeholders ?
-
-## lq concerns
-
-((__base) =>
-  (__base !== null &&
-  typeof __base === "object" &&
-  typeof __base.where === "function" &&
-  typeof __base.select === "function"
-    ? __base
-    : from(__base)
-  ).join(
-    departments,
-    (u) => u.department,
-    (d) => d.name,
-    (u, d) => ({ user: u.name, dept: d.name }),
-  ))(users);
-  
-1- check if `from` needed also for join
-2- make sure `from` is available when bundling
-3- all this noisy check could be in a small lq-build-common
 
 ## lq fallbacks (compile coverage: what stays on the runtime tag)
 
