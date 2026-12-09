@@ -11,8 +11,8 @@ import {
 import { DirectQueryable, empty, MemQueryable, range, repeat, setDefaultMemOwner } from './mem-linq'
 import type { MemHandle } from './mem-sync'
 import { cloneRow, isObjectCollection, scalarCollectionKind } from './mem-sync'
+import { memTableExtraMethods } from './method-names'
 import type { IterableRoot, MemTableExtras, Queryable, SyncQueryable } from './query'
-import { syncExtrasMethods } from './query'
 import { AStore } from './store'
 import { ATable } from './table'
 import { idFct } from './utils'
@@ -151,9 +151,6 @@ function runDirect<Target extends object, Source>(
  * await provider.execute(target, { kind: 'insert', rows: [{ id: 1 }] })
  * ```
  */
-const memTableExtraMethods = syncExtrasMethods.filter(
-	(m): m is Exclude<(typeof syncExtrasMethods)[number], 'reverse'> => m !== 'reverse'
-)
 
 class MemTableBase<Entry> extends ATable<Entry, MemHandle> {
 	constructor(

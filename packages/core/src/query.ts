@@ -1,5 +1,6 @@
 import type { LxValue } from './lx-types'
 import { DbAtom, DbOperator, type DbValue, DbVariable } from './lx-types'
+import { selectManyMethod, syncOnlyMethods } from './method-names'
 
 export type JoinKind = 'inner' | 'left'
 
@@ -493,18 +494,7 @@ export interface SyncQueryable<Entry> extends QueryableShape<Entry, false, SyncQ
  * (see `MemTableExtras`). The single source for the method-name list;
  * `idFct` forwarding tables derive from it.
  */
-export const syncExtrasMethods = [
-	'reverse',
-	'append',
-	'prepend',
-	'skipWhile',
-	'takeWhile',
-	'skipLast',
-	'takeLast',
-	'chunk',
-	'zip',
-	'selectMany',
-] as const
+export const syncExtrasMethods = [...syncOnlyMethods, selectManyMethod] as const
 export type SyncExtrasMethod = (typeof syncExtrasMethods)[number]
 export type SyncMemTableExtras<Entry> = Pick<SyncQueryable<Entry>, SyncExtrasMethod>
 /**

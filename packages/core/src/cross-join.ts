@@ -1,31 +1,24 @@
 // Deferred cross-source join `Queryable` (transparent-join-across 3.2).
 import { type Bindings, freezeLambda, mergeBindings, toBindings } from './bindings'
+import {
+	bindMethod,
+	castMethods,
+	countByMethod,
+	crossStubTailMethods,
+	groupJoinMethod,
+	selectManyMethod,
+	setOpsMethods,
+} from './method-names'
 import { installUnsupportedStubs } from './write-only-common'
 
 const stubMethods = [
-	'bind',
-	'concat',
-	'union',
-	'unionBy',
-	'intersect',
-	'intersectBy',
-	'except',
-	'exceptBy',
-	'distinctBy',
-	'groupJoin',
-	'selectMany',
-	'orderBy',
-	'orderByDescending',
-	'thenBy',
-	'thenByDescending',
-	'order',
-	'orderDescending',
-	'join',
-	'groupBy',
-	'aggregateBy',
-	'countBy',
-	'cast',
-	'ofType',
+	bindMethod,
+	...setOpsMethods,
+	groupJoinMethod,
+	selectManyMethod,
+	...crossStubTailMethods,
+	countByMethod,
+	...castMethods,
 ] as const
 
 /** Op applied to resolved rows before serving a terminal. */
