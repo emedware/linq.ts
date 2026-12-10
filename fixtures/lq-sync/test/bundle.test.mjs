@@ -30,6 +30,7 @@ const INSERT_BUNDLES = ['dist/bundle-insert.js', 'dist/bundle-insert.min.js']
 const COMBINED_BUNDLES = ['dist/bundle-combined.js', 'dist/bundle-combined.min.js']
 const MEM_BUNDLES = ['dist/bundle-mem.js', 'dist/bundle-mem.min.js']
 const CUD_BUNDLES = ['dist/bundle-cud.js', 'dist/bundle-cud.min.js']
+const CARRY_BUNDLES = ['dist/bundle-carry.js', 'dist/bundle-carry.min.js']
 const OOPS_BUNDLES = [
 	'dist/bundle-missing-read.js',
 	'dist/bundle-missing-read.min.js',
@@ -38,6 +39,7 @@ const OOPS_BUNDLES = [
 ]
 const ALL_BUNDLES = [
 	...BASE_BUNDLES,
+	...CARRY_BUNDLES,
 	...ORDER_BUNDLES,
 	...INSERT_BUNDLES,
 	...COMBINED_BUNDLES,
@@ -64,6 +66,8 @@ const CEILINGS = {
 	'dist/bundle-mem.min.js': 31800,
 	'dist/bundle-cud.js': 97500,
 	'dist/bundle-cud.min.js': 37300,
+	'dist/bundle-carry.js': 48000,
+	'dist/bundle-carry.min.js': 18400,
 	'dist/bundle-missing-read.js': 38000,
 	'dist/bundle-missing-read.min.js': 13800,
 	'dist/bundle-missing-write.js': 38000,
@@ -201,6 +205,22 @@ test('read-only bundles exclude the unused table hierarchy and forwarding regist
 		const code = readFileSync(file, 'utf8')
 		for (const marker of ['ATableBase', 'AQueryTable', 'installForwardingStubs'])
 			assert.ok(!code.includes(marker), `${file} retains unused ${marker}`)
+	}
+})
+
+test('carry bundle carries former-gap shapes with the join family only', () => {
+	for (const file of CARRY_BUNDLES) {
+		if (file.endsWith('.min.js')) continue
+		const code = readFileSync(file, 'utf8')
+		for (const marker of ['runGroupJoin', 'runJoin', 'defaultIfEmpty']) assert.match(code, new RegExp(marker), file + ' lacks ' + marker)
+		for (const marker of ['runOrder', 'runDirectInsert', 'runDirectUpdate', 'runDirectDelete', 'runDirectMergeSync', 'constructLqWrite']) assert.doesNotMatch(code, new RegExp(marker), file + ' leaks ' + marker)
+	}
+})
+
+test('carry bundle executes with runtime parity', () => {
+	for (const file of CARRY_BUNDLES) {
+		const out = execFileSync(process.execPath, [file], { encoding: 'utf8' }).trim().split('\n').pop()
+		assert.equal(out, 'a:1,a:2,b:3|x,y|1,2,99', file + ' printed ' + out)
 	}
 })
 

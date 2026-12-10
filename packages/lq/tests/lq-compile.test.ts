@@ -313,20 +313,43 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 		expect(compileSource(src, 'f.ts')).to.deep.equal([])
 	})
 
-	it('scalar join after select into is a compile error (key-rebasing is runtime-only)', () => {
-		const src = lqFile(
-			'from u in ${users} select u.age into a join d in ${depts} on a equals d.id select d.name'
+	it('scalar join after select into compiles with runtime parity', async () => {
+		await check(
+			'from u in ${users} select u.age into a join d in ${depts} on a equals d.id select d.name',
+			{ users, depts },
+			() =>
+				Promise.resolve(
+					from(users)
+						.select((u) => u.age)
+						.join(
+							depts,
+							(a: number) => a,
+							(d: { id: number }) => d.id,
+							(_a, d) => d!.name
+						)
+						.toArray()
+				)
 		)
-		expect(validateSource(src, 'f.ts')).to.deep.equal([])
-		expect(() => compileSource(src, 'f.ts')).to.throw(/scalar.*select.*into.*runtime-only/)
 	})
 
-	it('left join after select into is a compile error (key-rebasing is runtime-only)', () => {
-		const src = lqFile(
-			'from u in ${users} select { did: u.deptId } into a join d in ${depts} on a.did equals d.id into g from d in g.DefaultIfEmpty() select { n: a.did }'
+	it('left join after select into compiles with runtime parity', async () => {
+		await check(
+			'from u in ${users} select { did: u.deptId } into a join d in ${depts} on a.did equals d.id into g from d in g.DefaultIfEmpty() select { n: a.did }',
+			{ users, depts },
+			() =>
+				Promise.resolve(
+					from(users)
+						.select((u) => ({ did: u.deptId }))
+						.join(
+							depts,
+							(a: { did: number }) => a.did,
+							(d: { id: number }) => d.id,
+							(a, _d) => ({ n: a.did }),
+							'left'
+						)
+						.toArray()
+				)
 		)
-		expect(validateSource(src, 'f.ts')).to.deep.equal([])
-		expect(() => compileSource(src, 'f.ts')).to.throw(/DefaultIfEmpty.*into.*runtime-only/)
 	})
 
 	it('key-only where after group into compiles before grouping', async () => {

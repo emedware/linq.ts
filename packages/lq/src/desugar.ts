@@ -379,6 +379,7 @@ export type LqEmitOp =
 			defaultText: string | null
 			outerVar: string
 			innerVar: string
+			innerKeyVar: string
 			innerSrc: number
 			outerKey: string
 			innerKey: string
@@ -2081,9 +2082,8 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
 				rangeVars.clear()
 				rangeVars.add(intoVar)
 				lastGroupOp = null
-				// selectInto continuations fall back to the runtime tag in
-				// compile mode (rewritten pushdown shapes) — see
-				// analyzeStructureInner; validation still passes here.
+				// selectInto continuations compile via the chained-call shape
+				// (see analyzeStructureInner); validation still passes here.
 			} else {
 				selectSeen = true
 				if (joinPending) joinPending = false
@@ -2140,9 +2140,10 @@ export function desugar<Output>(body: string, values: unknown[]): DesugarPlan<Ou
  * compile emission. Runs the SAME clause splitter/sequence checks as
  * `desugar` over the full clause set: single or carried second `from`,
  * repeatable `where`, one `orderby`, `let`, `join`/`group`, continuations,
- * and terminal `select`. Returns null for anything outside that slice
- * (member-path or placeholder sources beyond the base, unsupported shapes)
- * so compile mode can fall back to the runtime tag.
+ * and terminal `select`. Returns null only for shapes outside the shared
+ * language (member-path or placeholder sources beyond the base, group-into
+ * joins, orderby after into) — every language-valid template analyzes, so
+ * compile mode never falls back to the runtime tag for valid shapes.
  */
 export function analyzeStructure(
 	body: string,
@@ -2158,12 +2159,10 @@ export function analyzeStructure(
 }
 
 /**
- * Verbose compile-mode diagnostic for a valid-but-uncompilable read template.
- * Returns null when the template analyzes (compilable) — callers must check
- * validation first: an invalid shape reports its validation diagnostic, not
- * this fallback reason. Covers the three surviving structural fallbacks
- * (pair-carry second-`from`, scalar/`group ... into` joins, `where` after
- * `group ... into`) plus a generic tail for any other analysis rejection.
+ * Compile-mode diagnostic when analysis rejects a template. Analysis now
+ * accepts every language-valid shape, so this only fires for language-
+ * invalid templates that slipped past validation (which reports first) —
+ * the message names the structural cause plus a rewrite hint.
  */
 export function explainReadFallback(
 	body: string,
@@ -2240,6 +2239,7 @@ function analyzeStructureInner(
 	const pendingJoins: {
 		intoVar: string
 		outerVar: string
+		rangeVar: string
 		srcIdx: number
 		outerKey: string
 		innerKey: string
@@ -2250,7 +2250,7 @@ function analyzeStructureInner(
 	let fromCount = 0
 	let selectSeen = false
 	/** `group ... into g` seen with a later clause pending: key-pushdown/alias
-	 * lowering is runtime-only, so compile falls back (runtime tag). `select ...
+	 * lowering is rejected by shared validation. `select ...
 	 * into g` continuations (`where`, member `from`) emit as chained calls. */
 	let groupIntoPending = false
 	/** `select ... into` continuations seen (nested `into` chains supported). */
@@ -2293,19 +2293,18 @@ function analyzeStructureInner(
 				if (dif.groupVar !== j.intoVar) return null
 				if (dif.defaultText !== null && !parseable(dif.defaultText)) return null
 				// Left-join (`DefaultIfEmpty`) after a `select ... into`
-				// continuation stays runtime-only: the executor rebases keys
-				// through the into-expression — fall back with WHY.
-				if (selectIntoCount > 0)
-					return reject(
-						`\`from ... in <g>.DefaultIfEmpty()\` after a \`select ... into\` continuation keeps runtime-only key-rebasing semantics — ` +
-							`project with \`select\` first, or materialize with toArray()`
-					)
+				// continuation addresses the continuation rows directly (same as
+				// the scalar/inner-join rebasing above): emission fuses the
+				// pending groupJoin into a native left join with the stored keys.
 				ops.push({
 					type: 'leftJoin',
 					rangeVar: dif.rangeVar,
 					defaultText: dif.defaultText,
 					outerVar: j.outerVar,
 					innerVar: dif.rangeVar,
+					// Inner-key binder: the JOIN's range var (mirrors runtime
+					// `ikLambda`), not the DefaultIfEmpty var (bound at select).
+					innerKeyVar: j.rangeVar,
 					innerSrc: j.srcIdx,
 					outerKey: j.outerKey,
 					innerKey: j.innerKey,
@@ -2329,18 +2328,29 @@ function analyzeStructureInner(
 					.trim()
 					.match(/^([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)$/)
 				if (!mm || !rangeVars.has(mm[1])) return null
-				if (outerUsedLater(parsed.clauses, parsed.clauses.indexOf(rawClause), mm[1]))
-					return reject(
-						`second \`from ${selParts.rangeVar} in ${mm[1]}.${mm[2]}\` keeps outer \`${mm[1]}\` alive in a later clause — ` +
-							`pair-carry only lowers when the outer dies at that clause (materialize the later use with toArray() first)`
-					)
+				// Transparent carrier: when the outer variable stays live in a
+				// later clause, mirror the runtime `selectMany` carry — emit
+				// `selectMany(outer => (outer.member ?? []).map(inner => ({ __outer:
+				// outer, <inner>: inner })))` so both scopes stay visible. The
+				// `__carried` marker tells downstream probes + emission to read
+				// `__pair.__outer` / `__pair.<inner>`. Plain member flattening (no
+				// later outer use) keeps the existing op shape.
+				// `let`-mediated outer uses (`let t = c.name ... select t`) also
+				// keep the outer alive: expand defined lets into later clauses
+				// before probing, mirroring the emission substitution.
+				const laterExpanded = parsed.clauses.map((c) => ({
+					text: expandLets(c.text, lets),
+				}))
+				const carried = outerUsedLater(laterExpanded, parsed.clauses.indexOf(rawClause), mm[1])
 				ops.push({
 					type: 'selectMany',
 					rangeVar: selParts.rangeVar,
 					outerVar: mm[1],
 					member: mm[2],
+					...(carried ? { __carried: true, __outerVar: mm[1], __innerVar: selParts.rangeVar } : {}),
 				})
 				rangeVars.add(selParts.rangeVar)
+				if (carried) rangeVars.add('__pair')
 			}
 			continue
 		}
@@ -2383,27 +2393,10 @@ function analyzeStructureInner(
 				)
 			if (!parseable(expandLets(s.outerKey, lets)) || !parseable(expandLets(s.innerKey, lets)))
 				return null
-			if (selectIntoCount > 0) {
-				// Scalar `select <expr> into a` (anything but an object
-				// literal or a bare range ref) has no object shape for
-				// `<a>.<col>` keys: the derived table is a single `value`
-				// column, so `a.<col>` cannot scope. Reject scalars with
-				// WHY; identity and object projections compile.
-				let scalarInto = false
-				for (let i = ops.length - 1; i >= 0; i--) {
-					if (ops[i].type === 'selectInto') {
-						const e = (ops[i] as { expr: string }).expr.trim()
-						scalarInto = !e.startsWith('{') && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(e)
-						break
-					}
-					if (ops[i].type === 'select') break
-				}
-				if (scalarInto)
-					return reject(
-						`\`join\` after a scalar \`select ... into\` continuation keeps runtime-only key-rebasing semantics — ` +
-							`project an object with \`select { ... } into\` first, or materialize with toArray()`
-					)
-			}
+			// Scalar `select <expr> into a` joins address the scalar rows
+			// directly (`on a equals ...`): the runtime path re-keys onto the
+			// scalar continuation, and emission mirrors it — the key fragment
+			// already scopes to the into-alias. No rebasing gate remains.
 			ops.push({
 				type: 'join',
 				rangeVar: s.rangeVar,
@@ -2418,6 +2411,7 @@ function analyzeStructureInner(
 				pendingJoins.push({
 					intoVar: s.intoVar,
 					outerVar: [...rangeVars][0] ?? rangeVar,
+					rangeVar: s.rangeVar,
 					srcIdx,
 					outerKey: s.outerKey,
 					innerKey: s.innerKey,
@@ -2875,9 +2869,24 @@ export function emitMethodCalls(
 		bindKeys.set(idx, key)
 		return key
 	}
+	/** Live transparent carriers: inner var + outer var still in scope via `__pair`. */
+	const livePairs: { outer: string; inner: string }[] = []
+	// The temporary identifier prefix must be absent from authored text,
+	// including strings and property keys, not just range/let identifiers.
+	let markerPrefix = '$mkr'
+	while (markedBody.includes(markerPrefix)) markerPrefix += '$'
+	const markerPattern = new RegExp(`${markerPrefix.replace(/\$/g, '\\$')}(\\d+)\\$`, 'g')
 	const splice = (frag: string): string => {
-		const withLets = applyLets(frag, letsMap)
-		return withLets.replace(/\0(\d+)\0/g, (_m, n) => {
+		// AST rewrites (lets + pair scopes) choke on NUL markers (the acorn
+		// parse probe fails and the fragment passes through unchanged): mask
+		// markers to synthetic idents first, rewrite scopes, then resolve to
+		// bind keys below. The fresh prefix prevents rewriting authored text;
+		// the trailing delimiter keeps marker indexes unambiguous.
+		let withPair = frag.replace(/\0(\d+)\0/g, (_m, n) => `${markerPrefix}${n}$`)
+		withPair = applyLets(withPair, letsMap)
+		for (const pr of livePairs) withPair = rewritePairFragment(withPair, pr.outer, pr.inner)
+		const withLets = withPair
+		return withLets.replace(markerPattern, (_m, n) => {
 			const idx = Number(n)
 			// Whole-source markers never reach expression splicing (the base
 			// emits verbatim); guard anyway so a stray marker is loud.
@@ -2902,6 +2911,7 @@ export function emitMethodCalls(
 		mode: 'inner' | 'left' | 'groupJoin'
 		outerVar: string
 		midVar: string
+		innerKeyVar?: string
 		groupVar: string | null
 		innerSrc: string | null
 		ok: string | null
@@ -2948,8 +2958,19 @@ export function emitMethodCalls(
 			continue
 		}
 		if (op.type === 'selectMany') {
-			parts.push(`.selectMany((${op.outerVar}) => (${op.outerVar}.${op.member}))`)
-			scope = [op.rangeVar]
+			if ((op as unknown as Record<string, unknown>).__carried) {
+				// Transparent carrier (mirrors runtime): flatten to `{ __outer,
+				// <inner> }` pairs so later clauses see both scopes. `?? []`
+				// preserves the runtime null/empty-member behavior.
+				parts.push(
+					`.selectMany((${op.outerVar}) => ((${op.outerVar}.${op.member} ?? []).map((${op.rangeVar}) => ({ __outer: ${op.outerVar}, ${op.rangeVar}: ${op.rangeVar} }))))`
+				)
+				scope = ['__pair']
+				livePairs.push({ outer: op.outerVar, inner: op.rangeVar })
+			} else {
+				parts.push(`.selectMany((${op.outerVar}) => (${op.outerVar}.${op.member}))`)
+				scope = [op.rangeVar]
+			}
 			continue
 		}
 		if (op.type === 'join') {
@@ -2989,6 +3010,7 @@ export function emitMethodCalls(
 				mode: 'left',
 				outerVar: op.outerVar,
 				midVar: op.innerVar,
+				innerKeyVar: (op as unknown as { innerKeyVar?: string }).innerKeyVar ?? op.innerVar,
 				groupVar: null,
 				innerSrc,
 				ok,
@@ -3009,6 +3031,7 @@ export function emitMethodCalls(
 		}
 		if (op.type === 'selectInto') {
 			const sel = splice(op.expr)
+			livePairs.length = 0
 			// Identity `select u into a` (bare range ref) is a scope rename:
 			// emit no `.select()` so mem keeps its runtime shape and knex
 			// keeps the base table addressable (a knex `.select(u => u)`
@@ -3056,7 +3079,7 @@ export function emitMethodCalls(
 						? `(${st.outerVar}, ${st.midVar}) => (${sel})`
 						: `(${st.outerVar}, ${st.midVar}) => ({ __result: (${sel}) })`
 					parts.push(
-						`.join(${st.innerSrc}, (${st.outerVar}) => (${st.ok}), (${st.midVar}) => (${st.ik}), ${resultSel}${modeArg})`
+						`.join(${st.innerSrc}, (${st.outerVar}) => (${st.ok}), (${st.innerKeyVar ?? st.midVar}) => (${st.ik}), ${resultSel}${modeArg})`
 					)
 					if (!isObj) parts.push(`.select((r) => (r.__result))`)
 					scope = ['__result']
@@ -3065,6 +3088,7 @@ export function emitMethodCalls(
 			}
 			parts.push(`.select((${scope[0]}) => (${sel}))`)
 			scope = ['__result']
+			livePairs.length = 0
 		}
 	}
 	const joined = parts.join('')

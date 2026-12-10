@@ -71,10 +71,11 @@ export type LqResult<Output> = Queryable<Output> | WriteOnlyQueryable<Output>
  *
  * Ambient-global companion to `SyncLqTag` (`./sync-types`): declaring `lq`
  * as a global of this type needs no `@linq.ts/lq` runtime import. The build
- * plugin (`./plugin`, `mode: 'compile'`) erases every analyzable template at
- * build time, so the global never needs a value in bundled output.
- * Unanalyzable templates fall back to the runtime tag and need a dev-only
- * `globalThis.lq` assignment.
+ * plugin (`./plugin`, `mode: 'compile'`) erases every language-valid
+ * template at build time, so the global never needs a value in bundled
+ * output. Language-invalid templates fail the build; explicit runtime use
+ * (validate-only consumers) imports the tag value directly — no
+ * `globalThis.lq` fallback is needed or provided.
  *
  * Async projects that only need the tag type (no runtime value — compile
  * mode erases every template) use this; async result/option types

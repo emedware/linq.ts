@@ -49,12 +49,14 @@ await build({
 - `validate-only` (default): scans for `` <tag>`...` `` templates, parses
   each, and fails the build with the same clause-index diagnostics the
   runtime tag throws (e.g. `lq: clause 2 (where) … 'unknown range variable'`).
-- `compile` (opt-in): additionally rewrites statically analyzable templates
+- `compile` (opt-in): rewrites every language-valid template
   to `from(...).where(...).select(...)` chains (reads) and direct-verb
-  write calls via `@linq.ts/lq/emit` helpers (writes). Templates that are
-  not statically analyzable fall back to the runtime tag unchanged — never
-  silently diverging. Unanalyzable shapes keep working but keep the runtime
-  import (see §2).
+  write calls via `@linq.ts/lq/emit` helpers (writes). Language-valid means
+  accepted by shared language validation — including member-`from` with live
+  outer variables, scalar/object `select … into` joins, and left joins after
+  continuations. Language-invalid templates fail the build with the shared
+  diagnostic — compile mode never preserves a recognized template as runtime
+  fallback.
 - `tag` (default `'lq'`): match a custom/global tag name
   (`lqPlugin({ mode: 'compile', tag: 'linq' })` compiles `` linq`...` ``).
 - `flavor` (default `'async'`): `'sync'` emits `constructLqEmitWriteSync` +
@@ -106,12 +108,15 @@ type-only module.)
 
 Rules:
 
-- With `mode: 'compile'` and all templates analyzable, the bundle contains
-  no `lq` parser/desugar code: assert the output has no `unknown range
+- With `mode: 'compile'`, the bundle contains no
+  `lq` parser/desugar code: assert the output has no `unknown range
   variable`, `desugar`, `constructLqWrite`, or `acorn` markers.
-- Fallback (dev): if some template is unanalyzable, it stays a runtime tag
-  call and needs a value — assign `globalThis.lq` from `@linq.ts/lq` in dev
-  only, or fix the template so it compiles.
+- Compile-only consumers ship no fallback: no `globalThis.lq` assignment, no
+  runtime parser import. `validate-only` mode (or explicit runtime use) is
+  the only path that needs a runtime tag value.
+- Provider limits are execution-time, not build-time: member-`from` on Knex
+  and scalar-`into` keys on SQLite reject explicitly when run — the build
+  still succeeds. Stay provider-native, or materialize with `toArray()` first.
 - The runtime entry (`.`) stays parser-free-safe: never import `./plugin`
   (node-only) from runtime code — enforced by the import-boundary test.
 
@@ -145,8 +150,8 @@ Notes:
   write; non-Array/Set iterables (generators etc.) are read-only either way.
 - Compiled writes are parser-free via direct-verb emission (no
   `constructLqWrite` import): placeholder expressions evaluate once at
-  construction, guards run at execution, unanalyzable shapes fall back to
-  the runtime tag. Sync builds (`flavor: 'sync'`) emit
+  construction, guards run at execution. Language-invalid writes fail the
+  build with the shared diagnostic. Sync builds (`flavor: 'sync'`) emit
   `constructLqEmitWriteSync` (non-thenable `SyncWriteOnlyQueryable`) and
   route base detection through the injected sync `__from` from
   `@linq.ts/core/sync` — fix plain-iterable read sources and keep the async

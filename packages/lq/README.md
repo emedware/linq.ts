@@ -100,7 +100,7 @@ new range variable. One terminal `select` ends the query (no clause may follow i
 | `src/parser.ts` | Shared lexer: clause splitter, `ParsedClause` / `ParsedQuery`, `LqSyntaxError(clauseIndex, clauseKind, fragment, message)`. Placeholder-aware (`\0{i}\0` markers); string/template literals masked so scanning never splits inside them. Write heads: `update <v> in ${target}`, `delete <v> in ${target}`, `insert in ${target} [from <v> in ${source}]` (source-`from` merged via `mergeInsertSourceFrom`). |
 | `src/emit.ts` | `./emit` parser-free emit helpers (runtime-neutral — no `acorn`/parser/desugar imports): `assertLqWriteTarget` / `assertLqReadableSource` / `readLqEmitSource` / `readLqEmitMergeSource` guards + `constructLqEmitWrite` lazy write command. Compiled output imports only this + `@linq.ts/core`. |
 | `src/desugar.ts` | Validation + execution: `desugar(body, values)` → `DesugarPlan.run()`, structural `analyzeStructure` (provider/value-free, reads) + `analyzeWriteStructure` (provider-free, writes), `emitMethodCalls` (method-chain emission) + `emitWriteCall` (parser-free direct-verb write emission via `./emit`). Errors are `lq: clause N (kind) …: \`fragment\``. |
-| `src/plugin.ts` | `./plugin` build plugin (node-only): `findLqTemplates`, `validateSource` / `validateSourceWithRanges` (fail builds with runtime-identical diagnostics, reads + writes), `compileBody` / `compileSource` (emit `from(…).where(…).select(…)` for analyzable reads, direct-verb `@linq.ts/lq/emit` calls for analyzable writes, else fall back to the runtime tag), `lqPlugin({ mode: 'validate-only' \| 'compile', tag })`. |
+| `src/plugin.ts` | `./plugin` build plugin (node-only): `findLqTemplates`, `validateSource` / `validateSourceWithRanges` (fail builds with runtime-identical diagnostics, reads + writes), `compileBody` / `compileSource` (emit `from(…).where(…).select(…)` for every language-valid read, direct-verb `@linq.ts/lq/emit` calls for every language-valid write; language-invalid templates fail the build), `lqPlugin({ mode: 'validate-only' \| 'compile', tag })`. |
 | `src/grammar-def.ts` | Single source of truth: `GRAMMAR_DEF` (clauses / contextual / directions / expressions), `LQ_VERSION`. Add a keyword here, regenerate artifacts. |
 | `src/grammars.ts` | `./grammars` pure builders: `expressionRules()` (ordered tokenizer: strings → placeholders → calls → keywords → members → constants → numbers → operators → punctuation), `getTextMateGrammar()` / `getMonarchDef()` / `getTreeSitterRules()`. |
 | `src/keywords.ts` | Granular keyword re-exports (`CLAUSE_KEYWORDS`, `JOIN_SUB_KEYWORDS`, `GROUP_SUB_KEYWORDS`, `ORDER_DIRECTIONS`, `INTO_KEYWORD`, `DEFAULT_IF_EMPTY`). |
@@ -115,10 +115,18 @@ fail explicitly (`unknown range variable …`) — only lambda-parameter propert
 ## Unsupported (explicit fail, not silent SQL)
 
 Subqueries (`from … select` inside an expression — materialize with `toArray()` first),
-third `from` (chain `.selectMany()` instead), chained joins before a pending `join…select`,
-`let` before a second `from`, `from`/`join`/`orderby` after non-terminal `join` / `group … into`,
+chained joins before a pending `join…select`, `let` before a second `from`,
+`from`/`join`/`orderby` after non-terminal `join` / `group … into`,
 `orderby` after `group`, member-path join sources (use second-`from`), non-placeholder
 join sources, group-key references other than `g.key` (those need `HAVING`).
+
+Every other accepted shape compiles: member-`from` chains with live outer
+variables (transparent `__pair` carrier), scalar/object `select … into` joins,
+and left joins after continuations all lower with runtime-identical rows on
+memory (async + sync). Provider limits stay execution-time errors: member-`from`
+on Knex and scalar-`into` keys on SQLite reject explicitly instead of
+materializing. `join` after `group … into` and `orderby` after `… into` stay
+language errors in both modes.
 
 ## Editors
 

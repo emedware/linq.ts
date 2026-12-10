@@ -757,12 +757,35 @@ await lq\`
 		code: `import { lqPlugin } from '@linq.ts/lq/plugin'
 
 // validate-only (default): fail the build on invalid lq templates
-// compile: also emit from(...).where(...).select(...) for analyzable
-// reads and parser-free direct-verb writes (via @linq.ts/lq/emit);
-// the rest keep the runtime tag and parse in the browser
+// compile: emit from(...).where(...).select(...) for every
+// language-valid read and parser-free direct-verb writes
+// (via @linq.ts/lq/emit); language-invalid templates fail the
+// build with the shared clause-index diagnostic
 export default {
 	plugins: [lqPlugin({ mode: 'compile' })],
 }`,
+	},
+	'lq-multi-source': {
+		lang: 'ts',
+		code: `// second from over a member keeps the outer in scope
+const lines = await lq\`
+	from c in \${customers}
+	from o in c.orders
+	select { customer: c.name, total: o.total }
+\`.toArray()
+// same rows as the runtime tag, in both async and sync flavors`,
+	},
+	'lq-continuation-join': {
+		lang: 'ts',
+		code: `// join after a select ... into continuation
+const rows = await lq\`
+	from u in \${users}
+	select { did: u.deptId } into a
+	join d in \${depts} on a.did equals d.id into g
+	from d in g.DefaultIfEmpty()
+	select { dept: a.did, name: d?.name ?? null }
+\`.toArray()
+// scalar continuations join the same way: on a equals d.id`,
 	},
 	'lq-plugin-rollup': {
 		lang: 'js',

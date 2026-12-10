@@ -27,6 +27,11 @@ const builds = [
 	// ceilings keep guarding the write path.
 	{ input: 'src/main-cud.ts', output: 'dist/bundle-cud.js', min: 'dist/bundle-cud.min.js' },
 	{
+		input: 'src/main-carry.ts',
+		output: 'dist/bundle-carry.js',
+		min: 'dist/bundle-carry.min.js',
+	},
+	{
 		input: 'src/main-missing-read.ts',
 		output: 'dist/bundle-missing-read.js',
 		min: 'dist/bundle-missing-read.min.js',

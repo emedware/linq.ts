@@ -32,6 +32,22 @@ import { codeHtml } from '#lib/snippets.gen.js'
 	<code>orderby</code> and <code>join</code> after a group continuation remain unsupported.
 </p>
 
+<h2 class="text-2xl font-bold mt-8">Continuation joins</h2>
+<p class="py-4 opacity-80">
+	<code>select … into a</code> continues the query with the projected rows in scope —
+	identity (<code>select u into a</code>), object, and scalar projections all compile.
+	A <code>join</code> after the continuation re-keys onto the continuation rows
+	(<code>on a.did equals d.id</code>), including scalar keys
+	(<code>on a equals d.id</code>) and left joins via
+	<code>join … into g</code> + <code>from d in g.DefaultIfEmpty()</code>.
+	Scalar continuations join on memory; on Knex the scalar projection aliases to
+	<code>value</code>, so scalar keys keep the provider's explicit column error —
+	the same error the runtime tag produces. <code>join</code> after
+	<code>group … into</code> stays a language error in both modes.
+</p>
+
+<Code snippet={codeHtml['lq-continuation-join']} />
+
 <DocsNav
 	next={{ href: '/lq/expressions', label: 'Expression language' }}
 	related={[{ href: '/core/joins', label: 'Joins' }]}

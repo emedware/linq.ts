@@ -95,16 +95,16 @@ describe('lq-build-plugin', () => {
 		expect(await fn({ ...lqEmitRead, from }, users)).to.deep.equal(runtimeRows)
 		expect(await fn({ ...lqEmitRead, from }, users)).to.deep.equal(['b'])
 	})
-	it('compile mode throws a verbose error (no silent fallback) when not statically analyzable', () => {
-		// Scalar-into joins still require runtime key rebasing: validation
-		// passes, but compile must explain the unsupported lowering.
+	it('compile mode reports the shared diagnostic for language-invalid shapes', () => {
+		// Group-into joins never validate: compile mode reports the shared
+		// validation diagnostic.
 		const plugin = lqPlugin({ mode: 'compile' })
 		const src = lqFile(
-			'from u in ${users} select u.deptId into a join d in ${depts} on a equals d.id select { dept: d.name }'
+			'from u in ${users} group u by u.deptId into g join d in ${depts} on g.key equals d.id select { dept: d.name }'
 		)
-		expect(validateSource(src, 'f.ts')).to.deep.equal([])
+		expect(validateSource(src, 'f.ts').join(NL)).to.match(/join.*group.*into/)
 		expect(() => (plugin.transform as (c: string, id: string) => unknown)(src, 'f.ts')).to.throw(
-			/runtime-only/
+			/join.*group.*into/
 		)
 	})
 
@@ -191,8 +191,7 @@ describe('lq-build-plugin', () => {
 		expect(idEvals).to.equal(1)
 		expect(await compiled.count()).to.equal(1)
 		expect(rows2).to.deep.equal([{ id: 1, age: 34 }])
-		// Unsupported write shapes fail validation — and a template that is
-		// valid but uncompilable throws in compile mode (never silent).
+		// Unsupported write shapes fail validation with the shared diagnostic.
 		expect(() => compileBody('update u in ${t} orderby u.id select { age: 1 }')).to.throw(
 			/orderby.*not supported/
 		)

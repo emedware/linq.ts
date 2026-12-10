@@ -5,7 +5,7 @@ import { clearQueries, executedQueries, provider } from '../../knex/tests/provid
 import * as lqEmitRead from '../src/emit-read'
 import lq from '../src/index'
 import '@linq.ts/core/mem-join'
-import { compileSource, validateSource } from '../src/plugin'
+import { compileSource } from '../src/plugin'
 
 // File samples embed raw lq`...` templates without nesting template literals (BT === '`').
 const BT = '/*`*/'.slice(2, 3)
@@ -102,17 +102,63 @@ describe('lq-compile knex parity (emitted calls run on Knex)', () => {
 		expect(emittedSql).to.contain('__sqo0')
 	})
 
-	it('scalar and left-join after select into stay compile errors on Knex', () => {
-		const scalar = lqFile(
-			'from u in ${users} select u.age into a join d in ${departments} on a equals d.id select d.name'
+	it('compiled scalar join after select into preserves the Knex scalar-projection limit', async () => {
+		// Scalar `select u.department into a` projects `department as value`;
+		// the scalar key (`on a equals ...`) addresses a column the Knex
+		// provider cannot resolve. Compilation succeeds (language-valid) and
+		// execution preserves the provider's explicit failure — same as the
+		// sibling scalar-continuation limit (`where` after scalar `into` needs
+		// the filter first). No materialization is injected.
+		const users = provider.from<User>('users')
+		const departments = provider.from<Department>('departments')
+		const body =
+			'from u in ${users} select u.department into a join d in ${departments} on a equals d.name select { user: a, dept: d.name }'
+		const [compiled] = compileSource(lqFile(body), 'f.ts')
+		expect(compiled, 'should compile').to.not.equal(undefined)
+		// eslint-disable-next-line @typescript-eslint/no-implied-eval
+		const fn = new Function(
+			'__emit',
+			'users',
+			'departments',
+			`return (${compiled.code}).toArray()`
+		) as (...args: unknown[]) => Promise<unknown[]>
+		let emittedErr: unknown = null
+		try {
+			await fn({ ...lqEmitRead, from: memFrom }, users, departments)
+		} catch (e) {
+			emittedErr = e
+		}
+		let runtimeErr: unknown = null
+		try {
+			await lq`from u in ${users} select u.department into a join d in ${departments} on a equals d.name select { user: a, dept: d.name }`.toArray()
+		} catch (e) {
+			runtimeErr = e
+		}
+		expect((runtimeErr as Error)?.message ?? 'runtime: no error').to.match(/no such column|value/i)
+		expect((emittedErr as Error)?.message ?? 'emitted: no error').to.equal(
+			(runtimeErr as Error)?.message
 		)
-		expect(validateSource(scalar, 'f.ts')).to.deep.equal([])
-		expect(() => compileSource(scalar, 'f.ts')).to.throw(/scalar.*select.*into.*runtime-only/)
-		const left = lqFile(
-			'from u in ${users} select { deptId: u.department } into a join d in ${departments} on a.deptId equals d.name into g from d in g.DefaultIfEmpty() select { dept: a.deptId }'
-		)
-		expect(validateSource(left, 'f.ts')).to.deep.equal([])
-		expect(() => compileSource(left, 'f.ts')).to.throw(/DefaultIfEmpty.*into.*runtime-only/)
+	})
+
+	it('compiled member-from preserves the explicit Knex provider failure', async () => {
+		// Compilation succeeds (language-valid); execution rejects with the
+		// provider's explicit selectMany diagnostic — no silent fallback, no
+		// client-side materialization.
+		const users = provider.from<User>('users')
+		const body = 'from u in ${users} from o in u.orders select o.total'
+		const [compiled] = compileSource(lqFile(body), 'f.ts')
+		expect(compiled, 'should compile').to.not.equal(undefined)
+		// eslint-disable-next-line @typescript-eslint/no-implied-eval
+		const fn = new Function('__emit', 'users', `return (${compiled.code}).toArray()`) as (
+			...args: unknown[]
+		) => Promise<unknown[]>
+		let err: unknown = null
+		try {
+			await fn({ ...lqEmitRead, from: memFrom }, users)
+		} catch (e) {
+			err = e
+		}
+		expect((err as Error)?.message ?? 'no error').to.match(/selectMany.*not supported on Knex/)
 	})
 
 	it('compiled receiver shorthand returns runtime-identical rows on Knex', async () => {

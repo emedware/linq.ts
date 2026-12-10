@@ -36,6 +36,17 @@
 </p>
 
 <Code snippet={codeHtml['lq-receiver']} />
+
+<h2 class="text-2xl font-bold mt-6">Multiple sources</h2>
+<p class="py-4 opacity-80">
+	A second <code>from</code> over a member (<code>from o in c.orders</code>) flattens
+	the member on every row. When a later clause still uses the outer variable, both
+	scopes stay visible and results match the runtime tag — in async and sync flavors.
+	Member-<code>from</code> on Knex keeps the provider's explicit
+	<code>selectMany</code> error instead of materializing client-side.
+</p>
+
+<Code snippet={codeHtml['lq-multi-source']} />
 <DocsNav
 	next={{ href: '/lq/join-group', label: 'Joins & grouping' }}
 	related={[{ href: '/lq/expressions', label: 'Expression language' }]}

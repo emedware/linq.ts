@@ -27,9 +27,12 @@
 	identifiers and <code>const __vN = (expr)</code> + <code>.bind({`{ __vN }`})</code> otherwise,
 	each referenced placeholder expression evaluated once at construction,
 	guards run at execution with the same source diagnostics, so compiled writes execute once and
-	match the runtime tag. Unanalyzable templates are left on the runtime tag untouched rather than
-	half-compiled (custom tag names via <code>lqPlugin({'{'} tag: 'linq' {'}'})</code>), so compile
-	mode can never diverge from what the runtime would do.
+	match the runtime tag. Every language-valid template compiles in both flavors
+	(custom tag names via <code>lqPlugin({'{'} tag: 'linq' {'}'})</code>);
+	language-invalid templates fail the build with the shared clause-index
+	diagnostic. Only language errors reject a template — provider limits
+	(e.g. member-<code>from</code> on Knex, scalar <code>into</code> keys on
+	SQLite) stay execution-time errors, identical for runtime and compiled code.
 </p>
 
 <Code snippet={codeHtml['lq-plugin']} />
@@ -46,9 +49,10 @@
 <p class="py-4 opacity-80">
 	Fully compiled output references only method calls plus <code>@linq.ts/lq/emit</code> helpers (for
 	writes) — never the <code>lq</code> tag value. So sources need no <code>from '@linq.ts/lq'</code>
-	import: declare the tag as an ambient global and let the plugin erase every template at build time
-	(dev-only fallback: assign <code>globalThis.lq</code> from <code>@linq.ts/lq</code> if some template
-	stays uncompiled).
+	import: declare the tag as an ambient global and let the plugin erase every template at build time.
+	For validate-only / runtime use only, assign the tag explicitly from
+	<code>@linq.ts/lq</code> — compile-only apps ship no <code>globalThis.lq</code> fallback and no
+	runtime parser.
 </p>
 
 <Code snippet={codeHtml['lq-global']} />

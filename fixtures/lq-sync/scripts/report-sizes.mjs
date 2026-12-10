@@ -28,6 +28,8 @@ const CEILINGS = {
 	'dist/bundle-mem.min.js': { raw: 31800, gzip: 8650 },
 	'dist/bundle-cud.js': { raw: 97500, gzip: 24400 },
 	'dist/bundle-cud.min.js': { raw: 37300, gzip: 10150 },
+	'dist/bundle-carry.js': { raw: 48000, gzip: 13600 },
+	'dist/bundle-carry.min.js': { raw: 18400, gzip: 5900 },
 	'dist/bundle-missing-read.js': { raw: 38000, gzip: 11300 },
 	'dist/bundle-missing-read.min.js': { raw: 13800, gzip: 4550 },
 	'dist/bundle-missing-write.js': { raw: 38000, gzip: 11300 },
@@ -147,6 +149,7 @@ for (const file of Object.keys(CEILINGS)) {
 		file === 'dist/bundle.js' ||
 		file === 'dist/bundle.min.js' ||
 		file.includes('bundle-order') ||
+		file.includes('bundle-carry') ||
 		file.includes('-oops') ||
 		file.includes('missing')
 	const stripped = stripSyncNames(raw.toString('utf8'))

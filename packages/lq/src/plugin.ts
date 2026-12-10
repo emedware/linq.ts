@@ -6,9 +6,9 @@
  *    and fail the build with the same clause-index diagnostics the runtime
  *    tag throws;
  *  - `compile` (opt-in): emit the equivalent `from(...).where(...).select(...)`
- *    call sequence with sourcemaps; anything not statically analyzable throws
- *    a verbose build error (never kept as-is: invalid shapes report the
- *    validation diagnostic, valid-but-uncompilable shapes report WHY).
+ *    call sequence with sourcemaps for every language-valid template; anything
+ *    else throws a verbose build error (never kept as-is: invalid shapes
+ *    report the shared validation diagnostic).
  *
  * Never imported by the runtime entry (`index.ts`) — enforced by the
  * import-boundary test.
@@ -31,7 +31,6 @@ import {
 	emitMethodCalls,
 	emitWriteCall,
 	explainReadFallback,
-	type LqAnalysis,
 	validateWriteTemplate,
 } from './desugar'
 import { markSourcePlaceholders, parseLqBody, splitPlaceholders } from './parser'
@@ -322,16 +321,17 @@ export function compileBody(body: string, options: AnalyzeOptions = {}): string 
 	}
 	const analysis = analyzeStructure(marked, exprs.length, options)
 	if (!analysis) throwReadFallback(body, exprs.length, options)
-	try {
-		// Emitted lambdas must parse exactly as the runtime tag parses them.
-		desugar(marked, analysisPlaceholders(analysis, exprs.length)).run()
-	} catch (e) {
-		throw new Error(`lq: cannot compile template: ${(e as Error).message}`)
-	}
+	// `analyzeStructureInner` already validated every emitted expression
+	// against the shared language surface (it mirrors the `desugar` checks
+	// with marker-masked parse probes). Re-running `desugar` with synthetic
+	// stub values here would be a second, stub-dependent acceptance gate —
+	// and `desugar(...).run()` executes the plan, so dropping it also keeps
+	// build validation from evaluating placeholder expressions. Emission
+	// consumes the validated plan directly.
 	return emitMethodCalls(analysis, marked, exprs, options)
 }
 
-/** Throw the validation diagnostic if invalid, else the fallback reason. */
+/** Throw the shared validation diagnostic (analysis now accepts every valid shape). */
 function throwReadFallback(body: string, valuesLength: number, options: AnalyzeOptions): never {
 	const { marked, count } = markSourcePlaceholders(body)
 	try {
@@ -341,22 +341,16 @@ function throwReadFallback(body: string, valuesLength: number, options: AnalyzeO
 	}
 	void marked
 	void count
+	// Unreachable for language-valid templates: analysis accepts every valid
+	// shape, so reaching here means validation and analysis disagree — an
+	// internal compiler defect, never a supported fallback class.
 	throw new Error(
-		`lq: cannot compile template (${explainReadFallback(marked, valuesLength, options) ?? 'not statically analyzable'}). ` +
-			`Use the runtime tag (validate-only mode) instead.`
+		`lq: cannot compile template (${explainReadFallback(marked, valuesLength, options) ?? 'analysis rejected a validated template — this is a compiler bug'}). ` +
+			`Report it; do not work around it with a runtime tag.`
 	)
 }
 
-function analysisPlaceholders(analysis: LqAnalysis, count: number): unknown[] {
-	const srcs = new Set<number>([analysis.sourceIndex])
-	for (const op of analysis.ops) {
-		if (op.type === 'join') srcs.add(op.srcIndex)
-		if (op.type === 'leftJoin') srcs.add(op.innerSrc)
-	}
-	return Array.from({ length: count }, (_, i) => (srcs.has(i) ? [] : 0))
-}
-
-/** Compile every statically analyzable template in `source`. Write emissions
+/** Compile every language-valid template in `source`. Write emissions
  * reference the `lq/emit` helpers, so the transform splices that import.
  * Invalid templates are skipped (validation already failed the build);
  * valid-but-uncompilable templates throw the verbose compile diagnostic.
