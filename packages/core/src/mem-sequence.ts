@@ -1,16 +1,7 @@
-/**
- * `mem-sequence` feature installer (`@linq.ts/core/mem-sequence`).
- *
- * Side-effect module: registers sequence-operation handlers behind the
- * parser-free registry. Importing it once enables `concat`/`append`/
- * `prepend`/`reverse`/`skipWhile`/`takeWhile`/`skipLast`/`takeLast`/`chunk`/
- * `zip`/`defaultIfEmpty` on both memory flavors. Idempotent and
- * order-independent.
- */
+/** Registers complete sequence methods and their deferred iterable kernels. */
 import { installMemFeature } from './mem-features'
 import {
 	runAppend,
-	runChunk,
 	runConcatAfter,
 	runDefaultIfEmpty,
 	runPrepend,
@@ -19,21 +10,33 @@ import {
 	runSkipWhile,
 	runTakeLast,
 	runTakeWhile,
-	runZip,
 } from './mem-sequence-impl'
+import {
+	queryAppend,
+	queryChunk,
+	queryConcat,
+	queryDefaultIfEmpty,
+	queryPrepend,
+	queryReverse,
+	querySkipLast,
+	querySkipWhile,
+	queryTakeLast,
+	queryTakeWhile,
+	queryZip,
+} from './mem-sequence-methods'
 
 installMemFeature('mem-sequence', {
-	'method:concat': runConcatAfter as (...args: never[]) => unknown,
-	'method:append': runAppend as (...args: never[]) => unknown,
-	'method:prepend': runPrepend as (...args: never[]) => unknown,
-	'method:reverse': runReverse as (...args: never[]) => unknown,
-	'method:skipWhile': runSkipWhile as (...args: never[]) => unknown,
-	'method:takeWhile': runTakeWhile as (...args: never[]) => unknown,
-	'method:skipLast': runSkipLast as (...args: never[]) => unknown,
-	'method:takeLast': runTakeLast as (...args: never[]) => unknown,
-	'method:chunk': runChunk as (...args: never[]) => unknown,
-	'method:zip': runZip as (...args: never[]) => unknown,
-	'method:defaultIfEmpty': runDefaultIfEmpty as (...args: never[]) => unknown,
+	'method:concat': queryConcat as (...args: never[]) => unknown,
+	'method:append': queryAppend as (...args: never[]) => unknown,
+	'method:prepend': queryPrepend as (...args: never[]) => unknown,
+	'method:reverse': queryReverse as (...args: never[]) => unknown,
+	'method:skipWhile': querySkipWhile as (...args: never[]) => unknown,
+	'method:takeWhile': queryTakeWhile as (...args: never[]) => unknown,
+	'method:skipLast': querySkipLast as (...args: never[]) => unknown,
+	'method:takeLast': queryTakeLast as (...args: never[]) => unknown,
+	'method:chunk': queryChunk as (...args: never[]) => unknown,
+	'method:zip': queryZip as (...args: never[]) => unknown,
+	'method:defaultIfEmpty': queryDefaultIfEmpty as (...args: never[]) => unknown,
 	'array:skipWhile': ((upstream: Iterable<unknown>, op: { predicate: (e: unknown) => boolean }) =>
 		runSkipWhile(upstream, op.predicate)) as (...args: never[]) => unknown,
 	'array:takeWhile': ((upstream: Iterable<unknown>, op: { predicate: (e: unknown) => boolean }) =>

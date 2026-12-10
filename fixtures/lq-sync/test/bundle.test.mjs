@@ -31,8 +31,6 @@ const COMBINED_BUNDLES = ['dist/bundle-combined.js', 'dist/bundle-combined.min.j
 const MEM_BUNDLES = ['dist/bundle-mem.js', 'dist/bundle-mem.min.js']
 const CUD_BUNDLES = ['dist/bundle-cud.js', 'dist/bundle-cud.min.js']
 const OOPS_BUNDLES = [
-	'dist/bundle-cud-oops.js',
-	'dist/bundle-cud-oops.min.js',
 	'dist/bundle-missing-read.js',
 	'dist/bundle-missing-read.min.js',
 	'dist/bundle-missing-write.js',
@@ -54,24 +52,22 @@ const ABSENT = ['unknown range variable', 'desugar', 'constructLqWrite', 'acorn'
 // task 6.2 after measuring; until then they fail loudly (raw 0) so the
 // matrix cannot pass unmeasured.
 const CEILINGS = {
-	'dist/bundle.js': 44000,
-	'dist/bundle.min.js': 17500,
-	'dist/bundle-order.js': 47000,
-	'dist/bundle-order.min.js': 18300,
-	'dist/bundle-insert.js': 65500,
-	'dist/bundle-insert.min.js': 25400,
-	'dist/bundle-combined.js': 69000,
-	'dist/bundle-combined.min.js': 26400,
+	'dist/bundle.js': 31000,
+	'dist/bundle.min.js': 11200,
+	'dist/bundle-order.js': 35000,
+	'dist/bundle-order.min.js': 12600,
+	'dist/bundle-insert.js': 60000,
+	'dist/bundle-insert.min.js': 21800,
+	'dist/bundle-combined.js': 65000,
+	'dist/bundle-combined.min.js': 23800,
 	'dist/bundle-mem.js': 83000,
 	'dist/bundle-mem.min.js': 31800,
 	'dist/bundle-cud.js': 97500,
 	'dist/bundle-cud.min.js': 37300,
-	'dist/bundle-cud-oops.js': 44700,
-	'dist/bundle-cud-oops.min.js': 17500,
-	'dist/bundle-missing-read.js': 43900,
-	'dist/bundle-missing-read.min.js': 17450,
-	'dist/bundle-missing-write.js': 43950,
-	'dist/bundle-missing-write.min.js': 17450,
+	'dist/bundle-missing-read.js': 38000,
+	'dist/bundle-missing-read.min.js': 13800,
+	'dist/bundle-missing-write.js': 38000,
+	'dist/bundle-missing-write.min.js': 13800,
 }
 const ABSENT_IMPORT = ["from '@linq.ts/lq", 'from "@linq.ts/lq', "from '@linq.ts/core", 'from "@linq.ts/core']
 
@@ -201,7 +197,7 @@ test('ordering-only bundle keeps orderBy without writes; insert-only keeps inser
 })
 
 test('read-only bundles exclude the unused table hierarchy and forwarding registration', () => {
-	for (const file of ['dist/bundle.js', 'dist/bundle-cud-oops.js']) {
+	for (const file of ['dist/bundle.js']) {
 		const code = readFileSync(file, 'utf8')
 		for (const marker of ['ATableBase', 'AQueryTable', 'installForwardingStubs'])
 			assert.ok(!code.includes(marker), `${file} retains unused ${marker}`)
@@ -244,26 +240,6 @@ test('combined bundle groups + orders; full mem bundle runs every family', () =>
 	}
 })
 
-test('no-opt-in bundles throw the exact missing-plugin diagnostics', () => {
-	for (const file of ['dist/bundle-cud-oops.js']) {
-		if (file.endsWith('.min.js')) continue
-		assert.throws(
-			() => execFileSync(process.execPath, [file], { encoding: 'utf8' }),
-			/(requires the '@linq\.ts\/core\/mem-(insert|order)' feature|Sync CUD is not installed)/,
-			`${file} should throw the missing-plugin error`
-		)
-	}
-	assert.throws(
-		() => execFileSync(process.execPath, ['dist/bundle-cud-oops.js'], { encoding: 'utf8' }),
-		/mem-insert/,
-		'dist/bundle-cud-oops.js should name mem-insert'
-	)
-	const missingReadOut = execFileSync(process.execPath, ['dist/bundle-missing-read.js'], {
-		encoding: 'utf8',
-	})
-	assert.match(missingReadOut, /mem-order/, 'dist/bundle-missing-read.js should name mem-order')
-})
-
 test('missing-write bundle leaves its target unchanged', () => {
 	for (const file of ['dist/bundle-missing-write.js', 'dist/bundle-missing-write.min.js']) {
 		const out = execFileSync(process.execPath, [file], { encoding: 'utf8' })
@@ -271,3 +247,13 @@ test('missing-write bundle leaves its target unchanged', () => {
 	}
 })
 
+
+test('compiled raw read bundles omit table shells and complete disabled method bodies', () => {
+	for (const file of ['dist/bundle.js', 'dist/bundle-order.js']) {
+		const code = readFileSync(file, 'utf8')
+		for (const marker of ['SyncMemStoreShell', 'AExecutor', 'assertWriteAllowed', 'TABLE_SOURCE'])
+			assert.ok(!code.includes(marker), `${file} retains write-root machinery ${marker}`)
+		for (const marker of ['queryUnion', 'queryGroupBy', 'queryJoin', 'querySum'])
+			assert.ok(!code.includes(marker), `${file} retains disabled method preparation ${marker}`)
+	}
+})

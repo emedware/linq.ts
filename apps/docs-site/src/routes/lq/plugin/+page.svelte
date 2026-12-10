@@ -87,12 +87,14 @@
 	Published installer files are explicitly marked as side-effectful so bare imports survive bundling.
 </p>
 <p class="py-4 opacity-80">
-	Measured minified sizes are: base <code>17,132 bytes (gzip 5,070)</code>,
-	ordering-only <code>17,846 bytes (gzip 5,311)</code>,
-	insert-only <code>24,899 bytes (gzip 7,280)</code>, and
-	full-memory compiled insert <code>36,748 bytes (gzip 10,018)</code>.
-	The ordering-only bundle currently exceeds the pre-modularization baseline
-	of <code>16,624 bytes (gzip 5,036)</code>; further reduction remains an optimization opportunity.
+	Measured minified sizes are: base <code>10,765 bytes (gzip 3,632)</code>,
+	ordering-only <code>12,153 bytes (gzip 4,044)</code>,
+	insert-only <code>21,028 bytes (gzip 6,543)</code>, and
+	full-memory compiled insert <code>36,298 bytes (gzip 9,862)</code>.
+	Optional plugins own argument preparation and result construction as well as operator algorithms.
+	Compiled read-only modules use a read-root adapter that omits table shells and write executors
+	for raw iterables; existing queryables pass through unchanged. Normal
+	<code>@linq.ts/core/sync</code> roots and compiled write helpers retain writable table behavior.
 	Re-verify with <code>sh fixtures/lq-sync/refresh.sh</code>
 	(repacks tarballs, clean install, build, bundles, size checks, and tests).
 </p>

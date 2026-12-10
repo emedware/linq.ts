@@ -20,6 +20,11 @@
       "import": "./dist/sync.js",
       "require": "./dist/sync.cjs"
     },
+    "./sync-read": {
+      "types": "./dist/sync-read.d.ts",
+      "import": "./dist/sync-read.js",
+      "require": "./dist/sync-read.cjs"
+    },
     "./mem": {
       "types": "./dist/mem-all.d.ts",
       "import": "./dist/mem-all.js",

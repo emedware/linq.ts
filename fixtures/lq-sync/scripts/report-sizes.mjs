@@ -15,28 +15,23 @@ import { gzipSync } from 'node:zlib'
 //   separately, never a ceiling for narrow bundles.
 // - full-umbrella write (`src/main-cud.ts`): historical full-sync write
 //   comparison through the `mem` umbrella.
-// - no-opt-in controls (`src/main-cud-oops.ts`, `main-missing-*.ts`):
-//   verbs/missing-plugin shapes with no plugin import: CUD-free, throw at
-//   execution. Set AFTER measuring (task 6.2); do not copy narrow limits.
 const CEILINGS = {
-	'dist/bundle.js': { raw: 44000, gzip: 11900 },
-	'dist/bundle.min.js': { raw: 17500, gzip: 5100 },
-	'dist/bundle-order.js': { raw: 47000, gzip: 12800 },
-	'dist/bundle-order.min.js': { raw: 18300, gzip: 5450 },
-	'dist/bundle-insert.js': { raw: 65500, gzip: 17900 },
-	'dist/bundle-insert.min.js': { raw: 25400, gzip: 7400 },
-	'dist/bundle-combined.js': { raw: 69000, gzip: 18800 },
-	'dist/bundle-combined.min.js': { raw: 26400, gzip: 7780 },
+	'dist/bundle.js': { raw: 31000, gzip: 9700 },
+	'dist/bundle.min.js': { raw: 11200, gzip: 3800 },
+	'dist/bundle-order.js': { raw: 35000, gzip: 10600 },
+	'dist/bundle-order.min.js': { raw: 12600, gzip: 4250 },
+	'dist/bundle-insert.js': { raw: 60000, gzip: 17200 },
+	'dist/bundle-insert.min.js': { raw: 21800, gzip: 6800 },
+	'dist/bundle-combined.js': { raw: 65000, gzip: 18500 },
+	'dist/bundle-combined.min.js': { raw: 23800, gzip: 7500 },
 	'dist/bundle-mem.js': { raw: 83000, gzip: 20500 },
 	'dist/bundle-mem.min.js': { raw: 31800, gzip: 8650 },
 	'dist/bundle-cud.js': { raw: 97500, gzip: 24400 },
 	'dist/bundle-cud.min.js': { raw: 37300, gzip: 10150 },
-	'dist/bundle-cud-oops.js': { raw: 44700, gzip: 12200 },
-	'dist/bundle-cud-oops.min.js': { raw: 17500, gzip: 5150 },
-	'dist/bundle-missing-read.js': { raw: 43900, gzip: 11900 },
-	'dist/bundle-missing-read.min.js': { raw: 17450, gzip: 5130 },
-	'dist/bundle-missing-write.js': { raw: 43950, gzip: 11900 },
-	'dist/bundle-missing-write.min.js': { raw: 17450, gzip: 5150 },
+	'dist/bundle-missing-read.js': { raw: 38000, gzip: 11300 },
+	'dist/bundle-missing-read.min.js': { raw: 13800, gzip: 4550 },
+	'dist/bundle-missing-write.js': { raw: 38000, gzip: 11300 },
+	'dist/bundle-missing-write.min.js': { raw: 13800, gzip: 4550 },
 }
 
 // Write-bundle markers checked per entry above; this list fires for

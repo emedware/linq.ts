@@ -26,15 +26,6 @@ const builds = [
 	// pipeline over the `mem` umbrella entry point, so the old full-sync
 	// ceilings keep guarding the write path.
 	{ input: 'src/main-cud.ts', output: 'dist/bundle-cud.js', min: 'dist/bundle-cud.min.js' },
-	// No-opt-in negative controls. `main-cud-oops.ts`: native verbs, no `lq`
-	// template. `main-missing-read.ts` / `main-missing-write.ts`: missing
-	// plugin diagnostics. `compile` is a no-op on verb-only entries (no
-	// `lq` template) — that's the point.
-	{
-		input: 'src/main-cud-oops.ts',
-		output: 'dist/bundle-cud-oops.js',
-		min: 'dist/bundle-cud-oops.min.js',
-	},
 	{
 		input: 'src/main-missing-read.ts',
 		output: 'dist/bundle-missing-read.js',

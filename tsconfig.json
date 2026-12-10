@@ -13,6 +13,7 @@
 			"@linq.ts/core": ["./packages/core/src/index"],
 			"@linq.ts/core/provide": ["./packages/core/src/provide"],
 			"@linq.ts/core/sync": ["./packages/core/src/sync"],
+			"@linq.ts/core/sync-read": ["./packages/core/src/sync-read"],
 			"@linq.ts/core/mem": ["./packages/core/src/mem-all"],
 			"@linq.ts/core/mem-order": ["./packages/core/src/mem-order"],
 			"@linq.ts/core/mem-set": ["./packages/core/src/mem-set"],

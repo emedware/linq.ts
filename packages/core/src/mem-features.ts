@@ -214,6 +214,13 @@ export function memMethod(name: string): Handler | undefined {
 	return methodSlots.get(name)
 }
 
+/** Invoke a complete optional query method, preserving its query context. */
+export function invokeMemMethod<Result>(query: unknown, name: string, args: unknown[]): Result {
+	const method = memMethod(name)
+	if (method === undefined) throw missingReadFeatureError(name)
+	return method.apply(query, args as never[]) as Result
+}
+
 /** @internal */
 export function registerMemWrite(kind: string, handler: Handler): void {
 	if (!writeSlots.has(kind)) writeSlots.set(kind, handler)

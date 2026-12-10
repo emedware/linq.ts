@@ -6,8 +6,8 @@ set -eu
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
-pnpm --filter @linq.ts/lq build
 pnpm --filter @linq.ts/core build
+pnpm --filter @linq.ts/lq build
 mkdir -p fixtures/lq-sync/vendor
 pnpm --filter @linq.ts/lq exec pnpm pack --pack-destination ../../fixtures/lq-sync/vendor
 pnpm --filter @linq.ts/core exec pnpm pack --pack-destination ../../fixtures/lq-sync/vendor

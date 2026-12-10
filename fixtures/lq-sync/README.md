@@ -7,32 +7,28 @@ bundles with rollup twice per entry (plain + minified) with deps inlined
 assert all bundles are self-contained, hold the expected numbers, and carry no
 parser/desugar markers.
 
-Three entries:
+The current bundle matrix:
 
-- `src/main.ts` (default): read-only `from`/`orderby`/`select` over a source
-  `Set`. No CUD opt-in anywhere — the default bundle must carry no CUD
-  machinery (asserted in `scripts/report-sizes.mjs` + `test/bundle.test.mjs`):
-  `dist/bundle.js` is 39721 B raw (10732 B gzip), `dist/bundle.min.js`
-  15706 B raw (4595 B gzip), down from 74214 / 18097 (33012 / 8403 min)
-  pre-split. Ceilings live in `scripts/report-sizes.mjs` (raw + gzip) and
-  `test/bundle.test.mjs` (raw) with ~10% headroom; `npm run sizes -- --check`
-  fails on breach.
-- `src/main-cud.ts` (`+mem-cud` variant): one `insert` of even numbers from a
-  source `Set` into a target `Set` (scalar targets take scalar selects
-  `select e`; object tables keep the object-literal rule `select { … }`),
-  with the explicit `import '@linq.ts/core/mem-cud'` opt-in. Keeps the
-  pre-split full-sync numbers: `dist/bundle-cud.js` 72824 B raw (18940 B
-  gzip), `dist/bundle-cud.min.js` 28980 B raw (8015 B gzip); the
-  markers-present assertion guards the `sideEffects: false` + bare-import
-  retention.
-- `src/main-cud-oops.ts` (no-opt-in verbs control): same even-number insert
-  shape as `main-cud.ts` but written with native verbs (`from().where()`
-  + `insert()`, no `lq` template — the compile plugin is a no-op here, that's
-  the point) and WITHOUT the `mem-cud` import. `dist/bundle-cud-oops.js`
-  42946 B raw (11358 B gzip), `dist/bundle-cud-oops.min.js` 17014 B raw
-  (4839 B gzip); must carry no CUD machinery and must throw the opt-in error
-  at execution (`test/bundle.test.mjs` asserts the throw).
+- `main.ts`: base filtering/projection over a Set; prints `3,4,5,6,7,8`.
+- `main-order.ts`: ordering only; prints `1,2,3,4,5,6,7,8`.
+- `main-insert.ts`: insert only; prints `2,4,6,8`.
+- `main-combined.ts`: ordering, grouping, and insertion together.
+- `main-mem.ts`: full memory plugin through native fluent calls.
+- `main-cud.ts`: compiled insert with the full `mem` umbrella for comparison.
+- `main-missing-read.ts` / `main-missing-write.ts`: missing-plugin diagnostics and no-mutation controls.
 
+The compiler injects only required plugins in sync mode. Read-only compiled
+modules use a lightweight read-root adapter: raw iterables do not pull in table
+shells or write executors, while supplied queryables pass through unchanged.
+Normal `@linq.ts/core/sync` roots and compiled writes retain table behavior.
+Optional plugins include argument preparation and result construction; the base
+query class retains small forwarding methods and one shared dispatch helper.
+
+Measured minified sizes after this reduction: base 10765 B (3632 B gzip),
+ordering 12153 B (4044 B gzip), insert-only 21028 B (6543 B gzip), full-memory
+compiled insert 36298 B (9862 B gzip). The base was 17132 B (5070 B gzip)
+before the method and read-root changes. Size gates cover raw, minified, and
+gzip output; implementation-absence checks guard feature isolation.
 
 Installs `@linq.ts/core` + `@linq.ts/lq` from packed tarballs, like an
 external user — never through the `workspace:` protocol. Root

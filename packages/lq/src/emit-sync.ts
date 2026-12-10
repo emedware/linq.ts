@@ -9,7 +9,8 @@
 import type { SyncQueryable, WriteCommandOptions } from '@linq.ts/core/sync'
 import { SyncMemStore, SyncWriteOnlyQueryable } from '@linq.ts/core/sync'
 
-export * from './emit-read-sync'
+// Write templates also wrap raw targets, so retain the normal table factory.
+export { from } from '@linq.ts/core/sync'
 
 import {
 	assertLqReadableSource,

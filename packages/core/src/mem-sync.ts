@@ -15,6 +15,7 @@ import { memWriteSync, missingWriteFeatureError } from './mem-features'
 import { DirectQueryable } from './mem-linq'
 import type { SyncQueryable } from './query'
 import { assertIterableRoot, stableKey } from './query'
+import { syncReadOwner } from './sync-read-owner'
 import { TABLE_SOURCE } from './table-brand'
 import { assertReadableQueryable } from './write-only-common'
 
@@ -202,6 +203,7 @@ export class SyncMemStoreShell extends AExecutor<MemHandle, false> {
 	private static shared: SyncMemStoreShell | undefined
 	private constructor() {
 		super()
+		syncReadOwner.current = this
 	}
 	/** Shared sync in-memory root factory: table shells for Array/Set, views otherwise. */
 	static get instance(): SyncMemStoreShell {
