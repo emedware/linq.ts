@@ -89,9 +89,27 @@
 			title: 'Start',
 			links: [
 				{ href: '/', label: 'Overview' },
+				{ href: '/collections', label: 'Work with arrays and sets' },
+				{ href: '/data-stores', label: 'Query and update data stores' },
 				{ href: '/coming-from-linq', label: 'Coming from LINQ' },
 				{ href: '/install', label: 'Installation' },
 				{ href: '/quickstart', label: 'Quickstart' }
+			]
+		},
+		{
+			title: 'Collections',
+			links: [
+				{ href: '/collections/quickstart', label: 'Collection quickstart' },
+				{ href: '/collections/cookbook', label: 'Cookbook' },
+				{ href: '/collections/semantics', label: 'Semantics' },
+				{ href: '/collections/imports', label: 'Imports & bundles' }
+			]
+		},
+		{
+			title: 'Data stores',
+			links: [
+				{ href: '/data-stores/quickstart', label: 'Store quickstart' },
+				{ href: '/data-stores/execution', label: 'Execution boundaries' }
 			]
 		},
 		{

@@ -3,6 +3,12 @@
 Provider-neutral LINQ surface: composable `Queryable` / `SyncQueryable` queries plus
 write commands, with an in-memory provider. SQL providers build on this (see `@linq.ts/knex`).
 
+New here? Two consumer paths: **arrays/Sets** (`/collections` docs: quickstart,
+cookbook, semantics, imports) and **data stores** (`/data-stores` docs).
+`lq` is optional sugar in both. Agent skills ship here: `skills/collection-recipes`
+and `skills/data-store-queries` (valid name/description front-matter, local
+references included; discover manually — no automatic host installation is claimed).
+
 ```ts
 import { from, range, repeat, empty } from '@linq.ts/core'
 

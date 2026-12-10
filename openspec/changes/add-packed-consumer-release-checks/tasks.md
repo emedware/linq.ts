@@ -16,6 +16,8 @@
 ## 3. Release orchestration
 
 - [ ] 3.1 Add pnpm verify:release to run build, typecheck, tests, non-mutating Biome, existing checks, consumer refresh, lq-sync assertions and Sheets fixture build; verify a complete credential-free run and required-stage failure propagation.
+- [ ] 3.3 Integrate the dual-path skill/example checks (collection-recipes, data-store-queries, apps/docs-site check:docs + clean-tarball verification) into the packed-consumer fixture and verify:release as required stages; verify checks run once integrated and document their prerequisites and coverage. (Moved here from `add-dual-path-consumer-guides` 5.2 — that change provides the standalone clean-tarball path; this change owns the fixture integration.)
+
 - [ ] 3.2 Document the exact included stages, tool prerequisites and separate live Sheets checklist in README and apps/docs-site; verify parity/browser stages are described as pending until their changes register required commands, with no silent skip mechanism.
 
 ## 4. Final integration verification

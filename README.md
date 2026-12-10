@@ -41,12 +41,26 @@ const rows = await lq<User>`
 `.toArray()
 ```
 
+## Start here
+
+Two paths, one API — pick yours:
+
+- **Work with arrays and sets** — sync queries over in-memory rows, no database needed.
+  Start at the docs collections path (`/collections` → quickstart → cookbook → semantics → imports).
+- **Query and update data stores** — SQL via Knex (local SQLite walkthrough) and IndexedDB,
+  with explicit binding, plan inspection, and transactions (`/data-stores`).
+
+`lq` comprehensions are optional sugar in both paths (runtime tag or compiled plugin).
+Consumer agent skills ship in the published core tarball (`skills/collection-recipes`,
+`skills/data-store-queries`); manual discovery is documented in each `SKILL.md`.
+
 ## Packages
 
 | Package | npm | What it does |
 |---|---|---|
-| `packages/core` | `@linq.ts/core` | Provider-neutral surface: `Queryable` / `SyncQueryable`, in-memory `from` / `range` / `repeat` / `empty`, CUD writes (`@linq.ts/core/provide`). |
-| `packages/knex` | private (`@linq.ts/knex`) | SQL provider: `KnexQueryProvider`, `KnexQueryable`, deferred `toSQL()` / `toQueryPlan()` / streaming. |
+| `packages/core` | `@linq.ts/core` | Provider-neutral surface: `Queryable` / `SyncQueryable`, in-memory `from` / `range` / `repeat` / `empty`, CUD writes (`@linq.ts/core/provide`). Ships `skills/` (collection-recipes, data-store-queries). |
+| `packages/knex` | private (`@linq.ts/knex`, local tarball only) | SQL provider: `KnexStore`, `KnexQueryable`, deferred `toSQL()` / `toQueryPlan()` / streaming. Install from `./vendor/*.tgz` built from this repo — never from the npm registry. |
+| `packages/idb` | private (`@linq.ts/idb`, local tarball only) | IndexedDB provider. Same local-tarball rule as knex. |
 | `packages/lq` | `@linq.ts/lq` | `lq` tagged-template DSL (`.` runtime, `./plugin` build plugin, `./grammars` editor grammars). |
 | `apps/editors` | private, never on npm | TS Server plugin + VSCode extension (`linq-ts.lq`): diagnostics + semantic tokens for `lq` templates. See its [README](./apps/editors/README.md). |
 
@@ -110,6 +124,8 @@ openspec/specs/       normative specs (query-*, provider-knex, lq-*, cud-*, ...)
 ```sh
 pnpm build            # build all packages
 pnpm test             # mocha (packages/**/tests + apps/**/tests)
-pnpm check            # check:imports + check:publish + check:grammars
+pnpm check            # check:imports + check:publish + check:grammars + check:docs
+pnpm check:docs       # executable snippets, expected outputs, route/search links, skill resources
+pnpm verify:release   # packed-consumer release checks (when that change lands)
 pnpm biome            # formatter + linter
 ```

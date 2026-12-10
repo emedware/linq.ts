@@ -2,6 +2,11 @@
 
 Swelte project — V (native server binary) + Svelte 5 + WebAssembly client modules.
 
+Consumer entry paths: `/collections` (arrays/Sets quickstart, cookbook, semantics,
+imports) and `/data-stores` (quickstart, execution) — keep nav (`+route.svelte`),
+search (`src/lib/search.ts`), snippets (`src/lib/snippets.ts` + `examples/`), and
+`scripts/check-docs.mjs` in sync when adding guide routes.
+
 ## Develop
 
 ```sh

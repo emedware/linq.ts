@@ -13,7 +13,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <h1 class="text-4xl font-bold mt-2">Installation</h1>
 <p class="py-4 opacity-80">
-	Add the packages your app reads from. <code>@linq.ts/core</code> is the surface; the SQL provider and the DSL are separate installs.
+	Add the packages your app reads from. <code>@linq.ts/core</code> is the surface; the SQL provider and the DSL are separate installs. <code>@linq.ts/core</code> and <code>@linq.ts/lq</code> publish to npm; <code>@linq.ts/knex</code> and <code>@linq.ts/idb</code> are private workspace packages — install them from local tarballs built from this repo. New here? Start with <a class="link" href="/collections">arrays and sets</a> or <a class="link" href="/data-stores">data stores</a>.
 </p>
 
 <div class="mt-4">

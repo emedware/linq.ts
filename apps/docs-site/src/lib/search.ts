@@ -16,7 +16,61 @@ export const searchIndex: SearchEntry[] = [
 		href: '/',
 		label: 'Overview',
 		group: 'Start',
-		keywords: 'linq overview from where select orderby quickstart install in-memory sql dsl',
+		keywords:
+			'linq overview from where select orderby quickstart install in-memory sql dsl collections data stores',
+	},
+	{
+		href: '/collections',
+		label: 'Work with arrays and sets',
+		group: 'Collections',
+		keywords:
+			'collections arrays sets sync quickstart cookbook recipes dedup join group semantics imports bundle',
+	},
+	{
+		href: '/collections/quickstart',
+		label: 'Collection quickstart',
+		group: 'Collections',
+		keywords: 'collections quickstart sync from where select toArray plain array no plugin',
+	},
+	{
+		href: '/collections/cookbook',
+		label: 'Cookbook',
+		group: 'Collections',
+		keywords:
+			'cookbook recipes dedup distinct join group reconcile merge flatten paging native equivalent mutation',
+	},
+	{
+		href: '/collections/semantics',
+		label: 'Semantics',
+		group: 'Collections',
+		keywords:
+			'semantics laziness repeated enumeration generator one-shot equality ordering sync async mutation',
+	},
+	{
+		href: '/collections/imports',
+		label: 'Imports & bundles',
+		group: 'Collections',
+		keywords:
+			'imports narrow full memory sync-read async lq bundle sizes reproducible base plugin umbrella',
+	},
+	{
+		href: '/data-stores',
+		label: 'Query and update data stores',
+		group: 'Data stores',
+		keywords: 'data stores sql knex sqlite indexeddb binding inspection transaction availability',
+	},
+	{
+		href: '/data-stores/quickstart',
+		label: 'Store quickstart',
+		group: 'Data stores',
+		keywords: 'data store quickstart knex sqlite binding inspection commit rollback local tarball',
+	},
+	{
+		href: '/data-stores/execution',
+		label: 'Execution boundaries',
+		group: 'Data stores',
+		keywords:
+			'execution translation client streaming transaction unsupported entity tracking relationship pushdown',
 	},
 	{
 		href: '/coming-from-linq',
@@ -29,13 +83,15 @@ export const searchIndex: SearchEntry[] = [
 		href: '/install',
 		label: 'Installation',
 		group: 'Start',
-		keywords: 'install pnpm npm workspace build test biome core knex lq editors',
+		keywords:
+			'install pnpm npm workspace build test biome core knex knex lq editors private tarball local',
 	},
 	{
 		href: '/quickstart',
 		label: 'Quickstart',
 		group: 'Start',
-		keywords: 'quickstart from users where orderby take range deferred toArray toSQL streaming',
+		keywords:
+			'quickstart from users where orderby take range deferred toArray toSQL streaming collections data stores hubs',
 	},
 	{
 		href: '/core/filtering',

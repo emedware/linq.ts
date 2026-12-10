@@ -4,6 +4,11 @@
  * Each entry: `{ code, lang }`. `scripts/highlight-code.mjs` imports this
  * file, runs shiki at build time, and writes `snippets.gen.ts` with the
  * highlighted HTML. Pages render via `<Code snippet={codeHtml.key} />`.
+ *
+ * Dual-path consumer guides: the `collections-*` / `recipe-*` /
+ * `datastore-*` / `semantics-*` / `imports-*` entries mirror executable
+ * modules in `examples/` 1:1 (see `scripts/check-docs.mjs` drift checks).
+ * Edit the example first, run the example, then copy the body here.
  */
 export interface SnippetSource {
 	code: string
@@ -11,22 +16,332 @@ export interface SnippetSource {
 }
 
 export const snippets: Record<string, SnippetSource> = {
+	'collections-quickstart': {
+		lang: 'ts',
+		code: `import { from } from '@linq.ts/core/sync'
+
+interface User {
+  id: number
+  name: string
+  age: number
+}
+
+const users: User[] = [
+  { id: 1, name: 'Alice', age: 30 },
+  { id: 2, name: 'Bob', age: 22 },
+  { id: 3, name: 'Cara', age: 27 },
+]
+
+const names: string[] = from(users)
+  .where((u) => u.age > 25)
+  .select((u) => u.name)
+  .toArray()
+// ['Alice', 'Cara']`,
+	},
+	'recipe-dedup': {
+		lang: 'ts',
+		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-set' // side-effect only: enables distinctBy
+
+const users = [
+  { id: 1, email: 'a@example.com' },
+  { id: 2, email: 'a@example.com' },
+  { id: 3, email: 'b@example.com' },
+]
+
+const unique = from(users)
+  .distinctBy((u) => u.email)
+  .toArray()
+// [{ id: 1, email: 'a@example.com' }, { id: 3, email: 'b@example.com' }]`,
+	},
+	'recipe-dedup-native': {
+		lang: 'ts',
+		code: `// native equivalent: same first-per-key rule, no library
+const seen = new Set<unknown>()
+const unique: typeof users = []
+for (const u of users) {
+  if (seen.has(u.email)) continue
+  seen.add(u.email)
+  unique.push(u)
+}
+// [{ id: 1, email: 'a@example.com' }, { id: 3, email: 'b@example.com' }]`,
+	},
+	'recipe-join': {
+		lang: 'ts',
+		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-join' // side-effect only: enables join/groupJoin
+
+const users = [
+  { id: 1, name: 'Alice', deptId: 10 },
+  { id: 2, name: 'Bob', deptId: 20 },
+]
+const departments = [
+  { id: 10, name: 'HR' },
+  { id: 20, name: 'IT' },
+]
+
+const rows = from(users)
+  .join(
+    departments,
+    (u) => u.deptId,
+    (d) => d.id,
+    (u, d) => ({ user: u.name, dept: d.name }),
+  )
+  .toArray()
+// [{ user: 'Alice', dept: 'HR' }, { user: 'Bob', dept: 'IT' }]`,
+	},
+	'recipe-group': {
+		lang: 'ts',
+		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-group' // side-effect only: enables groupBy
+import '@linq.ts/core/mem-aggregate' // side-effect only: enables average
+
+const users = [
+  { name: 'Alice', department: 'HR', age: 30 },
+  { name: 'Bob', department: 'IT', age: 22 },
+  { name: 'Cara', department: 'HR', age: 26 },
+]
+
+const byDept = from(users)
+  .groupBy(
+    (u) => u.department,
+    (dept, rows) => ({ dept, n: rows.count(), avg: rows.average((u) => u.age) }),
+  )
+  .toArray()
+  .sort((a, b) => (a.dept < b.dept ? -1 : 1))
+// [{ dept: 'HR', n: 2, avg: 28 }, { dept: 'IT', n: 1, avg: 22 }]`,
+	},
+	'recipe-reconcile': {
+		lang: 'ts',
+		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-merge' // side-effect only: enables mergeFrom
+
+// MUTATES: patches the live staff array in place
+const staff = [
+  { id: 1, active: false },
+  { id: 2, active: false },
+]
+const source = from([
+  { id: 1, active: true },
+  { id: 3, active: true },
+])
+
+const affected = from(staff).mergeFrom(source, (t, s) => t.id === s.id, {
+  whenMatched: (_t, s) => ({ active: s.active }),
+  whenNotMatched: (s) => ({ ...s }),
+})
+// affected === 2; staff gains { id: 3, active: true }, id 2 stays put`,
+	},
+	'recipe-flatten': {
+		lang: 'ts',
+		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-sequence' // side-effect only: enables selectMany
+
+const customers = [
+  { name: 'Ada', tags: ['a', 'b'] },
+  { name: 'Bo', tags: [] },
+  { name: 'Cy', tags: ['c'] },
+]
+
+const flat = from(customers)
+  .selectMany((c) => c.tags.map((tag) => ({ name: c.name, tag })))
+  .toArray()
+// [{ name: 'Ada', tag: 'a' }, { name: 'Ada', tag: 'b' }, { name: 'Cy', tag: 'c' }]`,
+	},
+	'recipe-flatten-native': {
+		lang: 'ts',
+		code: `// native equivalent: identical rows via flatMap
+const flat = customers.flatMap((c) => c.tags.map((tag) => ({ name: c.name, tag })))
+// [{ name: 'Ada', tag: 'a' }, { name: 'Ada', tag: 'b' }, { name: 'Cy', tag: 'c' }]`,
+	},
+	'recipe-paging': {
+		lang: 'ts',
+		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-order' // side-effect only: enables orderBy
+
+const users = [
+  { id: 1, age: 30 },
+  { id: 2, age: 22 },
+  { id: 3, age: 27 },
+  { id: 4, age: 25 },
+]
+
+// order first — paging without orderBy is nondeterministic
+const page = from(users)
+  .orderBy((u) => u.age)
+  .skip(1)
+  .take(2)
+  .toArray()
+// [{ id: 4, age: 25 }, { id: 3, age: 27 }]`,
+	},
+	'semantics-laziness': {
+		lang: 'ts',
+		code: `import { from } from '@linq.ts/core/sync'
+
+let executed = false
+const q = from([1, 2, 3]).where((n) => {
+  executed = true
+  return n > 1
+})
+// executed === false: composing runs nothing
+q.toArray()
+// executed === true: the terminal pulls the pipeline`,
+	},
+	'semantics-generator': {
+		lang: 'ts',
+		code: `import { from } from '@linq.ts/core/sync'
+
+function* gen(): Generator<number> {
+  yield 1
+  yield 2
+  yield 3
+}
+
+const q = from(gen()).where((n) => n > 1)
+q.toArray() // [2, 3] — consumes the generator
+q.toArray() // [] — one-shot: recreate the source to repeat
+from(gen()).where((n) => n > 1).toArray() // [2, 3] again`,
+	},
+	'semantics-equality': {
+		lang: 'ts',
+		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-set' // enables distinct
+
+// value equality: same shape compares equal, not same reference
+from([{ a: 1 }, { a: 1 }, { a: 2 }])
+  .distinct()
+  .toArray()
+// [{ a: 1 }, { a: 2 }] — a native Set would keep all three`,
+	},
+	'imports-base': {
+		lang: 'ts',
+		code: `// base sync queries: no plugin import needed
+import { from } from '@linq.ts/core/sync'
+
+const names = from(users).where((u) => u.age > 25).select((u) => u.name).toArray()`,
+	},
+	'imports-narrow': {
+		lang: 'ts',
+		code: `// one additive import per optional family (whole app, side-effect only)
+import '@linq.ts/core/mem-order' // orderBy/thenBy
+import '@linq.ts/core/mem-set' // distinct/union/intersect/except (+By)
+import '@linq.ts/core/mem-group' // groupBy/countBy/aggregateBy/toLookup
+import '@linq.ts/core/mem-join' // local join/groupJoin
+import '@linq.ts/core/mem-aggregate' // sum/avg/min/max/aggregate
+import '@linq.ts/core/mem-sequence' // concat/selectMany/chunk/zip/...
+// writes: mem-insert / mem-update / mem-delete / mem-merge (+Get twins)
+// without its family, the op throws naming the exact import — before reading anything`,
+	},
+	'imports-full': {
+		lang: 'ts',
+		code: `// full memory umbrella: every family at once, no API values
+import '@linq.ts/core/mem'
+// keep join-across separate: only when joining across connections`,
+	},
+	'imports-syncread': {
+		lang: 'ts',
+		code: `// read-only sync root for compiled lq reads (no table verbs)
+import { from } from '@linq.ts/core/sync-read'
+
+const rows = from(users).where((u) => u.age > 25).toArray()`,
+	},
+	'imports-async': {
+		lang: 'ts',
+		code: `// async in-memory roots: same operators, promise terminals
+import { from } from '@linq.ts/core'
+
+const names = await from(users)
+  .where((u) => u.age > 25)
+  .select((u) => u.name)
+  .toArray()`,
+	},
+	'imports-lq': {
+		lang: 'ts',
+		code: `// lq stays optional in both paths: runtime tag or compiled plugin
+import lq from '@linq.ts/lq'
+
+const rows = await lq\`
+  from u in \${users}
+  where u.age > 25
+  select u.name
+\`.toArray()
+// compiled: add lqPlugin({ mode: 'compile' }) — see the lq-build skill`,
+	},
+	'datastore-quickstart': {
+		lang: 'ts',
+		code: `import knex from 'knex'
+import { KnexStore } from '@linq.ts/knex'
+
+const db = knex({ client: 'sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+const store = new KnexStore(db)
+await db.schema.createTable('users', (t) => {
+  t.increments('id')
+  t.string('name')
+  t.integer('age')
+})
+
+// quoted binding (? placeholder), inspect before executing
+const minAge = 25
+const bound = store.from<User>('users').bind({ minAge }).where((u) => u.age > 1)
+const plan = store.from<User>('users').where((u) => u.age > 25).toQueryPlan()
+// [{ sql: 'select * from \`users\` where \`age\` > ?', bindings: [25] }]
+
+// commit one insert, roll back another
+const users = store.table<User>('users')
+await store.execute(users, { kind: 'insert', rows: [{ name: 'Alice', age: 30 }] })
+const trx = await store.beginTransaction()
+await trx.execute(users, { kind: 'insert', rows: [{ name: 'Bo', age: 41 }] })
+await trx.commit()
+const trx2 = await store.beginTransaction()
+await trx2.execute(users, { kind: 'insert', rows: [{ name: 'Zed', age: 99 }] })
+await trx2.rollback()
+
+const rows = await store
+  .from<User>('users')
+  .where((u) => u.age > 25)
+  .orderBy((u) => u.age)
+  .select((u) => ({ name: u.name }))
+  .toArray()
+// [{ name: 'Alice' }, { name: 'Bo' }]
+await db.destroy()`,
+	},
+	'datastore-inspect': {
+		lang: 'ts',
+		code: `// deferred: composition and inspection execute zero statements
+const q = store.from<User>('users').where((u) => u.age > 25).take(10)
+q.toSQL() // { sql, bindings } — quoted values, no query executed
+q.toQueryPlan() // [{ sql, bindings }] — single statement today
+await q.toArray() // executes exactly one statement`,
+	},
+	'datastore-unsupported': {
+		lang: 'ts',
+		code: `// unsupported expressions reject explicitly at composition — never partial rows
+store.from<User>('users').where((u) => u.tags.includes('x')) // throws: unsupported
+// provider rule of thumb: key/column comparisons lower to SQL;
+// method calls and non-indexed shapes filter client-side or reject —
+// check the provider guide before assuming pushdown`,
+	},
 	'home-install': {
 		lang: 'bash',
 		code: `npm install @linq.ts/core
-# only what you read from — add a provider when you need one
-npm install @linq.ts/knex   # SQL provider (knex peer)
-npm install @linq.ts/idb    # IndexedDB provider (browser)
-npm install @linq.ts/lq      # comprehension DSL (optional)`,
+npm install @linq.ts/lq      # comprehension DSL (optional, public)
+
+# data stores: what is published today vs local setup
+# @linq.ts/knex and @linq.ts/idb are private workspace packages —
+# they ship from this repo (local tarball), not from the npm registry.
+# bind a store only after installing its provider package
+npm install ./vendor/linq-ts-knex-0.1.0.tgz   # local tarball: Knex/SQLite provider
+npm install ./vendor/linq-ts-idb-0.1.0.tgz    # local tarball: IndexedDB provider (browser)`,
 	},
 	'install-library': {
 		lang: 'bash',
 		code: `npm install @linq.ts/core
+npm install @linq.ts/lq        # lq\`...\` comprehensions (optional, public)
 
-# then add what the app reads from:
-npm install @linq.ts/knex     # SQL via knex
-npm install @linq.ts/idb      # IndexedDB in the browser
-npm install @linq.ts/lq        # lq\`...\` comprehensions`,
+# then add what the app reads from (private workspace packages):
+# file:./vendor/... tarballs built from this repo — never bare npm names
+npm install ./vendor/linq-ts-knex-0.1.0.tgz     # SQL via knex
+npm install ./vendor/linq-ts-idb-0.1.0.tgz      # IndexedDB in the browser`,
 	},
 	'home-dev': {
 		lang: 'bash',

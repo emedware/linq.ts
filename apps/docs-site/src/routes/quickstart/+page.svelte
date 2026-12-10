@@ -13,7 +13,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <h1 class="text-4xl font-bold mt-2">Quickstart</h1>
 <p class="py-4 opacity-80">
-	One domain, three spellings over the same <code>users</code> rows. Reads stand alone — writes enter only when you mutate (see <a class="link" href="/writes">Writes</a>). In <code>lq</code>, sources interpolate as template placeholders (<code>from u in &#36;&#123;users&#125;</code>) like any other value.
+	One domain, three spellings over the same <code>users</code> rows. Reads stand alone — writes enter only when you mutate (see <a class="link" href="/writes">Writes</a>). In <code>lq</code>, sources interpolate as template placeholders (<code>from u in &#36;&#123;users&#125;</code>) like any other value. New here? Pick a path: <a class="link" href="/collections">arrays and sets</a> or <a class="link" href="/data-stores">data stores</a> — this page shows how all three spellings meet on shared operators (<a class="link" href="/core/filtering">Core reference</a>).
 </p>
 
 <h2 class="text-2xl font-bold mt-6">In-memory</h2>

@@ -18,8 +18,10 @@
 		"check:publish": "node scripts/check-publish-fence.mjs",
 		"pack:fixture": "sh fixtures/sheets-fe/refresh.sh",
 		"check:grammars": "pnpm --filter @linq.ts/lq-editors check:grammars",
-		"check": "pnpm check:imports && pnpm check:publish && pnpm check:grammars",
-		"test:watch": "mocha watch"
+		"check": "pnpm check:imports && pnpm check:publish && pnpm check:grammars && pnpm check:docs",
+		"test:watch": "mocha watch",
+		"check:docs": "node apps/docs-site/scripts/check-docs.mjs",
+		"bundle:report": "pnpm --filter docs-site bundle:report"
 	},
 	"types": "./dist/index.d.ts",
 	"devDependencies": {

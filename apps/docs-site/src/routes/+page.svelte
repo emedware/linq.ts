@@ -8,20 +8,22 @@
 	<div class="hero-content text-center py-16">
 		<div class="max-w-2xl">
 			<img src="/favicon.svg" width="96" height="96" alt="LinQ.ts logo" class="mx-auto mb-4" />
-			<div class="badge badge-primary mb-4">LINQ-based ORM in TypeScript</div>
+			<div class="badge badge-primary mb-4">Composable queries over collections and data stores</div>
 			<h1 class="text-5xl font-bold">linq.ts</h1>
 			<p class="py-6 text-lg opacity-80">
-				A LINQ-based ORM — one composable API over in-memory rows, SQL, and the browser, with CUD
-				writes. Sugared <code>lq</code> comprehensions compile to the same fluent calls — write the
-				query once, run it against arrays with <code>@linq.ts/core</code>, against Postgres/SQLite
-				with <code>@linq.ts/knex</code>, against IndexedDB with
-				<code>@linq.ts/idb</code>, or spell it as a comprehension with
-				<code>@linq.ts/lq</code>.
+				Two starting paths, one composable API. Work with arrays and Sets synchronously with
+				<code>@linq.ts/core/sync</code>, or query and update data stores (SQL, IndexedDB)
+				with explicit binding and inspection. Sugared <code>lq</code> comprehensions compile
+				to the same fluent calls — optional in both paths.
 			</p>
 			<div class="flex gap-2 justify-center flex-wrap">
-				<a href="/install" class="btn btn-primary">Get started</a>
-				<a href="/quickstart" class="btn btn-outline">Quickstart</a>
-				<a href="/core/filtering" class="btn btn-ghost">Core guides</a>
+				<a href="/collections" class="btn btn-primary">Work with arrays and sets</a>
+				<a href="/data-stores" class="btn btn-primary btn-outline">Query and update data stores</a>
+			</div>
+			<div class="flex gap-2 justify-center flex-wrap mt-2">
+				<a href="/install" class="btn btn-ghost btn-sm">Installation</a>
+				<a href="/quickstart" class="btn btn-ghost btn-sm">Combined quickstart</a>
+				<a href="/core/filtering" class="btn btn-ghost btn-sm">Shared operator reference</a>
 			</div>
 		</div>
 	</div>

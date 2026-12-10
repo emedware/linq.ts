@@ -4,7 +4,7 @@
 
 - [ ] 1.1 Add workspace-excluded fixtures/idb-browser with Vite/TypeScript, isolated tarball installation and refresh/build/dev commands; verify clean refresh builds without workspace aliases or a runtime IndexedDB polyfill.
 - [ ] 1.2 Add the declared inventory schema, deterministic seed and same-store initialization marker with fixture-only reset; verify reload does not duplicate seeds and delete-all stays empty.
-- [ ] 1.3 Add fixture-local Playwright Chromium tooling targeting production preview with strict port and isolated contexts; verify browser startup, native IndexedDB use, cleanup and clear missing-browser setup failure.
+- [x] 1.3 Add shared Playwright Chromium tooling (scripts/browser/harness.mjs: launchIsolatedBrowser + serveStaticStrict, zero npm deps) targeting production preview with strict port and isolated contexts; verify browser startup, native Chromium use, cleanup and clear missing-browser setup failure. Landed first as the shared harness so dual-path 3.3 can build on it now; fixture-local IDB assertions (inventory CRUD/persistence) remain for the fixture tasks (2.x-4.1).
 - [ ] 1.4 Document local setup, browser installation, reserved marker and reset semantics in the fixture README; verify the documented clean-machine commands.
 
 ## 2. Query and mutation controls
