@@ -650,8 +650,10 @@ export function toKnexJoin(spec: KnexJoinSpec): (query: any) => any {
 				...innerKey.bindings,
 			])
 		}
-		// Project the join result: scoped columns compile to
-		// `alias`.`col`, then alias to the requested output name.
+		// Project the join result, replacing any inherited projection: `select
+		// *` from a wrapped derived-table outer would otherwise leak the
+		// subquery columns alongside the result shape. `clearSelect` first so
+		// joined rows have exactly the result shape.
 		const parts: string[] = []
 		const selectBindings: unknown[] = []
 		for (const [alias, value] of Object.entries(spec.result.properties)) {
@@ -665,7 +667,7 @@ export function toKnexJoin(spec: KnexJoinSpec): (query: any) => any {
 			selectBindings.push(...compiled.bindings, alias)
 		}
 		if (parts.length > 0) {
-			next = next.select(knexRaw(next.client, parts.join(', '), selectBindings))
+			next = next.clearSelect().select(knexRaw(next.client, parts.join(', '), selectBindings))
 		}
 		return next
 	}

@@ -24,7 +24,8 @@ The system SHALL offer an opt-in `compile` mode emitting the equivalent
 not statically analyzable SHALL throw a verbose build error — never kept as a
 runtime `lq` tag as-is. Invalid shapes report the runtime-identical validation
 diagnostic; valid-but-uncompilable shapes (pair-carry second-`from` with later
-outer use, `join` after `into`,
+outer use, `join` after `group ... into` (scalar-`into` joins and left-join
+after any `into` stay rejected),
 `where` after `group ... into`, stub re-run divergence) report WHY they don't
 compile with a fix hint.
 
@@ -34,7 +35,7 @@ compile with a fix hint.
   providers.
 
 #### Scenario: Compiled continuation parity
-- **WHEN** compiling `` lq`from u in ${users} where u.age > 25 select u.age into a where a > 30 select a` ``
+- **WHEN** compiling `` lq`from u in ${users} where u.age > 20 select u.age into a where a > 30 select a` ``
 - **THEN** the emitted calls return byte-identical rows to the runtime tag on both
   providers.
 
@@ -45,7 +46,10 @@ compile with a fix hint.
 
 ### Requirement: Compile emission slice
 
-Compile emission SHALL cover `select … into` continuations, value placeholders
+Compile emission SHALL cover `select … into` continuations, `join` after a
+`select … into` continuation (inner join, incl. `join ... into g` groupJoin
+fused at the terminal `select`, via the object-projection chain so the
+`into`-alias keys address the projected rows on every provider), value placeholders
 in expression position (emitted `.bind()` on async, hoisted `const` snapshots
 on sync), longer `from` chains as
 `selectMany` continuations, collision-renamed `let` bindings, and double
@@ -60,9 +64,21 @@ verbose compile error.
 - **WHEN** compiling a third-`from` member chain or a clause after a terminal shape that maps to a `selectMany` continuation
 - **THEN** the emitted chain returns byte-identical rows to the runtime tag.
 
+#### Scenario: Join after select into compiles with parity
+- **WHEN** compiling `` lq`from u in ${users} select u into a join d in ${depts} on a.deptId equals d.id select { user: a.name, dept: d.name }` ``
+- **THEN** the emitted calls return byte-identical rows to the runtime tag on both providers.
+
+#### Scenario: Join after computed into projection compiles with parity
+- **WHEN** compiling `` lq`from u in ${users} select { id: u.deptId + 1 } into a join d in ${depts} on a.id equals d.id select { dept: d.name }` ``
+- **THEN** the emitted calls return byte-identical rows to the runtime tag on both providers.
+
+#### Scenario: Join after group into stays unsupported
+- **WHEN** validating a `join` after a `group ... into` continuation
+- **THEN** the build fails with the runtime-identical validation diagnostic (grouping + join has no join lowering), and scalar-`into` joins / left-join after `into` keep the WHY key-rebasing diagnostic while `validate-only` mode passes the same file.
+
 ### Requirement: Value placeholders compile via emitted bind (async) or hoisted const (sync)
 
-The system SHALL compile value placeholders in expression position by flavor: `'async'` (default) emits `.bind()` — a bare-identifier placeholder (`${k}`) emits `.bind({ k })`; any other placeholder expression (`${k + 1}`) emits `const __vN = (expr)` (global counter, not per-queryable) followed by `.bind({ __vN })`, leaving the `where` lambda untouched. `'sync'` emits NO `.bind` call: every placeholder hoists to a `const __vN = (expr)` (same global counter) whose evaluation is the snapshot, with the `where` lambda referencing `__vN`. The `allowValuePlaceholders` option is removed; the four structural valid-but-uncompilable cases (pair-carry, `join` after `into`, `where` after `group ... into`, stub divergence) keep their verbose errors.
+The system SHALL compile value placeholders in expression position by flavor: `'async'` (default) emits `.bind()` — a bare-identifier placeholder (`${k}`) emits `.bind({ k })`; any other placeholder expression (`${k + 1}`) emits `const __vN = (expr)` (global counter, not per-queryable) followed by `.bind({ __vN })`, leaving the `where` lambda untouched. `'sync'` emits NO `.bind` call: every placeholder hoists to a `const __vN = (expr)` (same global counter) whose evaluation is the snapshot, with the `where` lambda referencing `__vN`. The `allowValuePlaceholders` option is removed; the four structural valid-but-uncompilable cases (pair-carry, `join` after `group ... into` / scalar-`into` / left-join-after-`into`, `where` after `group ... into`, stub divergence) keep their verbose errors.
 
 #### Scenario: Identifier placeholder emits bind (async)
 

@@ -2100,7 +2100,7 @@ export function analyzeStructure(
  * Returns null when the template analyzes (compilable) — callers must check
  * validation first: an invalid shape reports its validation diagnostic, not
  * this fallback reason. Covers the three surviving structural fallbacks
- * (pair-carry second-`from`, `join` after `select ... into`, `where` after
+ * (pair-carry second-`from`, scalar/`group ... into` joins, `where` after
  * `group ... into`) plus a generic tail for any other analysis rejection.
  */
 export function explainReadFallback(
@@ -2230,6 +2230,14 @@ function analyzeStructureInner(
 				const j = pendingJoins[pendingJoins.length - 1]
 				if (dif.groupVar !== j.intoVar) return null
 				if (dif.defaultText !== null && !parseable(dif.defaultText)) return null
+				// Left-join (`DefaultIfEmpty`) after a `select ... into`
+				// continuation stays runtime-only: the executor rebases keys
+				// through the into-expression — fall back with WHY.
+				if (selectIntoCount > 0)
+					return reject(
+						`\`from ... in <g>.DefaultIfEmpty()\` after a \`select ... into\` continuation keeps runtime-only key-rebasing semantics — ` +
+							`project with \`select\` first, or materialize with toArray()`
+					)
 				ops.push({
 					type: 'leftJoin',
 					rangeVar: dif.rangeVar,
@@ -2302,20 +2310,46 @@ function analyzeStructureInner(
 		}
 		if (kind === 'join') {
 			if (selectSeen) return null
-			// `join` after an `into` continuation: the executor rebases keys
-			// through the into-expression — runtime-only, so fall back.
-			if (groupIntoPending || selectIntoCount > 0)
-				return reject(
-					`\`join\` after an \`into\` continuation keeps runtime-only key-rebasing semantics — ` +
-						`project with \`select\` first, or materialize with toArray()`
-				)
 			const s = splitJoinFragment(frag)
 			if (!s) return null
 			const srcIdx = sourcePlaceholderIndex(s.srcText)
 			if (srcIdx === null || s.srcText.trim() !== `\0${srcIdx}\0`) return null
 			if (isSelectManyTarget(s.srcText)) return null
+			// Inner joins (incl. `join ... into g` groupJoin fused at the
+			// terminal `select`) after a `select ... into` continuation
+			// compile via the object-projection chain: the projected outer
+			// rows are addressable under the into-alias on mem, and on knex
+			// the `wrapSelfAsSubquery` path scopes the keys to the derived
+			// alias (see KnexQueryable.join). `group ... into` keeps
+			// runtime-only GROUP BY + JOIN semantics — reject with WHY.
+			if (groupIntoPending)
+				return reject(
+					`\`join\` after a \`group ... into\` continuation keeps runtime-only grouping semantics — ` +
+						`project with \`select\` first, or materialize with toArray()`
+				)
 			if (!parseable(expandLets(s.outerKey, lets)) || !parseable(expandLets(s.innerKey, lets)))
 				return null
+			if (selectIntoCount > 0) {
+				// Scalar `select <expr> into a` (anything but an object
+				// literal or a bare range ref) has no object shape for
+				// `<a>.<col>` keys: the derived table is a single `value`
+				// column, so `a.<col>` cannot scope. Reject scalars with
+				// WHY; identity and object projections compile.
+				let scalarInto = false
+				for (let i = ops.length - 1; i >= 0; i--) {
+					if (ops[i].type === 'selectInto') {
+						const e = (ops[i] as { expr: string }).expr.trim()
+						scalarInto = !e.startsWith('{') && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(e)
+						break
+					}
+					if (ops[i].type === 'select') break
+				}
+				if (scalarInto)
+					return reject(
+						`\`join\` after a scalar \`select ... into\` continuation keeps runtime-only key-rebasing semantics — ` +
+							`project an object with \`select { ... } into\` first, or materialize with toArray()`
+					)
+			}
 			ops.push({
 				type: 'join',
 				rangeVar: s.rangeVar,
@@ -2908,6 +2942,14 @@ export function emitMethodCalls(
 		}
 		if (op.type === 'selectInto') {
 			const sel = splice(op.expr)
+			// Identity `select u into a` (bare range ref) is a scope rename:
+			// emit no `.select()` so mem keeps its runtime shape and knex
+			// keeps the base table addressable (a knex `.select(u => u)`
+			// projects `u as value`, which breaks outer-key scoping).
+			if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(op.expr.trim()) && op.expr.trim() === scope[0]) {
+				scope = [op.intoVar]
+				continue
+			}
 			parts.push(`.select((${scope[0]}) => (${sel}))`)
 			scope = [op.intoVar]
 			continue

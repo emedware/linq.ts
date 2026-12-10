@@ -246,12 +246,76 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 		).to.match(/only the first `from` takes/)
 	})
 
-	it('join after select into is a compile error (key-rebasing is runtime-only)', () => {
+	it('join after identity select into compiles to a plain join chain', async () => {
+		const body =
+			'from u in ${users} select u into a join d in ${depts} on a.deptId equals d.id select { user: a.name, dept: d.name }'
+		// Identity `select u into a` is a scope rename: no `.select()` in the
+		// chain, so the join keys scope to the base rows on every provider.
+		const [compiled] = compileSource(lqFile(body), 'f.ts')
+		expect(compiled, `should compile: ${body}`).to.not.equal(undefined)
+		expect(compiled.code).to.not.contain('.select(')
+		expect(compiled.code).to.contain(
+			'.join(depts, (a) => (a.deptId), (d) => (d.id), (a, d) => ({ user: a.name, dept: d.name }))'
+		)
+		await check(body, { users, depts }, () =>
+			Promise.resolve(
+				from(users)
+					.join(
+						depts,
+						(u) => u.deptId,
+						(d: { id: number }) => d.id,
+						(u, d) => ({ user: u.name, dept: d!.name })
+					)
+					.toArray()
+			)
+		)
+	})
+
+	it('join after computed select into compiles with the projection chain', async () => {
+		const body =
+			'from u in ${users} select { id: u.deptId + 1 } into a join d in ${depts} on a.id equals d.id select { dept: d.name }'
+		const [compiled] = compileSource(lqFile(body), 'f.ts')
+		expect(compiled, `should compile: ${body}`).to.not.equal(undefined)
+		expect(compiled.code).to.contain('.select((u) => ({ id: u.deptId + 1 }))')
+		await check(body, { users, depts }, () =>
+			Promise.resolve(
+				from(users)
+					.select((u) => ({ id: u.deptId + 1 }))
+					.join(
+						depts,
+						(a: { id: number }) => a.id,
+						(d: { id: number }) => d.id,
+						(_a, d) => ({ dept: d!.name })
+					)
+					.toArray()
+			)
+		)
+	})
+
+	it('join after group into stays a validation error (grouping has no join lowering)', () => {
+		// `join` after `group ... into` never validated: grouping + join is a
+		// separate lowering problem on the runtime tag too.
 		const src = lqFile(
-			'from u in ${users} select u into a join d in ${depts} on a.deptId equals d.id select d.name'
+			'from u in ${users} group u by u.deptId into g join d in ${depts} on g.key equals d.id select { dept: d.name }'
+		)
+		expect(validateSource(src, 'f.ts').join('\n')).to.match(/join.*group.*into/)
+		expect(compileSource(src, 'f.ts')).to.deep.equal([])
+	})
+
+	it('scalar join after select into is a compile error (key-rebasing is runtime-only)', () => {
+		const src = lqFile(
+			'from u in ${users} select u.age into a join d in ${depts} on a equals d.id select d.name'
 		)
 		expect(validateSource(src, 'f.ts')).to.deep.equal([])
-		expect(() => compileSource(src, 'f.ts')).to.throw(/join.*into.*runtime-only/)
+		expect(() => compileSource(src, 'f.ts')).to.throw(/scalar.*select.*into.*runtime-only/)
+	})
+
+	it('left join after select into is a compile error (key-rebasing is runtime-only)', () => {
+		const src = lqFile(
+			'from u in ${users} select { did: u.deptId } into a join d in ${depts} on a.did equals d.id into g from d in g.DefaultIfEmpty() select { n: a.did }'
+		)
+		expect(validateSource(src, 'f.ts')).to.deep.equal([])
+		expect(() => compileSource(src, 'f.ts')).to.throw(/DefaultIfEmpty.*into.*runtime-only/)
 	})
 
 	it('where after group into is a compile error (key-pushdown is runtime-only)', () => {

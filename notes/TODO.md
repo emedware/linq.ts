@@ -31,8 +31,13 @@ the four below.
 - Second `from o in c.orders` where `c` is used by a later clause (pair-carry
   only lowers when the outer dies at that clause) — materialize the later use
   with `toArray()` first.
-- `join` after any `into` continuation (key-rebasing is runtime-only) —
-  project with `select` first, or materialize.
+- `join` after `group ... into`, scalar-`into` joins, and left-join after any
+  `into` continuation (key-rebasing is runtime-only) — project with `select`
+  first, or materialize. Inner joins (incl. `join ... into g` groupJoin fused
+  at `select`) after a `select ... into` continuation now compile: identity
+  `select u into a` emits as a scope rename, object projections emit the
+  projection chain (knex wraps as a derived table). Scalar
+  `select u.age into a` joins keep the WHY reject.
 - `where` after `group ... into` (key-pushdown is runtime-only) — project
   with `select` first. (`where` after `select ... into` emits as a chained
   call.)

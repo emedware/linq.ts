@@ -161,6 +161,16 @@ function asKnexQuery<Entry>(source: unknown): KnexQueryable<Entry> | null {
 	return null
 }
 
+/** True when the builder carries an explicit `select` projection (vs the
+ * default `select *`). Knex exposes no public projection flag; inspect the
+ * internal statement list for a `select` grouping. Plain-table roots,
+ * `where`-only chains, and clones keep byte-identical SQL (no wrap).
+ */
+function hasSelectProjection(query: Knex.QueryBuilder): boolean {
+	const stmts = (query as unknown as { _statements?: { grouping: string }[] })._statements ?? []
+	return stmts.some((s) => s.grouping === 'columns' || s.grouping === 'select')
+}
+
 /**
  * Reject native SQL composition across execution contexts before compiling or
  * executing anything. Identity is the actual execution handle (`__knex` object
@@ -906,14 +916,24 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 			result as never,
 			this.state.bindings
 		)
+		// A `select ... into` object-projection outer (compiled `select { ...
+		// }` chain) needs the same derived-table treatment as a grouped
+		// outer: the join keys scope to the projected rows, not the base
+		// table. Identity `select u into a` emits no `.select()`, so it
+		// never sets this path.
+		const groupOuterNeedsWrap =
+			this.state.composed && !this.state.hasSubqueryRoot && hasSelectProjection(this.state.query)
+		const groupOuterAlias = groupOuterNeedsWrap
+			? `__sqo${this.state.subqueryCount}`
+			: this.state.rootAlias
 		const innerAlias = innerSubquery
-			? nextSubqueryAlias(this.state.subqueryCount)
-			: nextJoinAlias(this.state.joinCount)
-		const groupScope = { outerAlias: this.state.rootAlias, innerAlias }
+			? nextSubqueryAlias(this.state.subqueryCount + (groupOuterNeedsWrap ? 1 : 0))
+			: nextJoinAlias(this.state.joinCount + (groupOuterNeedsWrap ? 1 : 0))
+		const groupScope = { outerAlias: groupOuterAlias, innerAlias }
 		const keyExpr = toKnexExpr(parsedOuterKey, false, groupScope)
 		const keyColumn =
 			parsedOuterKey instanceof DbVariable ? parsedOuterKey.name.replace(/^__outer\./, '') : null
-		const specScope = { outerAlias: this.state.rootAlias, innerAlias }
+		const specScope = { outerAlias: groupOuterAlias, innerAlias }
 		const outerSelects: { alias: string; expr: DbValue | DbObject<unknown> }[] = []
 		const aggregates: {
 			alias: string
@@ -961,23 +981,47 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 				`Unsupported groupJoin projection '${badOuter.alias}': only outer columns (o.*) and group aggregates (g.count/sum/avg/min/max) are supported.`
 			)
 		}
-		const clause = toKnexGroupJoin({
-			outerAlias: this.state.rootAlias,
-			innerTable: innerTable ?? '',
-			innerSubquery: innerSubquery ?? undefined,
-			innerAlias,
-			outerKey: parsedOuterKey,
-			innerKey: parsedInnerKey,
-			keyColumn,
-			keyExpr,
-			outerSelects: outerSelects as never,
-			aggregates: aggregates as never,
-			mode: 'left',
-		})
-		const patch: Partial<Omit<KnexQueryState<Entry>, 'query' | 'tableName'>> =
-			innerSubquery != null
+		const clause = groupOuterNeedsWrap
+			? (_query: Knex.QueryBuilder): Knex.QueryBuilder =>
+					toKnexGroupJoin({
+						outerAlias: groupOuterAlias,
+						innerTable: innerTable ?? '',
+						innerSubquery: innerSubquery ?? undefined,
+						innerAlias,
+						outerKey: parsedOuterKey,
+						innerKey: parsedInnerKey,
+						keyColumn,
+						keyExpr,
+						outerSelects: outerSelects as never,
+						aggregates: aggregates as never,
+						mode: 'left',
+					})(this.wrapSelfAsSubquery(groupOuterAlias))
+			: toKnexGroupJoin({
+					outerAlias: groupOuterAlias,
+					innerTable: innerTable ?? '',
+					innerSubquery: innerSubquery ?? undefined,
+					innerAlias,
+					outerKey: parsedOuterKey,
+					innerKey: parsedInnerKey,
+					keyColumn,
+					keyExpr,
+					outerSelects: outerSelects as never,
+					aggregates: aggregates as never,
+					mode: 'left',
+				})
+		const patch: Partial<Omit<KnexQueryState<Entry>, 'query' | 'tableName'>> = {
+			...(innerSubquery != null
 				? { joinCount: this.state.joinCount + 1, subqueryCount: this.state.subqueryCount + 1 }
-				: { joinCount: this.state.joinCount + 1 }
+				: { joinCount: this.state.joinCount + 1 }),
+			...(groupOuterNeedsWrap
+				? {
+						rootAlias: groupOuterAlias,
+						hasSubqueryRoot: true,
+						subqueryCount:
+							(innerSubquery != null ? this.state.subqueryCount + 1 : this.state.subqueryCount) + 1,
+					}
+				: {}),
+		}
 		const combined = this.cloneWith(clause, patch) as unknown as KnexQueryable<Result>
 		// Post-process renames `__gj_key` away: groupJoin rows carry only the
 		// projected shape. The key column itself is preserved when projected.
@@ -1094,8 +1138,12 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		// A grouped outer selects aggregates, not `table.*`: later join keys
 		// (`__outer.col`) would compile against the base table and miss.
 		// Wrap the grouped builder as `from(<grouped sql>) as <alias>` so the
-		// outer scope addresses the grouped rows. Non-grouped outers keep
-		// the existing builder path (byte-identical SQL).
+		// outer scope addresses the grouped rows. A `select ... into`
+		// object-projection outer (compiled `select { ... }` chain) needs the
+		// same wrap: `.select()` only replaces the projection, so the join
+		// key would scope to the base-table alias and computed `into`
+		// expressions would be lost. Non-composed outers keep the existing
+		// builder path (byte-identical SQL).
 		// Deferred cross-source inner sides never reach SQL composition:
 		// pair client-side after one outer read.
 		if (syncInnerDeferred !== null) {
@@ -1113,7 +1161,14 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 				runner as unknown as () => Promise<Entry[]>
 			) as unknown as Queryable<Result>
 		}
-		const outerNeedsWrap = this.state.query.toSQL().sql.toLowerCase().includes('group by')
+		const outerNeedsWrap =
+			this.state.query.toSQL().sql.toLowerCase().includes('group by') ||
+			// A composed `select` projection (e.g. the compiled
+			// `select { ... } into` outer) replaces the projection on the
+			// same builder: join keys must scope to the projected rows, so
+			// wrap as a derived table. Identity `select u into a` emits no
+			// `.select()` (scope rename), so it never sets this path.
+			(this.state.composed && !this.state.hasSubqueryRoot && hasSelectProjection(this.state.query))
 		const outerAlias = outerNeedsWrap ? `__sqo${this.state.subqueryCount}` : this.state.rootAlias
 		const outerBase: (query: Knex.QueryBuilder) => Knex.QueryBuilder = outerNeedsWrap
 			? () => this.wrapSelfAsSubquery(outerAlias)
@@ -1168,7 +1223,8 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 	/**
 	 * Wrap the current builder as `select * from (<built sql>) as <alias>` so
 	 * later operators see a single addressable row source instead of a raw
-	 * grouped/table builder. Used for grouped outers entering a join.
+	 * grouped/table builder. Used for grouped outers — and compiled
+	 * `select { ... } into` projection outers — entering a join.
 	 */
 	/** Store-layer policies feeding transparent-join precedence (outer first). */
 	private collectStorePolicies(): {
