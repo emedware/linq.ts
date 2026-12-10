@@ -24,32 +24,10 @@ import {
 } from './method-names'
 import type { Await, IterableRoot, Predicate, Queryable, SameFlavor, SyncQueryable } from './query'
 import type { AStore, TableDeleteOptions, TableMergeActions, TableUpdateOptions } from './store'
+import { TABLE_SOURCE } from './table-brand'
 import { installForwardingStubs } from './utils'
 
-/**
- * Shared brand identifying table roots. A class carries the brand by
- * defining this property (or symbol key) — the {@link isTable} probe and
- * LQ write dispatch consult the brand rather than `instanceof`, so
- * imported/generated bundles and provider wrappers cooperate across
- * module copies.
- *
- * Third-party read sources simply lack the brand and keep existing behavior.
- * Regular `Queryable` implementations MUST NOT define it.
- */
-export const TABLE_SOURCE = Symbol.for('linq.ts/table-source')
-
-/**
- * Whether `value` is a table root (brand probe, not `instanceof`).
- */
-export function isTable(value: unknown): boolean {
-	if (value == null || (typeof value !== 'object' && typeof value !== 'function')) return false
-	const marker = (value as Record<PropertyKey, unknown>)[TABLE_SOURCE]
-	// Direct marker (own or inherited) wins.
-	if (marker === true) return true
-	if (marker !== undefined) return false
-	// Provider wrappers forward the brand as an own or inherited boolean.
-	return (value as { isTable?: unknown }).isTable === true
-}
+export { isTable, TABLE_SOURCE } from './table-brand'
 
 /**
  * Generic table base parameterized by `Async extends boolean`, following the
@@ -177,11 +155,28 @@ export abstract class AQueryTable<Entry, Handle, Async extends boolean = true> e
 	Handle,
 	Async
 > {
+	private static forwardingInstalled = false
+
+	constructor() {
+		super()
+		// Install only when a table is constructed: a top-level mutation keeps
+		// the entire table hierarchy alive in otherwise read-only bundles.
+		if (!AQueryTable.forwardingInstalled) {
+			installForwardingStubs(
+				AQueryTable.prototype,
+				aQueryTableReadMethods,
+				(self: AQueryTable<object, unknown, boolean>) =>
+					self.source() as unknown as Record<string, (...args: never[]) => unknown>
+			)
+			AQueryTable.forwardingInstalled = true
+		}
+	}
+
 	/** Flavor pipeline both leaves provide (`queryable()` async, `syncQueryable()` sync). */
 	protected abstract queryable(): Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
 	/**
 	 * Flavor-erased delegation view: one intersection covering both surfaces.
-	 * Public (not protected) so the module-level forwarding installer can
+	 * Public (not protected) so the forwarding installer can
 	 * reach it — same reason `SyncMemTable`/`MemTable` expose `delegate`.
 	 */
 	source(): Queryable<Entry> & SyncQueryable<Entry> {
@@ -361,13 +356,6 @@ const aQueryTableReadMethods = [
 	countMethod,
 	...aggregateTerminalMethods,
 ] as const
-
-installForwardingStubs(
-	AQueryTable.prototype,
-	aQueryTableReadMethods,
-	(self: AQueryTable<object, unknown, boolean>) =>
-		self.source() as unknown as Record<string, (...args: never[]) => unknown>
-)
 
 export abstract class ATable<Entry = object, Handle = unknown>
 	extends AQueryTable<Entry, Handle, true>

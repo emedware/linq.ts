@@ -311,12 +311,11 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 	private execute(): Iterable<Entry> {
 		let current: Iterable<Entry> = this.root
 		for (const op of this.ops) {
-			const { kind, ...payload } = op as { kind: ArrayOp<Entry>['kind'] } & Record<string, unknown>
-			const handler = arrayOpHandlers[kind] as (
+			const handler = arrayOpHandlers[op.kind] as (
 				upstream: Iterable<Entry>,
 				op: Record<string, unknown>
 			) => Iterable<Entry>
-			current = handler(current, payload)
+			current = handler(current, op)
 		}
 		return current
 	}
@@ -698,115 +697,34 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 		}
 		return new DirectQueryable<Result>(gen(), [], this.owner, this.bindings)
 	}
+	private withOrder(
+		selector: (entry: Entry) => any,
+		direction: 'asc' | 'desc',
+		append: boolean
+	): SyncQueryable<Entry> {
+		const order: Ordering<Entry> = {
+			selector: this.freeze(selector as (row: never) => unknown) as (entry: Entry) => unknown,
+			direction,
+		}
+		const last = this.ops[this.ops.length - 1]
+		const ops: ArrayOp<Entry>[] = append
+			? last?.kind === 'order'
+				? [...this.ops.slice(0, -1), { kind: 'order', orders: [...last.orders, order] }]
+				: [...this.ops, { kind: 'order', orders: [order] }]
+			: [...this.ops.filter((op) => op.kind !== 'order'), { kind: 'order', orders: [order] }]
+		return new DirectQueryable(this.root, ops, this.owner, this.bindings)
+	}
 	orderBy(selector: (entry: Entry) => any): SyncQueryable<Entry> {
-		const kept = this.ops.filter((op) => op.kind !== 'order')
-		return new DirectQueryable<Entry>(
-			this.root,
-			[
-				...kept,
-				{
-					kind: 'order',
-					orders: [
-						{
-							selector: this.freeze(selector as (row: never) => unknown) as (
-								entry: Entry
-							) => unknown,
-							direction: 'asc',
-						},
-					],
-				},
-			],
-			this.owner,
-			this.bindings
-		)
+		return this.withOrder(selector, 'asc', false)
 	}
 	orderByDescending(selector: (entry: Entry) => any): SyncQueryable<Entry> {
-		const kept = this.ops.filter((op) => op.kind !== 'order')
-		return new DirectQueryable<Entry>(
-			this.root,
-			[
-				...kept,
-				{
-					kind: 'order',
-					orders: [
-						{
-							selector: this.freeze(selector as (row: never) => unknown) as (
-								entry: Entry
-							) => unknown,
-							direction: 'desc',
-						},
-					],
-				},
-			],
-			this.owner,
-			this.bindings
-		)
+		return this.withOrder(selector, 'desc', false)
 	}
 	thenBy(selector: (entry: Entry) => any): SyncQueryable<Entry> {
-		const last = this.ops[this.ops.length - 1]
-		if (last?.kind === 'order')
-			return new DirectQueryable<Entry>(
-				this.root,
-				[
-					...this.ops.slice(0, -1),
-					{
-						kind: 'order',
-						orders: [
-							...last.orders,
-							{
-								selector: this.freeze(selector as (row: never) => unknown) as (
-									entry: Entry
-								) => unknown,
-								direction: 'asc',
-							},
-						],
-					},
-				],
-				this.owner,
-				this.bindings
-			)
-		return this.cloneWithOp({
-			kind: 'order',
-			orders: [
-				{
-					selector: this.freeze(selector as (row: never) => unknown) as (entry: Entry) => unknown,
-					direction: 'asc',
-				},
-			],
-		})
+		return this.withOrder(selector, 'asc', true)
 	}
 	thenByDescending(selector: (entry: Entry) => any): SyncQueryable<Entry> {
-		const last = this.ops[this.ops.length - 1]
-		if (last?.kind === 'order')
-			return new DirectQueryable<Entry>(
-				this.root,
-				[
-					...this.ops.slice(0, -1),
-					{
-						kind: 'order',
-						orders: [
-							...last.orders,
-							{
-								selector: this.freeze(selector as (row: never) => unknown) as (
-									entry: Entry
-								) => unknown,
-								direction: 'desc',
-							},
-						],
-					},
-				],
-				this.owner,
-				this.bindings
-			)
-		return this.cloneWithOp({
-			kind: 'order',
-			orders: [
-				{
-					selector: this.freeze(selector as (row: never) => unknown) as (entry: Entry) => unknown,
-					direction: 'desc',
-				},
-			],
-		})
+		return this.withOrder(selector, 'desc', true)
 	}
 	skip(n: number): SyncQueryable<Entry> {
 		validateSkipTake('skip', n)
@@ -849,7 +767,8 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 	}
 	groupBy<Key extends LxValue, Result>(
 		keySelector: (entry: Entry) => Key,
-		resultSelector: (key: Key, entries: SyncQueryable<Entry>) => Result
+		resultSelector: (key: Key, entries: SyncQueryable<Entry>) => Result,
+		having?: (key: Key, entries: SyncQueryable<Entry>) => boolean
 	): SyncQueryable<Result> {
 		const upstream = this.execute()
 		const self = this
@@ -862,16 +781,10 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 				g.entries.push(entry)
 				groups.set(h, g)
 			}
-			for (const { key, entries } of groups.values())
-				yield resultSelector(
-					key,
-					new DirectQueryable<Entry>(
-						entries,
-						[],
-						self.owner,
-						(self as unknown as { bindings?: Bindings }).bindings ?? {}
-					)
-				)
+			for (const { key, entries } of groups.values()) {
+				const group = new DirectQueryable<Entry>(entries, [], self.owner, self.bindings)
+				if (!having || having(key, group)) yield resultSelector(key, group)
+			}
 		}
 		return new DirectQueryable<Result>(grouped(), [], this.owner, this.bindings)
 	}
@@ -1367,9 +1280,10 @@ export class MemQueryable<Entry> implements Queryable<Entry> {
 	}
 	groupBy<Key extends LxValue, Result>(
 		k: (entry: Entry) => Key,
-		r: (key: Key, entries: SyncQueryable<Entry>) => Result
+		r: (key: Key, entries: SyncQueryable<Entry>) => Result,
+		having?: (key: Key, entries: SyncQueryable<Entry>) => boolean
 	): Queryable<Result> {
-		return new MemQueryable<Result>(this.directSource.groupBy(k, r))
+		return new MemQueryable<Result>(this.directSource.groupBy(k, r, having))
 	}
 	aggregateBy<Key, Acc>(
 		k: (entry: Entry) => Key,

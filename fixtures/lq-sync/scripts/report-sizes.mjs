@@ -29,6 +29,9 @@ const CEILINGS = {
 // `Sync*` names are stripped first so `SyncWriteOnlyQueryable` etc. don't
 // false-positive on the read-only shell guards.
 const CUD_MARKERS = [
+	'ATableBase',
+	'AQueryTable',
+	'installForwardingStubs',
 	'runDirectSync',
 	'runDirect',
 	'arrayDirectHandlers',

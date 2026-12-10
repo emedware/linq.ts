@@ -388,7 +388,9 @@ interface QueryableShape<Entry, Async extends boolean, Self> {
 	): SameFlavor<Async, Result>
 	groupBy<Key extends LxValue, Result>(
 		keySelector: (entry: Entry) => Key,
-		resultSelector: (key: Key, entries: SameFlavor<false, Entry>) => Result
+		resultSelector: (key: Key, entries: SameFlavor<false, Entry>) => Result,
+		/** Filter groups before projection; SQL providers lower this to HAVING. */
+		having?: (key: Key, entries: SameFlavor<false, Entry>) => boolean
 	): SameFlavor<Async, Result>
 	/**
 	 * In-memory flat-map over a nested collection per row (`x.tags`).

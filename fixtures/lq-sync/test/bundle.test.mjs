@@ -78,6 +78,14 @@ test('read-only bundle carries no CUD machinery; +mem-cud bundle does; no-opt-in
 	}
 })
 
+test('read-only bundles exclude the unused table hierarchy and forwarding registration', () => {
+	for (const file of ['dist/bundle.js', 'dist/bundle-cud-oops.js']) {
+		const code = readFileSync(file, 'utf8')
+		for (const marker of ['ATableBase', 'AQueryTable', 'installForwardingStubs'])
+			assert.ok(!code.includes(marker), `${file} retains unused ${marker}`)
+	}
+})
+
 test('bundles stay under the ratcheted size ceilings', () => {
 	for (const file of [...BUNDLES, ...CUD_BUNDLES, ...OOPS_BUNDLES]) {
 		const code = readFileSync(file, 'utf8')
