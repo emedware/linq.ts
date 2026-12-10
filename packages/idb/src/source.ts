@@ -589,7 +589,8 @@ export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 	}
 	groupBy<Key extends LxValue, Result>(
 		keySelector: (entry: Entry) => Key,
-		resultSelector: (key: Key, entries: SyncQueryable<Entry>) => Result
+		resultSelector: (key: Key, entries: SyncQueryable<Entry>) => Result,
+		having?: (key: Key, entries: SyncQueryable<Entry>) => boolean
 	): Queryable<Result> {
 		return this.cloneAs<Result>([
 			...this.ops,
@@ -597,6 +598,9 @@ export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 				kind: 'groupBy',
 				key: keySelector as (row: never) => unknown,
 				result: resultSelector as unknown as (k: never, g: SyncQueryable<never>) => unknown,
+				having: having
+					? (freezeLambda(having, this.bindings) as (k: never, g: SyncQueryable<never>) => boolean)
+					: undefined,
 			},
 		])
 	}

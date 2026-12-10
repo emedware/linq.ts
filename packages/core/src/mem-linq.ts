@@ -770,11 +770,11 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 		resultSelector: (key: Key, entries: SyncQueryable<Entry>) => Result,
 		having?: (key: Key, entries: SyncQueryable<Entry>) => boolean
 	): SyncQueryable<Result> {
-		const upstream = this.execute()
+		const filter = having ? freezeLambda(having, this.bindings) : undefined
 		const self = this
 		function* grouped(): Generator<Result> {
 			const groups = new Map<string, { key: Key; entries: Entry[] }>()
-			for (const entry of upstream) {
+			for (const entry of self.execute()) {
 				const key = keySelector(entry)
 				const h = stableKey(key)
 				const g = groups.get(h) ?? { key, entries: [] as Entry[] }
@@ -783,10 +783,15 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 			}
 			for (const { key, entries } of groups.values()) {
 				const group = new DirectQueryable<Entry>(entries, [], self.owner, self.bindings)
-				if (!having || having(key, group)) yield resultSelector(key, group)
+				if (!filter || filter(key, group)) yield resultSelector(key, group)
 			}
 		}
-		return new DirectQueryable<Result>(grouped(), [], this.owner, this.bindings)
+		return new DirectQueryable<Result>(
+			{ [Symbol.iterator]: grouped },
+			[],
+			this.owner,
+			this.bindings
+		)
 	}
 	aggregateBy<Key, Acc>(
 		keySelector: (entry: Entry) => Key,

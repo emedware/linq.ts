@@ -45,6 +45,7 @@ export type PipelineOp =
 			kind: 'groupBy'
 			key: (row: never) => unknown
 			result: (k: never, g: SyncQueryable<never>) => unknown
+			having?: (key: never, group: SyncQueryable<never>) => boolean
 	  }
 	| {
 			kind: 'aggregateBy'
@@ -171,12 +172,14 @@ export const pipelineHandlers: Record<PipelineOp['kind'], PipelineHandler> = {
 			sync as unknown as {
 				groupBy(
 					k: (r: unknown) => unknown,
-					r: (k: unknown, g: SyncQueryable<unknown>) => unknown
+					r: (k: unknown, g: SyncQueryable<unknown>) => unknown,
+					h?: (k: unknown, g: SyncQueryable<unknown>) => boolean
 				): SyncQueryable<unknown>
 			}
 		).groupBy(
 			op.key as (r: unknown) => unknown,
-			op.result as (k: unknown, g: SyncQueryable<unknown>) => unknown
+			op.result as (k: unknown, g: SyncQueryable<unknown>) => unknown,
+			op.having as ((k: unknown, g: SyncQueryable<unknown>) => boolean) | undefined
 		),
 	aggregateBy: (sync, op) =>
 		(

@@ -256,14 +256,18 @@ describe('lq comprehension (Array)', () => {
 			[...rows].sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1))
 		expect(sort(await q.toArray())).to.deep.equal(sort(expected))
 	})
-	it('where after group into rejects aggregate filters (needs HAVING)', async () => {
-		let err: unknown = null
-		try {
-			await lq`from u in ${users} group u by u.deptId into g where g.count() > 1 select { dept: g.key }`.toArray()
-		} catch (e) {
-			err = e
-		}
-		expect((err as Error).message).to.match(/supports only the group key/)
+	it('where after group into filters aggregates like select-first', async () => {
+		const actual = await lq<{
+			dept: number
+			n: number
+		}>`from u in ${users} group u by u.deptId into g where g.count() > 1 select { dept: g.key, n: g.count() }`.toArray()
+		const expected = await lq<{
+			dept: number
+			n: number
+		}>`from u in ${users} group u by u.deptId into g select { dept: g.key, n: g.count() }`
+			.where((g) => g.n > 1)
+			.toArray()
+		expect(actual).to.deep.equal(expected)
 	})
 	it('join after select into re-keys on the continuation', async () => {
 		const q = lq<string>`from u in ${users} select u into a join d in ${depts} on a.deptId equals d.id select d.name`

@@ -34,6 +34,14 @@
 
 <Code snippet={codeHtml['lq-plugin']} />
 
+<p class="py-4 opacity-80">
+	Compile mode supports <code>where</code> after <code>group … into g</code>:
+	key-only filters emit before <code>groupBy</code>, while aggregate and mixed
+	filters emit its HAVING predicate. This includes <code>where g.count() &gt; 1</code>,
+	with runtime-identical results on memory and Knex and one SQL statement.
+	Both forms also pass <code>validate-only</code> mode.
+</p>
+
 <h2 class="text-2xl font-bold mt-6">Global <code>lq</code> (no runtime import)</h2>
 <p class="py-4 opacity-80">
 	Fully compiled output references only method calls plus <code>@linq.ts/lq/emit</code> helpers (for

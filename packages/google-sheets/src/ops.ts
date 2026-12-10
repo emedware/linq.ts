@@ -45,6 +45,7 @@ export type SheetsOp =
 			kind: 'groupBy'
 			key: (row: never) => unknown
 			result: (k: never, g: SyncQueryable<never>) => unknown
+			having?: (key: never, group: SyncQueryable<never>) => boolean
 	  }
 	| {
 			kind: 'aggregateBy'

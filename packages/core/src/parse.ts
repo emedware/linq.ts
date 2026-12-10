@@ -345,6 +345,63 @@ export function parseGroupResult<Entry, Key, Result>(
 	return new DbObject<Result>(properties as AnalyzedObject<Result>)
 }
 
+/** Parse a HAVING predicate in the same key/aggregate scope as a group projection. */
+export function parseGroupPredicate<Entry, Key>(
+	predicate: (key: Key, entries: SyncQueryable<Entry>) => boolean,
+	bindings: Bindings = {}
+): DbValue {
+	const ast = parse(`(${predicate.toString()})`, { ecmaVersion: 2020 })
+	const fn = (ast.body[0] as any).expression
+	if (
+		!['ArrowFunctionExpression', 'FunctionExpression'].includes(fn.type) ||
+		fn.params.length !== 2 ||
+		fn.params.some((p: any) => p.type !== 'Identifier')
+	) {
+		throw new Error('HAVING requires exactly two identifier parameters: key and entries')
+	}
+	const body =
+		fn.body.type === 'BlockStatement'
+			? fn.body.body.find((n: any) => n.type === 'ReturnStatement')?.argument
+			: fn.body
+	if (!body) throw new Error('HAVING requires a predicate expression')
+	const groupName = fn.params[1].name
+	const validate = (node: any): void => {
+		if (!node || typeof node !== 'object') return
+		if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression') {
+			let root = node.callee.object
+			while (root.type === 'CallExpression' && root.callee.type === 'MemberExpression')
+				root = root.callee.object
+			if (
+				root.type === 'Identifier' &&
+				root.name === groupName &&
+				!['where', 'count', 'sum', 'avg', 'min', 'max'].includes(node.callee.property.name)
+			) {
+				throw new Error(
+					`Unsupported HAVING group member '${node.callee.property.name}': use key or count/sum/avg/min/max`
+				)
+			}
+		}
+		for (const value of Object.values(node)) {
+			if (Array.isArray(value)) value.forEach(validate)
+			else if (value && typeof value === 'object') validate(value)
+		}
+	}
+	validate(body)
+	return toDbValue(
+		parseExpression(
+			body,
+			withBindingsScope(
+				{
+					[fn.params[0].name]: new DbVariable('__key', {}),
+					[fn.params[1].name]: new DbVariable('__items', {}),
+				},
+				bindings
+			)
+		),
+		{}
+	)
+}
+
 /**
  * Compile a group-join projection: `parseGroupJoinResult((o, g) => ({ … }))`.
  * The outer param maps to `__outer.*`, the group param to the `__items` sentinel

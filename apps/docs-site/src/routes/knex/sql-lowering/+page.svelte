@@ -25,6 +25,19 @@ import { codeHtml } from '#lib/snippets.gen.js'
 </p>
 
 <Code snippet={codeHtml['core-filter-sql']} />
+<h2 class="text-2xl font-bold mt-8">Filtering groups with HAVING</h2>
+<p class="py-2 opacity-80 text-sm">
+	<code>groupBy(keySelector, resultSelector, having)</code> accepts an optional
+	<code>(key, entries) =&gt; boolean</code> predicate. For example,
+	<code>(key, entries) =&gt; entries.count() &gt; 1</code> keeps groups with multiple members.
+	The predicate can combine the key with <code>count / sum / avg / min / max</code>,
+	including filtered aggregates. Knex emits <code>GROUP BY … HAVING …</code> in one
+	parameterized statement, reusing the aggregate expressions rather than requiring projected aliases.
+	Memory, sync, IndexedDB, and Sheets evaluate the same filter over groups before projection.
+	A regular <code>where()</code> after grouping still addresses the projected row;
+	use the third argument for SQL HAVING semantics.
+</p>
+
 <DocsNav
 	next={{ href: '/knex/streaming', label: 'Streaming' }}
 	related={[{ href: '/core/joins', label: 'Joins' }, { href: '/core/filtering', label: 'Filtering' }]}

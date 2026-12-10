@@ -35,6 +35,7 @@ import {
 	parseBinaryObject,
 	parseBinaryPredicate,
 	parseGroupJoinResult,
+	parseGroupPredicate,
 	parseGroupResult,
 	parseJoinResult,
 	parseObject,
@@ -1207,7 +1208,8 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 	}
 	groupBy<Key extends LxValue, Result>(
 		keySelector: (entry: Entry) => Key,
-		resultSelector: (key: Key, entries: SyncQueryable<Entry>) => Result
+		resultSelector: (key: Key, entries: SyncQueryable<Entry>) => Result,
+		having?: (key: Key, entries: SyncQueryable<Entry>) => boolean
 	): Queryable<Result> {
 		// The grouped builder selects aggregates, not `table.*`: any later
 		// operator (join/set-op/aggregate/probe) sees a composed builder, so
@@ -1216,7 +1218,8 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		return this.cloneWith(
 			toKnexGroupBy(
 				parseValue(keySelector, this.state.bindings),
-				parseGroupResult<Entry, Key, Result>(resultSelector, this.state.bindings)
+				parseGroupResult<Entry, Key, Result>(resultSelector, this.state.bindings),
+				having ? parseGroupPredicate(having, this.state.bindings) : undefined
 			)
 		) as unknown as KnexQueryable<Result>
 	}

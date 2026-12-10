@@ -43,6 +43,7 @@ export type IdbOp =
 			kind: 'groupBy'
 			key: (row: never) => unknown
 			result: (key: never, group: SyncQueryable<never>) => unknown
+			having?: (key: never, group: SyncQueryable<never>) => boolean
 	  }
 	| {
 			kind: 'aggregateBy'

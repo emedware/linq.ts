@@ -91,12 +91,11 @@ describe('lq-build-plugin', () => {
 		expect(await fn({ ...lqEmitRead, from }, users)).to.deep.equal(['b'])
 	})
 	it('compile mode throws a verbose error (no silent fallback) when not statically analyzable', () => {
-		// `where` after a `group ... into` is valid (runtime key-pushdown)
-		// but uncompilable: validation passes, compile throws WHY instead of
-		// leaving the runtime tag as-is.
+		// Scalar-into joins still require runtime key rebasing: validation
+		// passes, but compile must explain the unsupported lowering.
 		const plugin = lqPlugin({ mode: 'compile' })
 		const src = lqFile(
-			'from u in ${users} group u by u.deptId into g where g.key > 1 select { dept: g.key, n: g.count() }'
+			'from u in ${users} select u.deptId into a join d in ${depts} on a equals d.id select { dept: d.name }'
 		)
 		expect(validateSource(src, 'f.ts')).to.deep.equal([])
 		expect(() => (plugin.transform as (c: string, id: string) => unknown)(src, 'f.ts')).to.throw(

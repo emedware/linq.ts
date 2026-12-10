@@ -33,6 +33,7 @@ import {
 	parseBinaryObject,
 	parseBinaryPredicate,
 	parseGroupJoinResult,
+	parseGroupPredicate,
 	parseGroupResult,
 	parseJoinResult,
 	parseObject,
@@ -138,10 +139,18 @@ function collectIdents(fragment: string): string[] {
 	try {
 		const ast = parse(`(${fragment})`, { ecmaVersion: 2020 })
 		const out = new Set<string>()
-		const walk = (node: unknown, parent: unknown): void => {
+		const walk = (node: unknown, parent: unknown, bound = new Set<string>()): void => {
 			if (node === null || typeof node !== 'object') return
 			const n = node as Record<string, unknown>
 			const p = parent as Record<string, unknown> | null
+			if (n.type === 'ArrowFunctionExpression' || n.type === 'FunctionExpression') {
+				const locals = new Set(bound)
+				for (const param of n.params as { type: string; name: string }[]) {
+					if (param.type === 'Identifier') locals.add(param.name)
+				}
+				walk(n.body, node, locals)
+				return
+			}
 			if (n.type === 'Identifier') {
 				// Skip non-computed member properties (`u.age` → only `u` is a variable).
 				const isMemberProp =
@@ -154,12 +163,12 @@ function collectIdents(fragment: string): string[] {
 					p.type === 'Property' &&
 					(p.key as unknown) === node &&
 					(p.computed as unknown) !== true
-				if (!isMemberProp && !isObjKey) out.add(n.name as string)
+				if (!isMemberProp && !isObjKey && !bound.has(n.name as string)) out.add(n.name as string)
 			}
 			for (const v of Object.values(n)) {
 				if (Array.isArray(v)) {
-					for (const x of v) walk(x, node)
-				} else if (v !== null && typeof v === 'object') walk(v, node)
+					for (const x of v) walk(x, node, bound)
+				} else if (v !== null && typeof v === 'object') walk(v, node, bound)
 			}
 		}
 		walk(ast, null)
@@ -2297,14 +2306,6 @@ function analyzeStructureInner(
 		}
 		if (kind === 'where') {
 			if (selectSeen || !parseable(expandLets(frag, lets))) return null
-			// `where` after `group ... into` is runtime-only (key-pushdown):
-			// fall back to the runtime tag. `where` after `select ... into`
-			// emits as a chained call on the into scope.
-			if (groupIntoPending)
-				return reject(
-					`\`where\` after \`group ... into\` keeps runtime-only key-pushdown semantics — ` +
-						`project with \`select\` first`
-				)
 			ops.push({ type: 'where', text: frag })
 			continue
 		}
@@ -2855,13 +2856,26 @@ export function emitMethodCalls(
 		leftOp?: Extract<LqEmitOp, { type: 'leftJoin' }>
 	}
 	let joinStash: EmitJoinStash | null = null
-	const groupKeys: { keyFrag: string; scopeVar: string; intoVar: string | null }[] = []
+	const groupKeys: {
+		keyFrag: string
+		scopeVar: string
+		intoVar: string | null
+		having: string[]
+	}[] = []
 	const clauses = parseLqBody(markedBody, exprs.length).clauses
 	for (let k = 0; k < analysis.ops.length; k++) {
 		const op = analysis.ops[k]
 		const clauseText = op.type === 'select' ? op.selectFrag : clauses[k + 1].text.trim()
 		if (op.type === 'let') continue
 		if (op.type === 'where') {
+			const group = groupKeys[groupKeys.length - 1]
+			if (group?.intoVar && scope[0] === group.intoVar) {
+				const predicate = splice(op.text ?? clauseText)
+				const keyOnly = rewriteGroupKeyRef(predicate, group.intoVar, group.keyFrag)
+				if (keyOnly !== null) parts.push(`.where((${group.scopeVar}) => (${keyOnly}))`)
+				else group.having.push(rewriteGroupFragment(predicate, group.intoVar))
+				continue
+			}
 			parts.push(`.where((${scope[0]}) => (${splice(op.text ?? clauseText)}))`)
 			continue
 		}
@@ -2932,7 +2946,7 @@ export function emitMethodCalls(
 		}
 		if (op.type === 'group') {
 			const keyFrag = splice(op.key)
-			groupKeys.push({ keyFrag, scopeVar: scope[0], intoVar: op.intoVar })
+			groupKeys.push({ keyFrag, scopeVar: scope[0], intoVar: op.intoVar, having: [] })
 			if (op.intoVar) {
 				scope = [op.intoVar]
 			} else {
@@ -2962,7 +2976,7 @@ export function emitMethodCalls(
 				const alias = pendingGroup.intoVar ?? pendingGroup.scopeVar
 				const rewritten = rewriteGroupAlias(sel, alias)
 				parts.push(
-					`.groupBy((${pendingGroup.scopeVar}) => (${gk.keyFrag}), (key, entries) => (${rewritten}))`
+					`.groupBy((${pendingGroup.scopeVar}) => (${gk.keyFrag}), (key, entries) => (${rewritten})${gk.having.length ? `, (key, entries) => (${gk.having.map((p) => `(${p})`).join(' && ')})` : ''})`
 				)
 				scope = ['__grouprow']
 				continue
@@ -3180,14 +3194,26 @@ function executeOps(
 				}
 				const expanded = applyLets(rawFrag, activeLets)
 				const rewritten = rewriteGroupKeyRef(expanded, gk.alias, gk.key)
-				if (rewritten === null)
-					fail(
+				if (rewritten === null) {
+					const predicate = rewriteGroupFragment(expanded, gk.alias)
+					checkIdents(
+						predicate,
+						new Set(['key', 'entries']),
+						new Map(),
+						new Set(),
 						clauseIndex,
-						'where',
-						text,
-						'`where` after `group ... into` supports only the group key (e.g. where g.key > 0) — ' +
-							'aggregates (g.count()) need HAVING: project with `select` first, or materialize with toArray()'
+						'where'
 					)
+					try {
+						parseGroupPredicate(makeLambda(['key', 'entries'], predicate) as never)
+					} catch (e) {
+						throw wrapParseError(e, clauseIndex, 'where', text)
+					}
+					const predicates = (groupOp.__having as string[] | undefined) ?? []
+					predicates.push(predicate)
+					groupOp.__having = predicates
+					continue
+				}
 				const pair = carriedPairFor(ops, op)
 				const scoped = pair ? rewritePairFragment(rewritten, pair.outer, pair.inner) : rewritten
 				checkIdents(
@@ -4075,7 +4101,13 @@ function applyGroupSelect(
 	try {
 		return (pending.current as Record<string, (...a: unknown[]) => unknown>).groupBy(
 			keyLambda as never,
-			selector as never
+			selector as never,
+			(groupOp.__having as string[] | undefined)?.length
+				? makeLambda(
+						['key', 'entries'],
+						(groupOp.__having as string[]).map((p) => `(${p})`).join(' && ')
+					)
+				: undefined
 		)
 	} catch (e) {
 		throw wrapParseError(e, clauseIndex, 'select', text)

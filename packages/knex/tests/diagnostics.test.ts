@@ -45,3 +45,21 @@ describe('query-language-parity: deferred diagnostics', () => {
 		expect(executedQueries).to.have.length(0)
 	})
 })
+
+describe('HAVING statement budget', () => {
+	it('emits GROUP BY and HAVING in one deferred statement', async () => {
+		clearQueries()
+		const q = provider.from<User>('users').groupBy(
+			(u) => u.department,
+			(key, entries) => ({ dept: key, n: entries.count() }),
+			(key, entries) => key === 'HR' && entries.count() > 1
+		) as KnexQueryable<{ dept: string; n: number }>
+		expect(q.toSQL()).to.deep.include({
+			sql: 'select `department` as `dept`, COUNT(*) as `n` from `users` group by `department` having (`department` = ? AND COUNT(*) > ?)',
+		})
+		expect(q.toSQL().bindings).to.deep.equal(['HR', 1])
+		expect(executedQueries).to.have.length(0)
+		expect(await q.toArray()).to.deep.equal([{ dept: 'HR', n: 2 }])
+		expect(executedQueries).to.have.length(1)
+	})
+})

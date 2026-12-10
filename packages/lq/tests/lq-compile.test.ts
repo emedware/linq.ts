@@ -318,12 +318,17 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 		expect(() => compileSource(src, 'f.ts')).to.throw(/DefaultIfEmpty.*into.*runtime-only/)
 	})
 
-	it('where after group into is a compile error (key-pushdown is runtime-only)', () => {
+	it('key-only where after group into compiles before grouping', async () => {
 		const src = lqFile(
 			'from u in ${users} group u by u.deptId into g where g.key > 1 select { dept: g.key, n: g.count() }'
 		)
 		expect(validateSource(src, 'f.ts')).to.deep.equal([])
-		expect(() => compileSource(src, 'f.ts')).to.throw(/where.*group.*into.*runtime-only/)
+		const [compiled] = compileSource(src, 'f.ts')
+		expect(compiled.code.indexOf('.where(')).to.be.lessThan(compiled.code.indexOf('.groupBy('))
+		expect(await runCompiled(compiled.code, { users })).to.deep.equal([
+			{ dept: 2, n: 1 },
+			{ dept: 99, n: 1 },
+		])
 	})
 
 	it('receiver shorthand compiles to the ordinary object emission', async () => {

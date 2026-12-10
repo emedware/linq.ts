@@ -1,4 +1,5 @@
 import { expect } from 'chai'
+import lq from '../../lq/src/index'
 import { GoogleSheetsStore } from '../src/provider'
 import { FakeSheetsTransport } from './fake-transport'
 
@@ -99,5 +100,25 @@ describe('sheets deferred queries', () => {
 		await provider.from('Users').toArray()
 		await provider.from('Users').toArray()
 		expect(t.log.filter((e) => e.op === 'readGridValues')).to.have.length(2)
+	})
+})
+
+describe('Sheets HAVING', () => {
+	it('filters groups client-side through method and LQ surfaces', async () => {
+		const { provider } = makeProvider()
+		const users = provider.from<{ dept: string; age: number }>('Users')
+		const expected = [{ dept: 'HR', n: 2 }]
+		expect(
+			await users
+				.groupBy(
+					(u) => u.dept,
+					(key, entries) => ({ dept: key, n: entries.count() }),
+					(key, entries) => key === 'HR' && entries.count() > 1
+				)
+				.toArray()
+		).to.deep.equal(expected)
+		expect(
+			await lq`from u in ${users} group u by u.dept into g where g.count() > 1 select { dept: g.key, n: g.count() }`.toArray()
+		).to.deep.equal(expected)
 	})
 })

@@ -56,8 +56,9 @@ export interface SqlExpr {
  * `__outer.col` resolves against `outerAlias`, `__inner.col` against `innerAlias`.
  */
 export interface KnexScope {
-	outerAlias: string
-	innerAlias: string
+	outerAlias?: string
+	innerAlias?: string
+	groupKey?: SqlExpr
 }
 
 function boolMarker(value: boolean): string {
@@ -123,6 +124,10 @@ export function toKnexExpr(
 	scope?: KnexScope
 ): SqlExpr {
 	if (node instanceof DbVariable) {
+		if (scope?.groupKey && node.name === '__key') return scope.groupKey
+		if (scope?.groupKey && node.name.startsWith('__')) {
+			throw new Error(`Unsupported HAVING group reference '${node.name}'`)
+		}
 		// Inside join projections/keys, `__outer.col` / `__inner.col`
 		// qualify the column with the table alias so `inner join ... as j1`
 		// doesn't produce ambiguous column references.
@@ -151,6 +156,10 @@ export function toKnexExpr(
 	if (node instanceof DbOperator) {
 		const op = node.operator
 		const operands = node.operands
+		if (scope?.groupKey) {
+			const aggregate = lowerGroupAggregate(node)
+			if (aggregate) return aggregate
+		}
 
 		// --- comparison: =, !=, <, >, <=, >= (incl. column-vs-column, null) ---
 		if (isComparisonOperator(op)) {
@@ -835,7 +844,8 @@ SQLite	json_group_array()	3.38.0 (Feb 2022)	Very recent addition! Not in many Li
 */
 export function toKnexGroupBy<_Input, _Key, Result extends object>(
 	keySelector: DbValue,
-	resultSelector: DbObject<Result>
+	resultSelector: DbObject<Result>,
+	having?: DbValue
 ): (query: Knex.QueryBuilder) => Knex.QueryBuilder {
 	return (query) => {
 		// The key may be a column or an expression (`Math.floor(age/10)*10`);
@@ -905,6 +915,10 @@ export function toKnexGroupBy<_Input, _Key, Result extends object>(
 			keyColumn !== null
 				? query.groupBy(keyColumn)
 				: query.groupByRaw(keyExpr.text, keyExpr.bindings as string[])
+		if (having) {
+			const predicate = toKnexExpr(having, true, { groupKey: keyExpr })
+			grouped.havingRaw(predicate.text, predicate.bindings)
+		}
 		return grouped.select(knexRaw(query.client, selects.join(', '), bindings))
 	}
 }
@@ -918,7 +932,7 @@ export function toKnexGroupBy<_Input, _Key, Result extends object>(
  * @returns aliased aggregate SQL (`… as ??`), or `null` when `operator` is not an aggregate
  * @throws when the arity is wrong (e.g. arg-less `__sum`)
  */
-export function lowerGroupAggregate(value: DbOperator<string>, alias: string): SqlExpr | null {
+export function lowerGroupAggregate(value: DbOperator<string>, alias?: string): SqlExpr | null {
 	const op = value.operator
 	const sqlAgg: Record<string, string> = {
 		__count: 'COUNT',
@@ -936,7 +950,10 @@ export function lowerGroupAggregate(value: DbOperator<string>, alias: string): S
 	if (op === '__count' && value.operands.length === 0) {
 		const arg = filterExprs.length > 0 ? combineFilterConds(filterExprs) : null
 		const text = arg ? `COUNT(CASE WHEN ${arg.text} THEN 1 END)` : 'COUNT(*)'
-		return { text: `${text} as ??`, bindings: [...(arg?.bindings ?? []), alias] }
+		return {
+			text: alias === undefined ? text : `${text} as ??`,
+			bindings: [...(arg?.bindings ?? []), ...(alias === undefined ? [] : [alias])],
+		}
 	}
 	if (value.operands.length !== 1) {
 		throw new Error(`Group aggregate '${op}' requires exactly one selector argument`)
@@ -945,8 +962,12 @@ export function lowerGroupAggregate(value: DbOperator<string>, alias: string): S
 	const arg = filterExprs.length > 0 ? combineFilterConds(filterExprs) : null
 	const target = arg ? `CASE WHEN ${arg.text} THEN ${inner.text} END` : inner.text
 	return {
-		text: `${fn}(${target}) as ??`,
-		bindings: [...(arg?.bindings ?? []), ...inner.bindings, alias],
+		text: `${fn}(${target})${alias === undefined ? '' : ' as ??'}`,
+		bindings: [
+			...(arg?.bindings ?? []),
+			...inner.bindings,
+			...(alias === undefined ? [] : [alias]),
+		],
 	}
 }
 

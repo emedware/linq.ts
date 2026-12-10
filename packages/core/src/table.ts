@@ -298,7 +298,8 @@ export abstract class AQueryTable<Entry, Handle, Async extends boolean = true> e
 	) => SameFlavor<Async, R>
 	declare groupBy: <K extends LxValue, R>(
 		k: (e: Entry) => K,
-		r: (key: K, es: SyncQueryable<Entry>) => R
+		r: (key: K, es: SyncQueryable<Entry>) => R,
+		having?: (key: K, es: SyncQueryable<Entry>) => boolean
 	) => SameFlavor<Async, R>
 	declare selectMany: <Output>(
 		selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
