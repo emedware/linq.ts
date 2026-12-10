@@ -1,9 +1,10 @@
 /**
  * `+mem-cud` write variant: one compiled sync `lq` insert of even numbers
  * from a source `Set<number>` into a target `Set<number>` via
- * `@linq.ts/core/sync`, then display the result. The hand-written
- * side-effect import restores the sync write runner; `emit-sync` already
- * imports `SyncWriteOnlyQueryable` directly, so no plugin splice is needed.
+ * `@linq.ts/core/sync`, then display the result. Kept for historical
+ * comparison with the insert-only (`main-insert.ts`) narrow bundle: the
+ * full-umbrella shape covers every write family, so `main-insert.ts` (with
+ * the compiler-injected `mem-insert` import only) is the narrow target.
  * The bundle keeps the pre-split full-sync ceilings.
  *
  * NOTE: the write target MUST be wrapped with sync `from(...)` — tables
@@ -14,6 +15,8 @@
  * object-literal rule (`select { … }`). Kind mismatch (scalar rows into an
  * object table) throws at execution, same as the runtime tag.
  */
+
+import '@linq.ts/core/mem'
 
 const source = new Set([1, 2, 3, 4, 5, 6, 7, 8])
 const target = new Set<number>()
@@ -26,7 +29,3 @@ inserted.count()
 // Fixture entry point: display the result (biome: intentional console).
 // biome-ignore lint/suspicious/noConsole: fixture prints its benchmark result
 console.log(lq`from n in ${target} orderby n select n`.toArray().join(','))
-
-// Module marker: keeps this entry's top-level `const source` out of the
-// shared global script scope so `main.ts` can declare its own.
-export {}

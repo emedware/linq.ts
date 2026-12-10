@@ -1,7 +1,12 @@
 import { from, mem, writeOptions } from '@linq.ts/core'
-import '@linq.ts/core/mem-cud'
+import '@linq.ts/core/mem-delete'
+import '@linq.ts/core/mem-insert'
+import '@linq.ts/core/mem-merge'
+import '@linq.ts/core/mem-transaction'
+import '@linq.ts/core/mem-update'
 import { expect } from 'chai'
 import lq from '../src/index'
+import '@linq.ts/core/mem-order'
 
 const users = [
 	{ id: 1, name: 'Alice', age: 25, dept: 'HR' },

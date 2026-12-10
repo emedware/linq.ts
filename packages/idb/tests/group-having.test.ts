@@ -1,6 +1,7 @@
 import './setup'
 import { expect } from 'chai'
 import lq from '../../lq/src/index'
+import '@linq.ts/core/mem-group'
 import { makeProvider, seed, type User } from './helpers'
 
 describe('IDB HAVING', () => {

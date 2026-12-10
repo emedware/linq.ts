@@ -1,3 +1,4 @@
+import '../src/mem-group'
 import { expect } from 'chai'
 import { from } from '../src'
 import { from as fromSync } from '../src/sync'

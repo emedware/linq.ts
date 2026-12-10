@@ -12,12 +12,21 @@
  *
  * Never imported by the runtime entry (`index.ts`) — enforced by the
  * import-boundary test.
+ *
+ * Build-time validation executes templates against stub values through the
+ * SAME dispatch as the runtime tag, so the plugin installs every memory
+ * feature in its own process (idempotent, node-only — never bundled into
+ * application output). Application output carries only the static bare
+ * imports the `compile` transform injects per template.
  */
+import '@linq.ts/core/mem'
+import type { MemFeatureId } from '@linq.ts/core'
 import { type AExecutor, type AStore, ATable, MemStore } from '@linq.ts/core'
 import {
 	type AnalyzeOptions,
 	analyzeStructure,
 	analyzeWriteStructure,
+	collectEmitFeatures,
 	desugar,
 	emitMethodCalls,
 	emitWriteCall,
@@ -64,6 +73,12 @@ export interface LqCompiledTemplate {
 	map: { version: 3; sources: string[]; mappings: string }
 	/** True when the emission is a parser-free `lq/emit` write call (needs the helper import). */
 	write: boolean
+	/**
+	 * Sync memory features required by this template's lowering (empty for
+	 * base-only reads). Unioned + deduped by the plugin into static bare
+	 * `import '@linq.ts/core/mem-*'` statements for `flavor: 'sync'` only.
+	 */
+	features: MemFeatureId[]
 }
 
 export interface LqTemplateDiagnostic {
@@ -344,7 +359,13 @@ function analysisPlaceholders(analysis: LqAnalysis, count: number): unknown[] {
 /** Compile every statically analyzable template in `source`. Write emissions
  * reference the `lq/emit` helpers, so the transform splices that import.
  * Invalid templates are skipped (validation already failed the build);
- * valid-but-uncompilable templates throw the verbose compile diagnostic. */
+ * valid-but-uncompilable templates throw the verbose compile diagnostic.
+ *
+ * Each entry carries the sync memory features its lowering requires
+ * (`features`; empty for base-only reads). The plugin injects those as
+ * static bare imports for `flavor: 'sync'` only — async compilation never
+ * gains memory imports (provider-neutral by design).
+ */
 export function compileSource(
 	source: string,
 	id: string,
@@ -361,20 +382,47 @@ export function compileSource(
 		const single = `${tag}${BT}${t.body}${BT}`
 		if (validateSource(single, id, tag).length > 0) continue
 		const chain = compileBody(t.body, options)
-		const { marked } = markSourcePlaceholders(t.body)
-		const head = parseLqBody(marked, 0).clauses[0]
-		const write =
-			head !== undefined &&
-			(head.kind === 'update' || head.kind === 'delete' || head.kind === 'insert')
 		out.push({
 			start: t.start,
 			end: t.end,
 			code: chain,
 			map: { version: 3, sources: [id], mappings: '' },
-			write,
+			write: isWriteTemplate(t.body),
+			features: featuresOfTemplate(t.body),
 		})
 	}
 	return out
+}
+
+/**
+ * Whether a template body is a write template (operation-first head).
+ * Re-parses the marked head — the same discriminator the compiler uses —
+ * not a keyword scan of the generated code.
+ */
+function isWriteTemplate(body: string): boolean {
+	const { marked } = markSourcePlaceholders(body)
+	const head = parseLqBody(marked, 0).clauses[0]
+	return (
+		head !== undefined &&
+		(head.kind === 'update' || head.kind === 'delete' || head.kind === 'insert')
+	)
+}
+
+/**
+ * Required sync memory features for one template, derived from its lowered
+ * operations (not generated strings, not keywords): read ops via
+ * `analyzeStructure().features`, write kinds via
+ * `analyzeWriteStructure().features`. Returns `[]` for anything outside the
+ * supported slice (should not happen post-validation — compileBody would
+ * have thrown — but an empty union is the safe fallback).
+ */
+function featuresOfTemplate(body: string): MemFeatureId[] {
+	const { marked, count } = markSourcePlaceholders(body)
+	const writeAnalysis = analyzeWriteStructure(marked, count)
+	if (writeAnalysis) return [...writeAnalysis.features]
+	const analysis = analyzeStructure(marked, count)
+	if (analysis) return [...analysis.features]
+	return collectEmitFeatures([])
 }
 
 /** Minimal unplugin-compatible factory (works with vite/rollup/webpack/esbuild). */
@@ -420,6 +468,31 @@ export function lqPlugin(options: LqPluginOptions = {}): {
 						? result.slice(0, anchor[0].length) + stmt + result.slice(anchor[0].length)
 						: stmt + result
 				}
+				if (sync) {
+					// Feature imports: union required features across all
+					// templates in this file, deduplicated in first-use order,
+					// skipping bare imports the application already wrote.
+					// Static bare imports (`import '@linq...'` with no
+					// bindings) keep tree-shaking + side-effect retention.
+					// Async never injects (provider-neutral); neither flavor
+					// auto-imports the full `mem` umbrella.
+					const union: MemFeatureId[] = []
+					for (const c of compiled) {
+						for (const feature of c.features) {
+							if (!union.includes(feature)) union.push(feature)
+						}
+					}
+					const missing = union.filter(
+						(feature) => !hasBareImport(result, `@linq.ts/core/${feature}`)
+					)
+					if (missing.length > 0) {
+						const stmts = missing.map((f) => `import '@linq.ts/core/${f}';\n`).join('')
+						const anchor = result.match(/^\s*import[^\n]*\n/)
+						result = anchor
+							? result.slice(0, anchor[0].length) + stmts + result.slice(anchor[0].length)
+							: stmts + result
+					}
+				}
 				return { code: result, map: compiled[0].map }
 			}
 			return null
@@ -428,5 +501,16 @@ export function lqPlugin(options: LqPluginOptions = {}): {
 }
 
 const NL2 = String.fromCharCode(10)
+
+/**
+ * Whether `source` already carries a bare side-effect import of `specifier`
+ * (`import 'specifier'` with no bindings, any quote style). Detects the
+ * existing-import case so injection never duplicates an application-written
+ * import; bound imports (`import x from '...'`) do not count.
+ */
+function hasBareImport(source: string, specifier: string): boolean {
+	const escaped = specifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+	return new RegExp(`^\\s*import\\s*['"]${escaped}['"]`, 'm').test(source)
+}
 
 export default lqPlugin

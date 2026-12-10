@@ -1,7 +1,7 @@
 // Transparent-join-across entry: `@linq.ts/core/join-across` (Tasks 2.2/3.1).
 //
 // Importing this module once (any file in the app) installs the cross-source
-// runner behind the module-level seam — the mem-cud precedent
+// runner behind the module-level seam — the (retired) monolithic precedent
 // (`sideEffects: false` + bare side-effect import keeps the default bundle
 // runner-free: this entry is never re-exported from `index`/`provide`).
 //

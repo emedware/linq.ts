@@ -8,6 +8,11 @@ import {
 	WRITE_ONLY_QUERYABLE,
 	WriteOnlyQueryable,
 } from '../src/write-only'
+import '../src/mem-order'
+import '../src/mem-set'
+import '../src/mem-join'
+import '../src/mem-sequence'
+import '../src/mem-merge'
 
 function makeCommand(count = 1, rows: { n: number }[] = [{ n: 1 }]) {
 	let runs = 0

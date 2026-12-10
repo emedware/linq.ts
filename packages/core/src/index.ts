@@ -25,9 +25,21 @@ export * from './join-spec'
 // transparent `join()` is the only execution path, configured with the
 // entry's `configureJoinAcross`. Import the subpath entry to enable it.
 export { MemStore, mem } from './mem'
-export type { SyncMemTable } from './mem-cud'
+export {
+	collectEmitFeatures,
+	featureForEmitOpKind,
+	featureForWriteKind,
+	featuresForEmitOpKind,
+	type LqEmitOpKind,
+	MEM_FEATURES,
+	MEM_UMBRELLA,
+	type MemFeatureId,
+	memFeatureSpecifier,
+	READ_OPERATION_FEATURE,
+	WRITE_COMMAND_FEATURE,
+} from './mem-features'
 export { DirectQueryable, empty, from, MemQueryable, range, repeat } from './mem-linq'
-export type { MemHandle, SyncMemTableShell } from './mem-sync'
+export type { MemHandle, SyncMemTable, SyncMemTableShell } from './mem-sync'
 export { SyncMemStore, scalarCollectionKind } from './mem-sync'
 export type { Await, SameFlavor } from './query'
 export {

@@ -1,5 +1,9 @@
 import { expect } from 'chai'
-import '../src/mem-cud'
+import '../src/mem-delete'
+import '../src/mem-insert'
+import '../src/mem-merge'
+import '../src/mem-transaction'
+import '../src/mem-update'
 import { MemStore } from '../src/mem'
 
 describe('mem deleteFrom', () => {

@@ -14,7 +14,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <h1 class="text-4xl font-bold mt-2">Joins</h1>
 <p class="py-4 opacity-80">
-	<code>join</code> accepts any iterable or query as its inner — no <code>from()</code> wrapping needed. The result selector shapes each matched pair; the same call lowers to a SQL <code>JOIN</code> on the knex provider. The default is an inner join — unmatched outers disappear. Pass <code>'left'</code> as the mode and the inner arrives as <code>Inner &#124; null</code>, so shape nullable fields explicitly (<code>(u, d) =&gt; (&#123; user: u.name, dept: d?.name ?? null &#125;)</code>).
+	<code>join</code> accepts any iterable or query as its inner — no <code>from()</code> wrapping needed. The result selector shapes each matched pair; the same call lowers to a SQL <code>JOIN</code> on the knex provider. The default is an inner join — unmatched outers disappear. Pass <code>'left'</code> as the mode and the inner arrives as <code>Inner &#124; null</code>, so shape nullable fields explicitly (<code>(u, d) =&gt; (&#123; user: u.name, dept: d?.name ?? null &#125;)</code>). In-memory joins need one additive side-effect import — <code>import '@linq.ts/core/mem-join'</code> — which installs the family for the whole app; without it the call throws naming the exact import before reading anything.
 </p>
 
 <Code snippet={codeHtml['core-join']} />

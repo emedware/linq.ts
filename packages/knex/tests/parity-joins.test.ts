@@ -1,3 +1,4 @@
+import '@linq.ts/core/mem-join'
 import { from as fromArray } from '@linq.ts/core'
 import { expect } from 'chai'
 import { arrayDepartments, arrayStaff, arrayUsers, sortRows } from './parity-fixture'

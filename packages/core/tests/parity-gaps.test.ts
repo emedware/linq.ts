@@ -1,5 +1,9 @@
 import { expect } from 'chai'
 import { from, InvalidOperationException } from '../src'
+import '../src/mem-order'
+import '../src/mem-group'
+import '../src/mem-aggregate'
+import '../src/mem-sequence'
 
 interface User {
 	id: number

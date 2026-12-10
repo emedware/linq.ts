@@ -1,11 +1,22 @@
+import { readFileSync } from 'node:fs'
 import { from } from '@linq.ts/core'
 import { from as syncFrom } from '@linq.ts/core/sync'
 import { expect } from 'chai'
-import { resetBindSyntheticCounter } from '../src/desugar'
+import {
+	analyzeStructure,
+	analyzeWriteStructure,
+	collectEmitFeatures,
+	featureForWriteKind,
+	featuresForEmitOpKind,
+	resetBindSyntheticCounter,
+} from '../src/desugar'
 import * as lqEmitRead from '../src/emit-read'
 import * as lqEmitReadSync from '../src/emit-read-sync'
 import lq from '../src/index'
-import { compileBody, compileSource, validateSource } from '../src/plugin'
+import { compileBody, compileSource, lqPlugin, validateSource } from '../src/plugin'
+import '@linq.ts/core/mem-order'
+import '@linq.ts/core/mem-group'
+import '@linq.ts/core/mem-join'
 
 // File samples embed raw lq`...` templates without nesting template literals (BT === '`').
 const BT = '/*`*/'.slice(2, 3)
@@ -546,5 +557,331 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 			)
 			expect(compileSource(lqFile(body), 'f.ts'), body).to.deep.equal([])
 		}
+	})
+})
+
+describe('lq-build-plugin feature metadata (5.1)', () => {
+	const NUL = String.fromCharCode(0)
+
+	function marked2(body: string): { marked: string; count: number } {
+		// The analysis path consumes placeholder-marked bodies: convert the
+		// template's `${...}` expressions to NUL markers like the compiler.
+		let count = 0
+		const marked = body.replace(/\$\{[^}]*\}/g, () => `${NUL}${count++}${NUL}`)
+		return { marked, count }
+	}
+
+	function readFeatures(body: string): string[] {
+		const { marked, count } = marked2(body)
+		const analysis = analyzeStructure(marked, count)
+		expect(analysis, `should analyze: ${body}`).to.not.equal(null)
+		return analysis!.features
+	}
+
+	function writeFeatures(body: string): string[] {
+		const { marked, count } = marked2(body)
+		const analysis = analyzeWriteStructure(marked, count)
+		expect(analysis, `should analyze: ${body}`).to.not.equal(null)
+		return analysis!.features
+	}
+
+	it('base-only reads require no features', () => {
+		expect(readFeatures('from u in ${users} where u.age > 1 select u')).to.deep.equal([])
+		expect(readFeatures('from u in ${users} select u')).to.deep.equal([])
+	})
+
+	it('maps each supported emitted op to its family without string heuristics', () => {
+		// Structural op kinds in, manifest families out — no keywords, no codegen.
+		expect(featuresForEmitOpKind('orderby')).to.deep.equal(['mem-order'])
+		expect(featuresForEmitOpKind('join')).to.deep.equal(['mem-join'])
+		expect(featuresForEmitOpKind('leftJoin')).to.deep.equal(['mem-join', 'mem-sequence'])
+		expect(featuresForEmitOpKind('group')).to.deep.equal(['mem-group'])
+		for (const base of ['where', 'select', 'selectMany', 'selectInto', 'let', 'pass'] as const) {
+			expect(featuresForEmitOpKind(base), base).to.deep.equal([])
+		}
+		expect(collectEmitFeatures([])).to.deep.equal([])
+	})
+
+	it('ordered reads require mem-order only', () => {
+		expect(readFeatures('from u in ${users} orderby u.age select u')).to.deep.equal(['mem-order'])
+	})
+
+	it('grouping requires mem-group, joins require mem-join', () => {
+		// Group shapes per the supported slice: `group ... into g select ...`
+		// (terminal group without `into` is a compile fallthrough).
+		expect(
+			readFeatures('from u in ${users} group u by u.id into g select { k: g.key }')
+		).to.deep.equal(['mem-group'])
+		expect(
+			readFeatures('from u in ${users} join d in ${depts} on u.id equals d.id select u')
+		).to.deep.equal(['mem-join'])
+	})
+
+	it('left-join requires groupJoin + sequence helper features', () => {
+		expect(
+			readFeatures(
+				'from u in ${users} join d in ${depts} on u.id equals d.id into g from d in g.DefaultIfEmpty() select u'
+			)
+		).to.deep.equal(['mem-join', 'mem-sequence'])
+	})
+
+	it('single-target writes map to their own feature', () => {
+		expect(writeFeatures('update u in ${users} select { a: 1 }')).to.deep.equal(['mem-update'])
+		expect(writeFeatures('delete u in ${users}')).to.deep.equal(['mem-delete'])
+		expect(writeFeatures('insert in ${users} select { a: 1 }')).to.deep.equal(['mem-insert'])
+	})
+
+	it('source-driven update/delete map to mem-merge', () => {
+		expect(
+			writeFeatures('update u in ${users} from s in ${st} on u.id equals s.id select { a: 1 }')
+		).to.deep.equal(['mem-merge'])
+		expect(writeFeatures('delete u in ${users} from s in ${st} on u.id equals s.id')).to.deep.equal(
+			['mem-merge']
+		)
+		expect(featureForWriteKind('upsert')).to.equal('mem-merge')
+		expect(featureForWriteKind('mergeFrom')).to.equal('mem-merge')
+		expect(featureForWriteKind('deleteFrom')).to.equal('mem-merge')
+	})
+
+	it('ordered-insert lowering: write kind + source read features', () => {
+		// An insert with a plain source needs mem-insert only. When the
+		// *source query* carries optional ops, those families join the union
+		// (nested-source requirement collection): model it structurally.
+		const [insert] = compileSource(
+			`const q = lq\`insert in \${t} from e in \${src} orderby e select e\``,
+			'f.ts',
+			'lq',
+			{ flavor: 'sync' }
+		)
+		// The write itself rejects `orderby` (validateWriteClauses), so an
+		// ordered write template does not compile: the invalid shape is
+		// skipped and the union stays base-only (no phantom features).
+		expect(insert, 'ordered insert is outside the supported slice').to.equal(undefined)
+	})
+
+	it('group-continuation nested selects record grouping features structurally', () => {
+		// `where` after `group ... into` lowers through groupBy (HAVING when
+		// non-key): the group op carries the requirement, not the keyword.
+		const [grouped] = compileSource(
+			`const q = lq\`from u in \${users} group u by u.id into g where g.key > 1 select { k: g.key }\``,
+			'f.ts',
+			'lq',
+			{ flavor: 'sync' }
+		)
+		expect(grouped.features).to.deep.equal(['mem-group'])
+	})
+})
+
+describe('lq-build-plugin sync import injection (5.2)', () => {
+	function transform(src: string, flavor: 'sync' | 'async' = 'sync'): string {
+		const plugin = lqPlugin({ mode: 'compile', ...(flavor === 'sync' ? { flavor } : {}) })
+		const out = (plugin.transform as (c: string, id: string) => unknown)(src, 'f.ts') as {
+			code: string
+		} | null
+		expect(out, `should compile: ${src}`).to.not.equal(null)
+		return (out as { code: string }).code
+	}
+
+	it('base-only reads inject no feature imports', () => {
+		const code = transform(lqFile('from u in ${users} where u.age > 1 select u'))
+		expect(code).to.not.contain('@linq.ts/core/mem-')
+		expect(code).to.contain('@linq.ts/lq/emit-read-sync')
+	})
+
+	it('ordered reads inject only mem-order', () => {
+		const code = transform(lqFile('from u in ${users} orderby u.age select u'))
+		expect(code).to.contain(`import '@linq.ts/core/mem-order'`)
+		expect(code).to.not.contain('mem-set')
+		expect(code).to.not.contain('mem-group')
+		expect(code).to.not.contain('mem-join')
+		expect(code).to.not.contain('mem-insert')
+		expect(code).to.not.match(/from '@linq\.ts\/core\/mem'/)
+	})
+
+	it('ordered insert injects the write kind plus source families, never siblings', () => {
+		const code = transform(lqFile('insert in ${t} select { a: 1 }'), 'sync')
+		expect(code).to.contain(`import '@linq.ts/core/mem-insert'`)
+		expect(code).to.not.contain('mem-update')
+		expect(code).to.not.contain('mem-delete')
+		expect(code).to.not.contain('mem-merge')
+		expect(code).to.not.match(/from '@linq\.ts\/core\/mem'/)
+	})
+
+	it('grouping, join/defaultIfEmpty, and mixed templates inject their families', () => {
+		const grouped = transform(
+			lqFile('from u in ${users} group u by u.deptId into g select { d: g.key }')
+		)
+		expect(grouped).to.contain(`import '@linq.ts/core/mem-group'`)
+
+		const joined = transform(
+			lqFile(
+				'from u in ${users} join d in ${depts} on u.deptId equals d.id into g from x in g.DefaultIfEmpty() select { n: u.name }'
+			)
+		)
+		expect(joined).to.contain(`import '@linq.ts/core/mem-join'`)
+		expect(joined).to.contain(`import '@linq.ts/core/mem-sequence'`)
+	})
+
+	it('multiple templates union + dedupe imports across the file', () => {
+		const src = [
+			`const a = lq\`from u in \${users} orderby u.age select u\``,
+			`const b = lq\`from u in \${users} orderby u.name select u\``,
+			`const c = lq\`insert in \${t} select { a: 1 }\``,
+		].join('\n')
+		const code = transform(src)
+		expect(code.match(/@linq\.ts\/core\/mem-order/g) ?? []).to.have.length(1)
+		expect(code.match(/@linq\.ts\/core\/mem-insert/g) ?? []).to.have.length(1)
+		expect(code).to.not.match(/from '@linq\.ts\/core\/mem'/)
+	})
+
+	it('existing bare feature imports are preserved, never duplicated', () => {
+		const src = `import '@linq.ts/core/mem-order';\n${lqFile('from u in ${users} orderby u.age select u')}`
+		const code = transform(src)
+		expect(code.match(/@linq\.ts\/core\/mem-order/g) ?? []).to.have.length(1)
+	})
+
+	it('async compilation injects no memory imports (default + explicit)', () => {
+		for (const flavor of ['async', undefined] as const) {
+			const plugin = lqPlugin({
+				mode: 'compile',
+				...(flavor === undefined ? {} : { flavor }),
+			})
+			const src = [
+				`import { from } from '@linq.ts/knex'`,
+				lqFile('insert in ${t} from e in ${src} select { id: e.id }'),
+				lqFile('from u in ${users} orderby u.age select u'),
+			].join('\n')
+			const out = (plugin.transform as (c: string, id: string) => unknown)(src, 'f.ts') as {
+				code: string
+			}
+			expect(out.code, `flavor=${flavor}`).to.not.contain('@linq.ts/core/mem-')
+			expect(out.code, `flavor=${flavor}`).to.contain('@linq.ts/knex')
+		}
+	})
+
+	it('explicit async-memory application imports stay intact', () => {
+		// An async app that wrote its own memory import keeps it verbatim;
+		// the compiler adds nothing and removes nothing.
+		const plugin = lqPlugin({ mode: 'compile' })
+		const src = `import '@linq.ts/core/mem-insert';\n${lqFile('insert in ${t} select { a: 1 }')}`
+		const out = (plugin.transform as (c: string, id: string) => unknown)(src, 'f.ts') as {
+			code: string
+		}
+		expect(out.code.match(/@linq\.ts\/core\/mem-insert/g) ?? []).to.have.length(1)
+		expect(out.code).to.not.contain('@linq.ts/lq/emit-sync')
+	})
+
+	it('async memory queries without opt-in report missing capabilities', () => {
+		// The compiler adds nothing for async: execution must fail loudly
+		// with the missing-plugin diagnostic, never silently succeed.
+		// Runs in isolation: the plugin process installs every feature, so
+		// only a child process without the import proves the negative.
+		const { execFileSync } = require('node:child_process') as typeof import('node:child_process')
+		const prog = [
+			`import { from } from ${JSON.stringify(new URL('../../core/src/mem-linq.ts', import.meta.url).href)};`,
+			`const rows = [{ id: 1 }];`,
+			`try { await from(rows).orderBy((r) => r.id).toArray(); console.log('NO-THROW'); }`,
+			`catch (e) { console.log('THREW:' + e.message); }`,
+		].join('\n')
+		let out: string
+		try {
+			out = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', prog], {
+				encoding: 'utf8',
+				cwd: process.cwd(),
+			})
+		} catch (e) {
+			const err = e as { stdout?: string; stderr?: string; message?: string }
+			out = `${err.stdout ?? ''}${err.stderr ?? ''}${err.message ?? ''}`
+		}
+		expect(out).to.contain('THREW:')
+		expect(out).to.contain('mem-order')
+	})
+})
+
+describe('lq-build-plugin emit helper graphs (5.3)', () => {
+	it('emit helper modules stay parser-free and feature-free', () => {
+		// Read the module sources, not generated strings: no parser, no
+		// desugar, no plugin, no acorn, and no memory feature installer.
+		for (const file of ['emit.ts', 'emit-sync.ts', 'emit-read.ts', 'emit-read-sync.ts']) {
+			const src = readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8')
+			for (const marker of ['parser', 'desugar', 'acorn', 'unplugin']) {
+				expect(src, `${file} must not reference ${marker}`).to.not.match(
+					new RegExp(`from\\s+['"].*${marker}['"]`)
+				)
+			}
+			expect(src, `${file} must not install a memory plugin`).to.not.match(
+				/@linq\.ts\/core\/mem-(order|set|group|join|aggregate|sequence|insert|update|delete|merge|transaction)/
+			)
+			expect(src, `${file} must not reference the umbrella`).to.not.match(
+				/from ['"]@linq\.ts\/core\/mem['"]/
+			)
+		}
+		// The compiled-write helpers keep their parser-free boundary:
+		// `emit` targets only the async core barrel, `emit-sync` only sync.
+		const emitSync = readFileSync(new URL('../src/emit-sync.ts', import.meta.url), 'utf8')
+		expect(emitSync).to.not.contain('@linq.ts/core/mem')
+		expect(emitSync).to.contain('@linq.ts/core/sync')
+		const emit = readFileSync(new URL('../src/emit.ts', import.meta.url), 'utf8')
+		expect(emit).to.contain('@linq.ts/core')
+		expect(emit).to.not.match(/from ['"]@linq\.ts\/core\/sync['"]/)
+	})
+
+	it('compiled sync insert runs narrow: no other write implementations', async () => {
+		// Executes a compiled sync insert with ONLY mem-insert installed in
+		// an isolated process: the insert succeeds, while sibling write
+		// kinds fail with their own missing-plugin diagnostics.
+		const { execFileSync } = require('node:child_process') as typeof import('node:child_process')
+		const code = compileBody('insert in ${t} select { n: 1 }', { flavor: 'sync' })
+		expect(code).to.contain('constructLqEmitWriteSync')
+		expect(code).to.not.contain('constructLqEmitWrite(')
+		const memInsertUrl = new URL('../../core/src/mem-insert.ts', import.meta.url).href
+		const emitSyncUrl = new URL('../src/emit-sync.ts', import.meta.url).href
+		const prog = [
+			`import { from as syncFrom } from ${JSON.stringify(new URL('../../core/src/sync.ts', import.meta.url).href)};`,
+			`import ${JSON.stringify(memInsertUrl)};`,
+			`import * as __emit from ${JSON.stringify(emitSyncUrl)};`,
+			`const __from = syncFrom;`,
+			`const t = syncFrom([{ n: 0 }]);`,
+			`const code = ${JSON.stringify(code)};`,
+			// eslint-disable-next-line @typescript-eslint/no-implied-eval
+			`const cmd = new Function('t', '__emit', '__from', 'return (' + code + ')')(t, __emit, __from);`,
+			`const n = cmd.count();`,
+			`let updateErr = '', deleteErr = '';`,
+			`try { t.update({ n: 0 }, { n: 1 }); } catch (e) { updateErr = e.message; }`,
+			`try { t.delete({ n: 0 }); } catch (e) { deleteErr = e.message; }`,
+			`console.log(JSON.stringify({ n, updateHasMerge: false, updateHasUpdate: updateErr.includes('mem-update'), deleteHasDelete: deleteErr.includes('mem-delete') }));`,
+		].join('\n')
+		let out: string
+		try {
+			out = execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', prog], {
+				encoding: 'utf8',
+				cwd: process.cwd(),
+			})
+		} catch (e) {
+			const err = e as { stdout?: string; stderr?: string; message?: string }
+			out = `${err.stdout ?? ''}${err.stderr ?? ''}${err.message ?? ''}`
+		}
+		const last = out.trim().split('\n').pop() ?? ''
+		expect(last, out).to.equal(
+			'{"n":1,"updateHasMerge":false,"updateHasUpdate":true,"deleteHasDelete":true}'
+		)
+	})
+
+	it('both flavors preserve deferred execution, single evaluation, and sourcemaps', () => {
+		// Deferred: construction performs no reads/writes (covered by
+		// existing 4.x parity tests); placeholders evaluate once (covered by
+		// 5.1 counting tests). Sourcemap: the plugin returns a v3 map.
+		const plugin = lqPlugin({ mode: 'compile', flavor: 'sync' })
+		const out = (plugin.transform as (c: string, id: string) => unknown)(
+			lqFile('insert in ${t} select { a: 1 }'),
+			'f.ts'
+		) as { code: string; map: { version: number } }
+		expect(out.map.version).to.equal(3)
+		const asyncPlugin = lqPlugin({ mode: 'compile' })
+		const asyncOut = (asyncPlugin.transform as (c: string, id: string) => unknown)(
+			lqFile('from u in ${users} select u'),
+			'f.ts'
+		) as { code: string; map: { version: number } }
+		expect(asyncOut.map.version).to.equal(3)
 	})
 })

@@ -1,5 +1,6 @@
 import { expect } from 'chai'
 import { from } from '../src'
+import '@linq.ts/core/mem-order'
 
 // Characterization of array-laziness bugs on the eager tree (gate 1.2).
 // - skip.where double-applies the window (FAIL before fix)

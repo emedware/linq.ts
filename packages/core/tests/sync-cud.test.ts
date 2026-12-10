@@ -1,7 +1,10 @@
 import { expect } from 'chai'
 import { MemStore } from '../src/mem'
-import '../src/mem-cud'
-import type { SyncMemTable } from '../src/mem-cud'
+import '../src/mem-delete'
+import '../src/mem-insert'
+import '../src/mem-merge'
+import '../src/mem-update'
+import type { SyncMemTable } from '../src/mem-sync'
 import { from as syncFrom } from '../src/sync'
 import { SyncWriteOnlyQueryable, writeOptionsSync } from '../src/write-only-sync'
 
@@ -110,9 +113,9 @@ describe('sync-cud parity', () => {
 	})
 
 	it('array/set sources are tables post-opt-in (verbs present, kind checked at execution)', () => {
-		// This file imports mem-cud globally, so the thin shells are already
-		// upgraded to real SyncMemTables process-wide. (Shell-without-verbs
-		// is covered by the no-cud fixture bundle test.)
+		// This file uses narrow write imports, so the thin shells execute
+		// without the retired monolithic module. (Shells without any write
+		// plugin are covered by the no-opt-in fixture bundle test.)
 		const q = syncFrom([1, 2, 3]) as unknown as SyncMemTable<Child>
 		expect((q as unknown as { insert?: unknown }).insert).to.be.a('function')
 		// Table-always: mixed/nullish collections are tables too — the runner

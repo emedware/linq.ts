@@ -2,13 +2,14 @@ import { type Bindings, freezeLambda, mergeBindings, toBindings } from './bindin
 import { resolveCrossSourceJoin } from './join-seam'
 import { normalizeJoinMode } from './join-spec'
 import type { LxValue } from './lx-types'
+import { memArrayOp, memMethod, missingReadFeatureError } from './mem-features'
+import { isSyncQueryable, structuredCloneSafe, toRows } from './mem-impl-common'
 import {
 	asPredicate,
 	assertIterableRoot,
 	buildDictionary,
 	buildHashSet,
 	buildLookup,
-	compareBy,
 	InvalidOperationException,
 	type IterableRoot,
 	normalizeOptionalPredicate,
@@ -25,6 +26,7 @@ import {
 } from './query'
 import { assertReadableQueryable } from './write-only-common'
 
+export { hasProbe, isSyncQueryable, keySet, structuredCloneSafe, toRows } from './mem-impl-common'
 export { assertIterableRoot, type IterableRoot, stableKey } from './query'
 
 /**
@@ -67,7 +69,7 @@ type ArrayOpHandler<Entry, Kind extends ArrayOp<Entry>['kind']> = (
 ) => Iterable<Entry>
 
 type ArrayOpHandlers<Entry> = {
-	[Kind in ArrayOp<Entry>['kind']]: ArrayOpHandler<Entry, Kind>
+	[Kind in ArrayOp<Entry>['kind']]?: ArrayOpHandler<Entry, Kind>
 }
 
 const arrayOpHandlers: ArrayOpHandlers<any> = {
@@ -99,105 +101,6 @@ const arrayOpHandlers: ArrayOpHandlers<any> = {
 			taken++
 		}
 	},
-	*distinct(upstream) {
-		const seen = new Set<string>()
-		for (const row of upstream) {
-			const k = stableKey(row)
-			if (seen.has(k)) continue
-			seen.add(k)
-			yield row
-		}
-	},
-	*order(upstream, op) {
-		const buffered = [...upstream]
-		buffered.sort((a, b) => compareBy(a, b, op.orders))
-		yield* buffered
-	},
-
-	*distinctBy(upstream, op) {
-		const seen = new Set<string>()
-		for (const row of upstream) {
-			const k = stableKey(op.key(row))
-			if (seen.has(k)) continue
-			seen.add(k)
-			yield row
-		}
-	},
-	*defaultIfEmpty(upstream, op) {
-		let empty = true
-		for (const row of upstream) {
-			empty = false
-			yield row
-		}
-		if (empty && op.hasDefault) yield op.dft
-	},
-	*skipWhile(upstream, op) {
-		let skipping = true
-		for (const row of upstream) {
-			if (skipping && op.predicate(row)) continue
-			skipping = false
-			yield row
-		}
-	},
-	*takeWhile(upstream, op) {
-		for (const row of upstream) {
-			if (!op.predicate(row)) return
-			yield row
-		}
-	},
-	*reverse(upstream) {
-		const buf = [...upstream]
-		for (let i = buf.length - 1; i >= 0; i--) yield buf[i]
-	},
-	*skipLast(upstream, op) {
-		if (op.n <= 0) {
-			yield* upstream
-			return
-		}
-		const buf: any[] = []
-		for (const row of upstream) {
-			buf.push(row)
-			if (buf.length > op.n) yield buf.shift()
-		}
-	},
-	*takeLast(upstream, op) {
-		if (op.n <= 0) return
-		const buf: any[] = []
-		for (const row of upstream) {
-			buf.push(row)
-			if (buf.length > op.n) buf.shift()
-		}
-		yield* buf
-	},
-	*append(upstream, op) {
-		yield* upstream
-		yield op.entry
-	},
-	*prepend(upstream, op) {
-		yield op.entry
-		yield* upstream
-	},
-	*concatAfter(upstream, op) {
-		yield* upstream
-		yield* op.other
-	},
-}
-
-/**
- * Snapshot an `other` side into rows. `SyncQueryable` (which is itself
- * iterable) is probed via `toArray()` first — never spread directly, so its
- * pipeline runs instead of iterating op objects. Plain iterables yield fresh
- * iterators per pull; one-shot generators stream once (documented C# semantics).
- */
-function isSyncQueryable<Entry>(other: unknown): other is SyncQueryable<Entry> {
-	// NOTE: Node 22+ added `Iterator.prototype.toArray`, so generators answer to
-	// the `toArray` sniff but are plain one-shot iterables. `where` discriminates
-	// a real sync pipeline from an iterable with a native `toArray`.
-	return (
-		other != null &&
-		typeof (other as SyncQueryable<Entry>).toArray === 'function' &&
-		typeof (other as SyncQueryable<Entry>).where === 'function'
-	)
 }
 
 /** A promise-returning queryable (async providers): `toArray` fn AND no sync iterator. */
@@ -229,41 +132,6 @@ function memPoliciesOf(outer: { owner: object }): {
 	return [{ owner: outer.owner, policy: rec?.joinAcrossPolicy }]
 }
 
-function toRows<Entry>(other: SyncQueryable<Entry> | IterableRoot<Entry>): Entry[] {
-	assertReadableQueryable(other, 'set operation other')
-	if (isSyncQueryable<Entry>(other)) return other.toArray()
-	assertIterableRoot(other as Iterable<Entry>, 'set operation other')
-	return [...(other as Iterable<Entry>)]
-}
-
-/**
- * Optional O(1) membership probe on a read-only root. A root MAY expose
- * `has(entry): boolean` (e.g. a wrapper around `Set`); set combinators consult
- * it before snapshotting the inner side.
- *
- * NOTE: a native `Set<Entry>.has` is reference-equality, but set ops use
- * value-equality (`stableKey`). So even on the probe path we snapshot
- * `toRows(other)` into key space once — the win is a single O(m) snapshot with
- * O(1) per-outer-row tests, instead of an O(n) scan per outer row.
- */
-type HasProbe<Entry> = { has(entry: Entry): boolean }
-function hasProbe<Entry>(
-	other: SyncQueryable<Entry> | IterableRoot<Entry>
-): HasProbe<Entry> | null {
-	const cand = other as Partial<HasProbe<Entry>>
-	if (other != null && typeof cand.has === 'function') return cand as HasProbe<Entry>
-	return null
-}
-
-/**
- * Snapshot `other` into a `stableKey` set for O(n+m) membership tests.
- * When `other` exposes `has` (and no custom comparer overrides equality), the
- * inner side is still pulled once — `Set`/re-iterable roots stream directly.
- */
-function keySet<Entry>(other: SyncQueryable<Entry> | IterableRoot<Entry>): Set<string> {
-	return new Set(toRows(other).map(stableKey))
-}
-
 /**
  * In-memory query root over any re-iterable `Iterable`.
  *
@@ -293,6 +161,18 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 	private cloneWithOp(op: ArrayOp<Entry>): DirectQueryable<Entry> {
 		return new DirectQueryable<Entry>(this.root, [...this.ops, op], this.owner, this.bindings)
 	}
+	/**
+	 * Run an optional method implementation from the registry: throws the
+	 * actionable missing-plugin diagnostic naming `method` when disabled,
+	 * otherwise wraps the flavor-neutral iterable in a derived root.
+	 */
+	protected runOptionalMethod<Output>(
+		method: string,
+		run: () => Iterable<Output>
+	): SyncQueryable<Output> {
+		if (memMethod(method) === undefined) throw missingReadFeatureError(method)
+		return new DirectQueryable<Output>(run(), [], this.owner, this.bindings)
+	}
 	/** Explicit bind: snapshot + last-wins merge; operators freeze run closures at composition. */
 	bind(values: Record<string, number | string | boolean | null | undefined>): SyncQueryable<Entry> {
 		const next = toBindings(values as Record<string, unknown>)
@@ -311,11 +191,18 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 	private execute(): Iterable<Entry> {
 		let current: Iterable<Entry> = this.root
 		for (const op of this.ops) {
-			const handler = arrayOpHandlers[op.kind] as (
-				upstream: Iterable<Entry>,
-				op: Record<string, unknown>
-			) => Iterable<Entry>
-			current = handler(current, op)
+			const base = arrayOpHandlers[op.kind] as
+				| ((upstream: Iterable<Entry>, op: Record<string, unknown>) => Iterable<Entry>)
+				| undefined
+			if (base !== undefined) {
+				current = base(current, op as unknown as Record<string, unknown>)
+				continue
+			}
+			const installed = memArrayOp(op.kind) as
+				| ((upstream: Iterable<Entry>, op: Record<string, unknown>) => Iterable<Entry>)
+				| undefined
+			if (installed === undefined) throw missingReadFeatureError(op.kind)
+			current = installed(current, op as unknown as Record<string, unknown>)
 		}
 		return current
 	}
@@ -342,7 +229,7 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 	first(predicate?: Predicate<Entry>): Entry {
 		const filter = normalizeOptionalPredicate(predicate, 'first')
 		const src = filter
-			? (arrayOpHandlers.where(this.execute(), { predicate: filter }) as Iterable<Entry>)
+			? (arrayOpHandlers.where!(this.execute(), { predicate: filter }) as Iterable<Entry>)
 			: this.execute()
 		for (const row of src) return row
 		return throwEmpty('first')
@@ -358,7 +245,7 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 	single(predicate?: Predicate<Entry>): Entry {
 		const filter = normalizeOptionalPredicate(predicate, 'single')
 		const src = filter
-			? (arrayOpHandlers.where(this.execute(), { predicate: filter }) as Iterable<Entry>)
+			? (arrayOpHandlers.where!(this.execute(), { predicate: filter }) as Iterable<Entry>)
 			: this.execute()
 		let found = false
 		let val: Entry = undefined as unknown as Entry
@@ -382,7 +269,7 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 	last(predicate?: Predicate<Entry>): Entry {
 		const filter = normalizeOptionalPredicate(predicate, 'last')
 		const src = filter
-			? (arrayOpHandlers.where(this.execute(), { predicate: filter }) as Iterable<Entry>)
+			? (arrayOpHandlers.where!(this.execute(), { predicate: filter }) as Iterable<Entry>)
 			: this.execute()
 		let found = false
 		let val: Entry = undefined as unknown as Entry
@@ -446,134 +333,131 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 		return true
 	}
 	concat(other: SyncQueryable<Entry> | IterableRoot<Entry>): SyncQueryable<Entry> {
-		// Stays lazy: `other` is yielded at pull time (one-shot `other` consumed once).
-		// Static guard: a write-only queryable is ineligible even though its rows
-		// could be pulled lazily — composition must never consume a command.
 		assertReadableQueryable(other, 'concat')
+		const impl = memMethod('concat') as unknown as
+			| ((upstream: Iterable<Entry>, other: Iterable<Entry>) => Iterable<Entry>)
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('concat')
 		if (isSyncQueryable<Entry>(other)) {
-			return this.cloneWithOp({
-				kind: 'concatAfter',
-				other: other.toArray(),
-			})
+			return new DirectQueryable<Entry>(
+				impl(this.execute(), other.toArray()),
+				[],
+				this.owner,
+				this.bindings
+			)
 		}
 		assertIterableRoot(other as Iterable<Entry>, 'concat other')
-		return this.cloneWithOp({ kind: 'concatAfter', other: other as Iterable<Entry> })
+		return new DirectQueryable<Entry>(
+			impl(this.execute(), other as Iterable<Entry>),
+			[],
+			this.owner,
+			this.bindings
+		)
 	}
 	union(other: SyncQueryable<Entry> | IterableRoot<Entry>): SyncQueryable<Entry> {
-		const self = this
-		function* gen(): Generator<Entry> {
-			const seen = new Set<string>()
-			for (const row of [...self.execute(), ...toRows(other)]) {
-				const k = stableKey(row)
-				if (!seen.has(k)) {
-					seen.add(k)
-					yield row
-				}
-			}
-		}
-		return new DirectQueryable<Entry>(gen(), [], this.owner, this.bindings)
+		const impl = memMethod('union') as unknown as
+			| ((
+					upstream: Iterable<Entry>,
+					other: SyncQueryable<Entry> | IterableRoot<Entry>
+			  ) => Iterable<Entry>)
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('union')
+		assertReadableQueryable(other, 'union')
+		return new DirectQueryable<Entry>(impl(this.execute(), other), [], this.owner, this.bindings)
 	}
 	unionBy<Key>(
 		other: SyncQueryable<Entry> | IterableRoot<Entry>,
 		keySelector: (entry: Entry) => Key
 	): SyncQueryable<Entry> {
-		const self = this
-		function* gen(): Generator<Entry> {
-			const seenRows = new Set<string>()
-			// Outer rows first (deduped).
-			for (const row of self.execute()) {
-				const hk = stableKey(keySelector(row))
-				if (seenRows.has(hk)) continue
-				seenRows.add(hk)
-				yield row
-			}
-			// Then inner rows whose key hasn't been seen.
-			for (const row of toRows(other)) {
-				const hk = stableKey(keySelector(row))
-				if (seenRows.has(hk)) continue
-				seenRows.add(hk)
-				yield row
-			}
-		}
-		return new DirectQueryable<Entry>(gen(), [], this.owner, this.bindings)
+		const impl = memMethod('unionBy') as unknown as
+			| ((
+					upstream: Iterable<Entry>,
+					other: SyncQueryable<Entry> | IterableRoot<Entry>,
+					key: (entry: Entry) => unknown
+			  ) => Iterable<Entry>)
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('unionBy')
+		assertReadableQueryable(other, 'unionBy')
+		const key = this.freeze(keySelector as unknown as (row: never) => unknown) as (
+			entry: Entry
+		) => unknown
+		return new DirectQueryable<Entry>(
+			impl(this.execute(), other, key),
+			[],
+			this.owner,
+			this.bindings
+		)
 	}
 	intersect(other: SyncQueryable<Entry> | IterableRoot<Entry>): SyncQueryable<Entry> {
-		const self = this
-		function* gen(): Generator<Entry> {
-			// `has`-probe path: when the inner side exposes `has`, `keySet` builds
-			// the snapshot from a single pull of it (documented in the probe test);
-			// membership is then O(1) per outer row instead of an O(n) scan.
-			void hasProbe(other)
-			const b = keySet(other)
-			const seen = new Set<string>()
-			for (const row of self.execute()) {
-				const k = stableKey(row)
-				if (b.has(k) && !seen.has(k)) {
-					seen.add(k)
-					yield row
-				}
-			}
-		}
-		return new DirectQueryable<Entry>(gen(), [], this.owner, this.bindings)
+		const impl = memMethod('intersect') as unknown as
+			| ((
+					upstream: Iterable<Entry>,
+					other: SyncQueryable<Entry> | IterableRoot<Entry>
+			  ) => Iterable<Entry>)
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('intersect')
+		assertReadableQueryable(other, 'intersect')
+		return new DirectQueryable<Entry>(impl(this.execute(), other), [], this.owner, this.bindings)
 	}
 	intersectBy<Key>(
 		other: SyncQueryable<Entry> | IterableRoot<Entry>,
 		keySelector: (entry: Entry) => Key
 	): SyncQueryable<Entry> {
-		const self = this
-		function* gen(): Generator<Entry> {
-			// `has`-probe path: hash inner keys once, probe O(1)
-			// per outer row instead of scanning (native `Set.has` alone would be
-			// reference-equality; `stableKey` space keeps value-equality).
-			const innerKeys = new Set(toRows(other).map((r) => stableKey(keySelector(r))))
-			const seen = new Set<string>()
-			for (const row of self.execute()) {
-				const hk = stableKey(keySelector(row))
-				if (innerKeys.has(hk) && !seen.has(hk)) {
-					seen.add(hk)
-					yield row
-				}
-			}
-		}
-		return new DirectQueryable<Entry>(gen(), [], this.owner, this.bindings)
+		const impl = memMethod('intersectBy') as unknown as
+			| ((
+					upstream: Iterable<Entry>,
+					other: SyncQueryable<Entry> | IterableRoot<Entry>,
+					key: (entry: Entry) => unknown
+			  ) => Iterable<Entry>)
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('intersectBy')
+		assertReadableQueryable(other, 'intersectBy')
+		const key = this.freeze(keySelector as unknown as (row: never) => unknown) as (
+			entry: Entry
+		) => unknown
+		return new DirectQueryable<Entry>(
+			impl(this.execute(), other, key),
+			[],
+			this.owner,
+			this.bindings
+		)
 	}
 	except(other: SyncQueryable<Entry> | IterableRoot<Entry>): SyncQueryable<Entry> {
-		const self = this
-		function* gen(): Generator<Entry> {
-			const b = keySet(other)
-			const seen = new Set<string>()
-			for (const row of self.execute()) {
-				const k = stableKey(row)
-				if (!b.has(k) && !seen.has(k)) {
-					seen.add(k)
-					yield row
-				}
-			}
-		}
-		return new DirectQueryable<Entry>(gen(), [], this.owner, this.bindings)
+		const impl = memMethod('except') as unknown as
+			| ((
+					upstream: Iterable<Entry>,
+					other: SyncQueryable<Entry> | IterableRoot<Entry>
+			  ) => Iterable<Entry>)
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('except')
+		assertReadableQueryable(other, 'except')
+		return new DirectQueryable<Entry>(impl(this.execute(), other), [], this.owner, this.bindings)
 	}
 	exceptBy<Key>(
 		other: SyncQueryable<Entry> | IterableRoot<Entry>,
 		keySelector: (entry: Entry) => Key
 	): SyncQueryable<Entry> {
-		const self = this
-		function* gen(): Generator<Entry> {
-			// `has`-probe path: hash inner keys once, probe O(1)
-			// per outer row instead of scanning (native `Set.has` alone would be
-			// reference-equality; `stableKey` space keeps value-equality).
-			const innerKeys = new Set(toRows(other).map((r) => stableKey(keySelector(r))))
-			const seen = new Set<string>()
-			for (const row of self.execute()) {
-				const hk = stableKey(keySelector(row))
-				if (!innerKeys.has(hk) && !seen.has(hk)) {
-					seen.add(hk)
-					yield row
-				}
-			}
-		}
-		return new DirectQueryable<Entry>(gen(), [], this.owner, this.bindings)
+		const impl = memMethod('exceptBy') as unknown as
+			| ((
+					upstream: Iterable<Entry>,
+					other: SyncQueryable<Entry> | IterableRoot<Entry>,
+					key: (entry: Entry) => unknown
+			  ) => Iterable<Entry>)
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('exceptBy')
+		assertReadableQueryable(other, 'exceptBy')
+		const key = this.freeze(keySelector as unknown as (row: never) => unknown) as (
+			entry: Entry
+		) => unknown
+		return new DirectQueryable<Entry>(
+			impl(this.execute(), other, key),
+			[],
+			this.owner,
+			this.bindings
+		)
 	}
 	distinctBy<Key>(keySelector: (entry: Entry) => Key): SyncQueryable<Entry> {
+		if (memArrayOp('distinctBy') === undefined) throw missingReadFeatureError('distinctBy')
 		return this.cloneWithOp({
 			kind: 'distinctBy',
 			key: this.freeze(keySelector as unknown as (row: never) => unknown) as (
@@ -582,15 +466,19 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 		})
 	}
 	reverse(): SyncQueryable<Entry> {
+		if (memArrayOp('reverse') === undefined) throw missingReadFeatureError('reverse')
 		return this.cloneWithOp({ kind: 'reverse' })
 	}
 	append(entry: Entry): SyncQueryable<Entry> {
+		if (memArrayOp('append') === undefined) throw missingReadFeatureError('append')
 		return this.cloneWithOp({ kind: 'append', entry })
 	}
 	prepend(entry: Entry): SyncQueryable<Entry> {
+		if (memArrayOp('prepend') === undefined) throw missingReadFeatureError('prepend')
 		return this.cloneWithOp({ kind: 'prepend', entry })
 	}
 	skipWhile(predicate: Predicate<Entry>): SyncQueryable<Entry> {
+		if (memArrayOp('skipWhile') === undefined) throw missingReadFeatureError('skipWhile')
 		return this.cloneWithOp({
 			kind: 'skipWhile',
 			predicate: this.freeze(
@@ -599,6 +487,7 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 		})
 	}
 	takeWhile(predicate: Predicate<Entry>): SyncQueryable<Entry> {
+		if (memArrayOp('takeWhile') === undefined) throw missingReadFeatureError('takeWhile')
 		return this.cloneWithOp({
 			kind: 'takeWhile',
 			predicate: this.freeze(
@@ -607,41 +496,41 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 		})
 	}
 	skipLast(n: number): SyncQueryable<Entry> {
+		if (memArrayOp('skipLast') === undefined) throw missingReadFeatureError('skipLast')
 		validateIndexArg('skipLast', n)
 		return this.cloneWithOp({ kind: 'skipLast', n })
 	}
 	takeLast(n: number): SyncQueryable<Entry> {
+		if (memArrayOp('takeLast') === undefined) throw missingReadFeatureError('takeLast')
 		validateIndexArg('takeLast', n)
 		return this.cloneWithOp({ kind: 'takeLast', n })
 	}
 	chunk(size: number): SyncQueryable<Entry[]> {
-		if (!Number.isInteger(size) || size <= 0)
-			throw new Error(`chunk(size) requires a positive integer, got ${size}`)
-		const out: Entry[][] = []
-		let cur: Entry[] = []
-		for (const row of this.execute()) {
-			cur.push(row)
-			if (cur.length === size) {
-				out.push(cur)
-				cur = []
-			}
-		}
-		if (cur.length > 0) out.push(cur)
-		return new DirectQueryable<Entry[]>(out, [], this.owner, this.bindings)
+		const impl = memMethod('chunk') as unknown as
+			| ((upstream: Iterable<Entry>, size: number) => Entry[][])
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('chunk')
+		return new DirectQueryable<Entry[]>(impl(this.execute(), size), [], this.owner, this.bindings)
 	}
 	zip<Other, Result>(
 		other: SyncQueryable<Other> | IterableRoot<Other>,
 		selector: (a: Entry, b: Other) => Result
 	): SyncQueryable<Result> {
-		const b = toRows(other)
-		const out: Result[] = []
-		const it = this.execute()[Symbol.iterator]()
-		for (const y of b) {
-			const n = it.next()
-			if (n.done) break
-			out.push(selector(n.value, y))
-		}
-		return new DirectQueryable<Result>(out, [], this.owner, this.bindings)
+		const impl = memMethod('zip') as unknown as
+			| ((
+					upstream: Iterable<Entry>,
+					other: SyncQueryable<Other> | IterableRoot<Other>,
+					selector: (a: Entry, b: Other) => Result
+			  ) => Result[])
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('zip')
+		assertReadableQueryable(other, 'zip')
+		return new DirectQueryable<Result>(
+			impl(this.execute(), other, selector),
+			[],
+			this.owner,
+			this.bindings
+		)
 	}
 	/**
 	 * Sync-only (`SyncQueryable`): in-memory flat-map over a nested collection
@@ -672,36 +561,42 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 		result: (outer: Entry, group: SyncQueryable<Inner>) => Result
 	): SyncQueryable<Result> {
 		assertReadableQueryable(inner, 'groupJoin')
+		const impl = memMethod('groupJoin') as unknown as
+			| ((
+					upstream: Iterable<Entry>,
+					inner: SyncQueryable<Inner> | IterableRoot<Inner>,
+					outerKey: (entry: Entry) => unknown,
+					innerKey: (inner: Inner) => unknown,
+					result: (outer: Entry, group: SyncQueryable<Inner>) => Result,
+					owner: object,
+					bindings: Bindings,
+					spawn: (rows: Inner[], owner: object, bindings: Bindings) => SyncQueryable<Inner>
+			  ) => Iterable<Result>)
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('groupJoin')
+		const run = impl
 		const self = this
 		function* gen(): Generator<Result> {
-			const innerRows = toRows(inner)
-			const index = new Map<string, Inner[]>()
-			for (const row of innerRows) {
-				const k = stableKey(innerKey(row))
-				const g = index.get(k) ?? []
-				g.push(row)
-				index.set(k, g)
-			}
-			for (const o of self.execute()) {
-				const grp = index.get(stableKey(outerKey(o))) ?? []
-				yield result(
-					o,
-					new DirectQueryable<Inner>(
-						grp,
-						[],
-						self.owner,
-						((self as unknown as { bindings?: unknown }).bindings as never) ?? {}
-					)
-				)
-			}
+			yield* run(
+				self.execute(),
+				inner,
+				outerKey as (entry: Entry) => unknown,
+				innerKey as (inner: Inner) => unknown,
+				result,
+				self.owner,
+				self.bindings,
+				(rows, owner, bindings) => new DirectQueryable<Inner>(rows, [], owner, bindings)
+			)
 		}
 		return new DirectQueryable<Result>(gen(), [], this.owner, this.bindings)
 	}
 	private withOrder(
+		method: string,
 		selector: (entry: Entry) => any,
 		direction: 'asc' | 'desc',
 		append: boolean
 	): SyncQueryable<Entry> {
+		if (memArrayOp('order') === undefined) throw missingReadFeatureError(method)
 		const order: Ordering<Entry> = {
 			selector: this.freeze(selector as (row: never) => unknown) as (entry: Entry) => unknown,
 			direction,
@@ -715,16 +610,16 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 		return new DirectQueryable(this.root, ops, this.owner, this.bindings)
 	}
 	orderBy(selector: (entry: Entry) => any): SyncQueryable<Entry> {
-		return this.withOrder(selector, 'asc', false)
+		return this.withOrder('orderBy', selector, 'asc', false)
 	}
 	orderByDescending(selector: (entry: Entry) => any): SyncQueryable<Entry> {
-		return this.withOrder(selector, 'desc', false)
+		return this.withOrder('orderByDescending', selector, 'desc', false)
 	}
 	thenBy(selector: (entry: Entry) => any): SyncQueryable<Entry> {
-		return this.withOrder(selector, 'asc', true)
+		return this.withOrder('thenBy', selector, 'asc', true)
 	}
 	thenByDescending(selector: (entry: Entry) => any): SyncQueryable<Entry> {
-		return this.withOrder(selector, 'desc', true)
+		return this.withOrder('thenByDescending', selector, 'desc', true)
 	}
 	skip(n: number): SyncQueryable<Entry> {
 		validateSkipTake('skip', n)
@@ -735,6 +630,7 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 		return this.cloneWithOp({ kind: 'take', n })
 	}
 	distinct(): SyncQueryable<Entry> {
+		if (memArrayOp('distinct') === undefined) throw missingReadFeatureError('distinct')
 		return this.cloneWithOp({ kind: 'distinct' })
 	}
 	join<Inner, Key, Result>(
@@ -746,22 +642,28 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 	): SyncQueryable<Result> {
 		assertReadableQueryable(inner, 'join')
 		const { mode: kind } = normalizeJoinMode(modeOrOptions)
+		const impl = memMethod('join') as unknown as
+			| ((
+					upstream: Iterable<Entry>,
+					inner: SyncQueryable<Inner> | IterableRoot<Inner>,
+					outerKey: (entry: Entry) => unknown,
+					innerKey: (inner: Inner) => unknown,
+					result: (outer: Entry, inner: Inner | null) => Result,
+					left: boolean
+			  ) => Iterable<Result>)
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('join')
+		const run = impl
 		const self = this
 		function* joined(): Generator<Result> {
-			const innerRows = toRows(inner)
-			const index = new Map<string, Inner[]>()
-			for (const row of innerRows) {
-				const k = stableKey(innerKey(row))
-				const g = index.get(k) ?? []
-				g.push(row)
-				index.set(k, g)
-			}
-			for (const o of self.execute()) {
-				const ms = index.get(stableKey(outerKey(o))) ?? []
-				if (ms.length > 0) {
-					for (const m of ms) yield result(o, m)
-				} else if (kind === 'left') yield result(o, null)
-			}
+			yield* run(
+				self.execute(),
+				inner,
+				outerKey as (entry: Entry) => unknown,
+				innerKey as (inner: Inner) => unknown,
+				result,
+				kind === 'left'
+			)
 		}
 		return new DirectQueryable<Result>(joined(), [], this.owner, this.bindings)
 	}
@@ -770,21 +672,31 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 		resultSelector: (key: Key, entries: SyncQueryable<Entry>) => Result,
 		having?: (key: Key, entries: SyncQueryable<Entry>) => boolean
 	): SyncQueryable<Result> {
+		const impl = memMethod('groupBy') as unknown as
+			| ((
+					upstream: Iterable<Entry>,
+					key: (entry: Entry) => Key,
+					result: (key: Key, entries: SyncQueryable<Entry>) => Result,
+					having: ((key: Key, entries: SyncQueryable<Entry>) => boolean) | undefined,
+					owner: object,
+					bindings: Bindings,
+					spawn: (rows: Entry[], owner: object, bindings: Bindings) => SyncQueryable<Entry>
+			  ) => Iterable<Result>)
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('groupBy')
+		const run = impl
 		const filter = having ? freezeLambda(having, this.bindings) : undefined
 		const self = this
 		function* grouped(): Generator<Result> {
-			const groups = new Map<string, { key: Key; entries: Entry[] }>()
-			for (const entry of self.execute()) {
-				const key = keySelector(entry)
-				const h = stableKey(key)
-				const g = groups.get(h) ?? { key, entries: [] as Entry[] }
-				g.entries.push(entry)
-				groups.set(h, g)
-			}
-			for (const { key, entries } of groups.values()) {
-				const group = new DirectQueryable<Entry>(entries, [], self.owner, self.bindings)
-				if (!filter || filter(key, group)) yield resultSelector(key, group)
-			}
+			yield* run(
+				self.execute(),
+				keySelector,
+				resultSelector,
+				filter,
+				self.owner,
+				self.bindings,
+				(rows, owner, bindings) => new DirectQueryable<Entry>(rows, [], owner, bindings)
+			)
 		}
 		return new DirectQueryable<Result>(
 			{ [Symbol.iterator]: grouped },
@@ -798,31 +710,38 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 		seed: Acc,
 		func: (acc: Acc, entry: Entry) => Acc
 	): SyncQueryable<{ key: Key; value: Acc }> {
-		const groups = new Map<string, { key: Key; acc: Acc }>()
-		for (const row of this.execute()) {
-			const key = keySelector(row)
-			const h = stableKey(key)
-			const g = groups.get(h)
-			if (g) g.acc = func(g.acc, row)
-			else groups.set(h, { key, acc: func(structuredCloneSafe(seed), row) })
-		}
-		return new DirectQueryable<{ key: Key; value: Acc }>(
-			[...groups.values()].map((g) => ({ key: g.key, value: g.acc })),
-			[],
-			this.owner,
-			this.bindings
-		)
+		const impl = memMethod('aggregateBy') as unknown as
+			| ((
+					upstream: Iterable<Entry>,
+					key: (entry: Entry) => unknown,
+					seed: unknown,
+					func: (acc: never, entry: never) => never,
+					clone: (seed: unknown) => unknown
+			  ) => { key: Key; value: Acc }[])
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('aggregateBy')
+		const rows = impl(
+			this.execute(),
+			keySelector,
+			seed,
+			func as unknown as (acc: never, entry: never) => never,
+			structuredCloneSafe as unknown as (seed: unknown) => unknown
+		) as { key: Key; value: Acc }[]
+		return new DirectQueryable<{ key: Key; value: Acc }>(rows, [], this.owner, this.bindings)
 	}
 	defaultIfEmpty(dft?: Entry): SyncQueryable<Entry> {
+		if (memArrayOp('defaultIfEmpty') === undefined) throw missingReadFeatureError('defaultIfEmpty')
 		return this.cloneWithOp({ kind: 'defaultIfEmpty', dft, hasDefault: dft !== undefined })
 	}
 	order(): SyncQueryable<Entry> {
-		return this.orderBy((x) => x as unknown as any)
+		return this.withOrder('order', (x) => x as unknown as any, 'asc', false)
 	}
 	orderDescending(): SyncQueryable<Entry> {
-		return this.orderByDescending((x) => x as unknown as any)
+		return this.withOrder('orderDescending', (x) => x as unknown as any, 'desc', false)
 	}
 	countBy<Key>(keySelector: (entry: Entry) => Key): SyncQueryable<{ key: Key; count: number }> {
+		if (memMethod('countBy') === undefined && memMethod('groupBy') === undefined)
+			throw missingReadFeatureError('countBy')
 		return this.groupBy(keySelector as (entry: Entry) => LxValue, (key, g) => ({
 			key: key as unknown as Key,
 			count: g.count(),
@@ -838,7 +757,11 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 		keySelector: (entry: Entry) => Key,
 		elementSelector?: (entry: Entry) => Element
 	): Map<Key, Element[]> {
-		return buildLookup(this.execute(), keySelector, elementSelector)
+		const impl = memMethod('toLookup') as unknown as
+			| ((upstream: Iterable<Entry>, key: unknown, element: unknown) => Map<Key, Element[]>)
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('toLookup')
+		return impl(this.execute(), keySelector, elementSelector)
 	}
 	toHashSet(): Set<Entry> {
 		return buildHashSet(this.execute())
@@ -855,6 +778,7 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 	average(): number
 	average(selector: (entry: Entry) => number): number
 	average(selector?: (entry: Entry) => number): number {
+		if (memMethod('average') === undefined) throw missingReadFeatureError('average')
 		return this.avg(selector as (entry: Entry) => number)
 	}
 	private rootLength(): number | null {
@@ -884,105 +808,92 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry> {
 	sum(): number
 	sum(selector: (entry: Entry) => number): number
 	sum(selector?: (entry: Entry) => number): number {
+		const impl = memMethod('sum') as unknown as
+			| ((upstream: Iterable<Entry>, sel: (row: Entry) => number) => number)
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('sum')
 		const sel = this.freeze(
 			(selector ?? ((row: Entry) => row as unknown as number)) as unknown as (row: never) => unknown
 		) as (row: Entry) => number
-		let total = 0
-		for (const row of this.execute()) total += sel(row)
-		return total
+		return impl(this.execute(), sel)
 	}
 	avg(): number
 	avg(selector: (entry: Entry) => number): number
 	avg(selector?: (entry: Entry) => number): number {
+		const impl = memMethod('avg') as unknown as
+			| ((upstream: Iterable<Entry>, sel: (row: Entry) => number) => number)
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('avg')
 		const sel = this.freeze(
 			(selector ?? ((row: Entry) => row as unknown as number)) as unknown as (row: never) => unknown
 		) as (row: Entry) => number
-		let total = 0
-		let n = 0
-		for (const row of this.execute()) {
-			total += sel(row)
-			n++
-		}
-		if (n === 0) throwEmpty('avg')
-		return total / n
+		return impl(this.execute(), sel)
 	}
 	min(): number
 	min(selector: (entry: Entry) => number): number
 	min(selector?: (entry: Entry) => number): number {
+		const impl = memMethod('min') as unknown as
+			| ((upstream: Iterable<Entry>, sel: (row: Entry) => number) => number)
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('min')
 		const sel = this.freeze(
 			(selector ?? ((row: Entry) => row as unknown as number)) as unknown as (row: never) => unknown
 		) as (row: Entry) => number
-		let best: number | null = null
-		for (const row of this.execute()) {
-			const v = sel(row)
-			if (best === null || v < best) best = v
-		}
-		if (best === null) throwEmpty('min')
-		return best
+		return impl(this.execute(), sel)
 	}
 	max(): number
 	max(selector: (entry: Entry) => number): number
 	max(selector?: (entry: Entry) => number): number {
+		const impl = memMethod('max') as unknown as
+			| ((upstream: Iterable<Entry>, sel: (row: Entry) => number) => number)
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('max')
 		const sel = this.freeze(
 			(selector ?? ((row: Entry) => row as unknown as number)) as unknown as (row: never) => unknown
 		) as (row: Entry) => number
-		let best: number | null = null
-		for (const row of this.execute()) {
-			const v = sel(row)
-			if (best === null || v > best) best = v
-		}
-		if (best === null) throwEmpty('max')
-		return best
+		return impl(this.execute(), sel)
 	}
 	minBy<Key>(keySelector: (entry: Entry) => Key): Entry | null {
+		const impl = memMethod('minBy') as unknown as
+			| ((upstream: Iterable<Entry>, key: (entry: Entry) => unknown) => Entry | null)
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('minBy')
 		const sel = this.freeze(keySelector as unknown as (row: never) => unknown) as (
 			entry: Entry
 		) => Key
-		let best: Entry | null = null
-		let bestK: Key | null = null
-		for (const row of this.execute()) {
-			const k = sel(row)
-			if (
-				best === null ||
-				(k as unknown as number | string) < (bestK as unknown as number | string)
-			) {
-				best = row
-				bestK = k
-			}
-		}
-		return best
+		return impl(this.execute(), sel)
 	}
 	maxBy<Key>(keySelector: (entry: Entry) => Key): Entry | null {
+		const impl = memMethod('maxBy') as unknown as
+			| ((upstream: Iterable<Entry>, key: (entry: Entry) => unknown) => Entry | null)
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('maxBy')
 		const sel = this.freeze(keySelector as unknown as (row: never) => unknown) as (
 			entry: Entry
 		) => Key
-		let best: Entry | null = null
-		let bestK: Key | null = null
-		for (const row of this.execute()) {
-			const k = sel(row)
-			if (
-				best === null ||
-				(k as unknown as number | string) > (bestK as unknown as number | string)
-			) {
-				best = row
-				bestK = k
-			}
-		}
-		return best
+		return impl(this.execute(), sel)
 	}
 	aggregate<Acc>(
 		seed: Acc,
 		func: (acc: Acc, entry: Entry) => Acc,
 		resultSelector?: (acc: Acc) => any
 	): any {
-		let acc = seed
-		for (const row of this.execute()) acc = func(acc, row)
-		return resultSelector ? resultSelector(acc) : acc
+		const impl = memMethod('aggregate') as unknown as
+			| ((
+					upstream: Iterable<Entry>,
+					seed: unknown,
+					func: (acc: never, entry: never) => never,
+					result: ((acc: never) => unknown) | undefined
+			  ) => unknown)
+			| undefined
+		if (impl === undefined) throw missingReadFeatureError('aggregate')
+		return impl(
+			this.execute(),
+			seed,
+			func as unknown as (acc: never, entry: never) => never,
+			resultSelector as unknown as ((acc: never) => unknown) | undefined
+		)
 	}
-}
-function structuredCloneSafe<T>(v: T): T {
-	if (v !== null && typeof v === 'object') return JSON.parse(JSON.stringify(v)) as T
-	return v
 }
 
 export class MemQueryable<Entry> implements Queryable<Entry> {

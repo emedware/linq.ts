@@ -14,7 +14,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <h1 class="text-4xl font-bold mt-2">Aggregations</h1>
 <p class="py-4 opacity-80">
-	<code>count / sum / avg / min / max</code> fold a sequence to one value (<code>average</code> is an alias of <code>avg</code>). The same call runs in-memory on arrays and as one SQL statement on knex — the page shows both sides. Empty-sequence behavior is C#-faithful: <code>min / max / avg</code> throw <code>InvalidOperationException</code> on zero rows, while <code>sum</code> and <code>count</code> return <code>0</code>.
+	<code>count / sum / avg / min / max</code> fold a sequence to one value (<code>average</code> is an alias of <code>avg</code>). The same call runs in-memory on arrays and as one SQL statement on knex — the page shows both sides. Empty-sequence behavior is C#-faithful: <code>min / max / avg</code> throw <code>InvalidOperationException</code> on zero rows, while <code>sum</code> and <code>count</code> return <code>0</code>. In-memory reductions need one additive side-effect import — <code>import '@linq.ts/core/mem-aggregate'</code> — and grouped queries need <code>import '@linq.ts/core/mem-group'</code>; each installs its family for the whole app, and without it the call throws naming the exact import before reading anything.
 </p>
 
 <h2 class="text-2xl font-bold mt-6">In-memory</h2>

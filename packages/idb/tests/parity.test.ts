@@ -1,4 +1,6 @@
 import './setup'
+import '@linq.ts/core/mem-group'
+import '@linq.ts/core/mem-aggregate'
 import { from as fromMem } from '@linq.ts/core/provide'
 import { expect } from 'chai'
 import { makeProvider, SEED, seed, type User } from './helpers'

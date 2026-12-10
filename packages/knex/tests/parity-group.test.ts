@@ -1,3 +1,5 @@
+import '@linq.ts/core/mem-group'
+import '@linq.ts/core/mem-aggregate'
 import { from as fromArray } from '@linq.ts/core'
 import { expect } from 'chai'
 import { arrayStaff, sortRows } from './parity-fixture'

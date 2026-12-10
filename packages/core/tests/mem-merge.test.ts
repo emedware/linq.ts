@@ -1,6 +1,12 @@
+import { execFileSync } from 'node:child_process'
 import { expect } from 'chai'
-import '../src/mem-cud'
+import '../src/mem-delete'
+import '../src/mem-insert'
+import '../src/mem-merge'
+import '../src/mem-transaction'
+import '../src/mem-update'
 import { MemStore } from '../src/mem'
+import { isMemFeatureInstalled } from '../src/mem-features'
 
 interface Row {
 	id: number
@@ -268,4 +274,46 @@ describe('mem mergeFrom', () => {
 		}
 		expect(rows2.map((r) => r.gifts)).to.deep.equal([1, 2])
 	})
+
+	it('transaction installer alone enables no mutation handlers', async () => {
+		expect(isMemFeatureInstalled('mem-transaction')).to.equal(true)
+		// The transaction installer registers no write slots: a narrow
+		// transaction-only process rejects mutation before touching targets.
+		const { runIsolated } = { runIsolated: (code: string) => runChild(code) }
+		const r = runIsolated(
+			`import { MemStore } from './packages/core/src/mem'; import './packages/core/src/mem-transaction'; ` +
+				`const rows = [{ id: 1 }]; const t = MemStore.instance.from(rows); ` +
+				`try { await MemStore.instance.execute(t, { kind: 'insert', rows: [{ id: 2 }] }); console.log('NO-THROW'); } ` +
+				`catch (e) { console.log('THREW:' + e.message + ' ROWS:' + JSON.stringify(rows)); }`
+		)
+		expect(r).to.include('THREW:')
+		expect(r).to.include('mem-insert')
+		expect(r).to.include('ROWS:[{"id":1}]')
+	})
+
+	it('disabled-operation errors inside a transaction roll back without mutating', async () => {
+		const { cud, rows, t } = setup()
+		const trx = await cud.beginTransaction()
+		let err: unknown = null
+		try {
+			await trx.execute(t, { kind: 'delete', match: { id: 99 }, expected: 'one' })
+		} catch (e) {
+			err = e
+		}
+		expect(String((err as Error)?.message ?? err)).to.contain('one')
+		await trx.rollback()
+		expect(rows.map((r) => r.gifts)).to.deep.equal([1, 2])
+	})
 })
+
+function runChild(code: string): string {
+	try {
+		return execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code], {
+			encoding: 'utf8',
+			cwd: process.cwd(),
+		})
+	} catch (e) {
+		const err = e as { stdout?: string; stderr?: string; message?: string }
+		return `${err.stdout ?? ''}${err.stderr ?? ''}${err.message ?? ''}`
+	}
+}

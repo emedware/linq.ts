@@ -1,5 +1,6 @@
 import { expect } from 'chai'
 import { from } from '../src'
+import '@linq.ts/core/mem-order'
 
 interface User {
 	id: number

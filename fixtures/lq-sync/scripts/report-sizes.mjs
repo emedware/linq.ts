@@ -1,47 +1,67 @@
 import { readFileSync } from 'node:fs'
 import { gzipSync } from 'node:zlib'
 
-// Size ceilings (raw + gzip bytes) for the slim sync bundle. Bump only with
+// Size ceilings (raw + gzip bytes) for the sync bundles. Bump only with
 // a recorded reason — the point of the fixture is to keep sync sugar cheap.
 // Baselines after the sync-read-entry split:
-// - read-only default (`src/main.ts`): bundle.js 39721 raw / 10732 gzip,
-//   bundle.min.js 15706 raw / 4595 gzip (sync `from` yields `DirectQueryable`
-//   views; CUD machinery arrives only via the `mem-cud` opt-in).
-// - `+mem-cud` variant (`src/main-cud.ts`): bundle.js 72824 raw / 18940 gzip,
-//   bundle.min.js 28980 raw / 8015 gzip (~10% headroom below). Carries the
-//   pre-split full-sync numbers (74214 / 18097, 33012 / 8403 at the
-//   slim-sync-bundle baseline).
-// - no-opt-in verbs control (`src/main-cud-oops.ts`): bundle-cud-oops.js
-//   42946 raw / 11358 gzip, bundle-cud-oops.min.js 17014 raw / 4839 gzip
-//   (~10% headroom below). Same verbs shape as `+mem-cud` but WITHOUT the
-//   opt-in import: must stay CUD-free and throw at execution.
+// - base-only default (`src/main.ts`): `where`/`select` only, NO feature
+//   imports. Must carry no optional implementation at all.
+// - ordering-only (`src/main-order.ts`): `mem-order` injected, nothing else.
+// - insert-only (`src/main-insert.ts`): `mem-insert` injected, no sibling
+//   write planners and no optional reads.
+// - combined (`src/main-combined.ts`): `mem-order` + `mem-group` +
+//   `mem-insert` union; sibling families excluded.
+// - full `mem` (`src/main-mem.ts`): every family enabled; reported
+//   separately, never a ceiling for narrow bundles.
+// - full-umbrella write (`src/main-cud.ts`): historical full-sync write
+//   comparison through the `mem` umbrella.
+// - no-opt-in controls (`src/main-cud-oops.ts`, `main-missing-*.ts`):
+//   verbs/missing-plugin shapes with no plugin import: CUD-free, throw at
+//   execution. Set AFTER measuring (task 6.2); do not copy narrow limits.
 const CEILINGS = {
 	'dist/bundle.js': { raw: 44000, gzip: 11900 },
 	'dist/bundle.min.js': { raw: 17500, gzip: 5100 },
-	'dist/bundle-cud.js': { raw: 81000, gzip: 21000 },
-	'dist/bundle-cud.min.js': { raw: 32000, gzip: 8900 },
-	'dist/bundle-cud-oops.js': { raw: 47300, gzip: 12500 },
-	'dist/bundle-cud-oops.min.js': { raw: 18800, gzip: 5400 },
+	'dist/bundle-order.js': { raw: 47000, gzip: 12800 },
+	'dist/bundle-order.min.js': { raw: 18300, gzip: 5450 },
+	'dist/bundle-insert.js': { raw: 65500, gzip: 17900 },
+	'dist/bundle-insert.min.js': { raw: 25400, gzip: 7400 },
+	'dist/bundle-combined.js': { raw: 69000, gzip: 18800 },
+	'dist/bundle-combined.min.js': { raw: 26400, gzip: 7780 },
+	'dist/bundle-mem.js': { raw: 83000, gzip: 20500 },
+	'dist/bundle-mem.min.js': { raw: 31800, gzip: 8650 },
+	'dist/bundle-cud.js': { raw: 97500, gzip: 24400 },
+	'dist/bundle-cud.min.js': { raw: 37300, gzip: 10150 },
+	'dist/bundle-cud-oops.js': { raw: 44700, gzip: 12200 },
+	'dist/bundle-cud-oops.min.js': { raw: 17500, gzip: 5150 },
+	'dist/bundle-missing-read.js': { raw: 43900, gzip: 11900 },
+	'dist/bundle-missing-read.min.js': { raw: 17450, gzip: 5130 },
+	'dist/bundle-missing-write.js': { raw: 43950, gzip: 11900 },
+	'dist/bundle-missing-write.min.js': { raw: 17450, gzip: 5150 },
 }
 
-// In-memory CUD machinery that the read-only default bundle must never
-// contain (plain bundle — minified renames identifiers, checked separately).
+// Write-bundle markers checked per entry above; this list fires for
+// narrow bundles that install NO write plugin (base, ordering, all
+// no-opt-in/missing controls). Write-enabled bundles (insert-only,
+// combined, full umbrella) take the CUD_PRESENT branch instead —
+// and the test file asserts per-family exclusion within them.
+// In-memory CUD machinery that narrow no-plugin bundles must never contain
+// (plain bundle — minified renames identifiers, checked separately).
 // `Sync*` names are stripped first so `SyncWriteOnlyQueryable` etc. don't
 // false-positive on the read-only shell guards.
 const CUD_MARKERS = [
 	'ATableBase',
 	'AQueryTable',
 	'installForwardingStubs',
-	'runDirectSync',
-	'runDirect',
-	'arrayDirectHandlers',
-	'setDirectHandlers',
-	'planMerge',
-	'planDeleteFrom',
-	'applyArrayMerge',
-	'applyArrayDeleteFrom',
-	'applySetMerge',
-	'applySetDeleteFrom',
+	'runDirectInsert',
+	'runDirectUpdate',
+	'runDirectDelete',
+	'runDirectMergeSync',
+	'runDirectUpsert',
+	'runArrayMerge(',
+	'runSetMerge(',
+	'runArrayDeleteFrom(',
+	'runSetDeleteFrom(',
+	'materializeMergeSource(',
 	'materializeMergeSourceSync',
 	'assertSingle',
 	'SyncWriteOnlyQueryable',
@@ -51,39 +71,39 @@ const CUD_MARKERS = [
 	'readLqEmitSource',
 ]
 
-// Async-stack markers that must never appear in either bundle (plain or
-// minified — minification keeps these identifiers). `Sync*` names are
-// stripped first so `SyncWriteOnlyQueryable` etc. don't false-positive.
+// Missing-plugin diagnostics that must surface verbatim (absent-plugin
+// controls prove the errors name the exact feature, never a sibling).
+const MISSING_DIAGNOSTICS = ['mem-order', 'mem-insert']
+
+// Async-stack markers that must never appear as CODE in any sync bundle
+// (plain or minified). Doc comments name these classes when explaining why
+// they are absent — `stripComments` runs before this check, so comment hits
+// don't count. Sync bundles dispatch through installed handlers +
+// SyncMemStore; the async adapter classes (MemStore/MemTable/MemQueryable/
+// MemTransaction as value-space classes) must be absent. `runArrayMerge(`
+// et al. are the async merge/deleteFrom runners (called with await in
+// mem-merge.ts asyncMerge) — distinct from the sync runArrayMergeSync
+// closure. The `MemTransaction` + async-merge markers trip only when a sync
+// bundle pulls the async entry or the async-only runners.
 const ASYNC_MARKERS = [
-	'MemQueryable',
-	'MemStore',
-	'MemTable',
-	'MemTransaction',
-	'BoundTable',
+	'class MemQueryable',
+	'class MemStore',
+	'class MemTable',
+	'class MemTransaction',
+	'class BoundTable',
 	'runTransaction',
-	'materializeMergeSource(',
-	'runArrayMerge(',
-	'runSetMerge(',
-	'runArrayDeleteFrom(',
-	'runSetDeleteFrom(',
 	'joinPending',
-	'WriteOnlyQueryable',
+	'class WriteOnlyQueryable',
 	'pending promise',
 	'constructLqEmitWrite(',
 ]
 
-// CUD-bearing outputs (`+mem-cud` variant): every CUD marker must be present —
-// guards the `sideEffects: false` + bare-import retention. `min: true`
-// markers survive terser verbatim (checked in both plain and `.min.js`);
-// class/function names terser renames get `min: false` (checked only in the
-// unminified bundle — the min bundle's execution tests cover behavior).
-const CUD_PRESENT = [
-	{ name: 'constructLqEmitWriteSync', min: true },
-	{ name: 'assertLqWriteTarget', min: true },
-	{ name: 'runDirectSync', min: false },
-	{ name: 'planMerge', min: false },
-	{ name: 'SyncWriteOnlyQueryable', min: false },
-]
+// CUD-bearing write outputs: presence is checked PER FILE below (emit
+// helpers only exist in compiled-`lq` bundles; `runDirectInsert` only
+// survives unminified output). This list stays empty — the bundle test
+// asserts per-family presence; this script only asserts absence for
+// read-only controls.
+const CUD_PRESENT = []
 
 function stripSyncNames(code) {
 	return code.replace(/Sync(?:MemStore|MemTable|WriteOnlyQueryable)/g, '')
@@ -123,14 +143,19 @@ for (const file of Object.keys(CEILINGS)) {
 			failed = true
 		}
 	}
-	// Read-only default + no-opt-in verbs control: no CUD machinery.
-	// `+mem-cud` variant: CUD present (guards the `sideEffects: false` +
-	// bare-import retention).
-	// `bundle-cud-oops` matches `-cud` by name but is the no-opt-in control:
-	// route it to the read-only (absent-markers) branch explicitly.
-	const isCud = file.includes('-cud') && !file.includes('-oops')
+	// Narrow bundles with no write plugins (base, ordering, and all
+	// no-opt-in/missing controls): no CUD machinery. Write-enabled narrow
+	// bundles (insert-only, combined) and the full-umbrella variants
+	// (bundle-mem, bundle-cud) take the CUD-present branch instead —
+	// absence there would mean the import was dropped.
+	const narrowReadOnly =
+		file === 'dist/bundle.js' ||
+		file === 'dist/bundle.min.js' ||
+		file.includes('bundle-order') ||
+		file.includes('-oops') ||
+		file.includes('missing')
 	const stripped = stripSyncNames(raw.toString('utf8'))
-	if (!isCud) {
+	if (narrowReadOnly) {
 		for (const marker of CUD_MARKERS) {
 			if (marker.startsWith('Sync') ? stripped.includes(marker) : code.includes(marker)) {
 				console.error(`  CUD MARKER PRESENT (read-only bundle): ${marker}`)
@@ -144,11 +169,11 @@ for (const file of Object.keys(CEILINGS)) {
 			if (isMin && !min) continue
 			// `code` has `Sync*` identifiers + guards stripped (async-marker
 			// hygiene); the CUD-presence signal checks the un-stripped text —
-			// a `sideEffects: false` drop of the bare `mem-cud` import would
-			// remove the class itself, not just its name occurrences.
+			// a `sideEffects` drop of a bare feature import would remove
+			// the class itself, not just its name occurrences.
 			const hay = marker.startsWith('Sync') ? codeForCud : code
 			if (!hay.includes(marker)) {
-				console.error(`  CUD MARKER ABSENT (+mem-cud bundle): ${marker}`)
+				console.error(`  CUD MARKER ABSENT (write bundle): ${marker}`)
 				failed = true
 			}
 		}

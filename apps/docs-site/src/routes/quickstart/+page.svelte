@@ -21,6 +21,14 @@ import { codeHtml } from '#lib/snippets.gen.js'
 <Code snippet={codeHtml['quickstart-mem']} />
 </div>
 
+<h2 class="text-2xl font-bold mt-8">In-memory plugins</h2>
+<p class="py-2 opacity-80 text-sm">
+	Base queries need no opt-in; each optional read, write, and transaction family is enabled by one side-effect-only import (no values exported). A full-memory umbrella (<code>import '@linq.ts/core/mem'</code>, no API values) enables every family at once; the cross-provider <code>join-across</code> runner stays separate. Note the names: <code>mem</code> imported from <code>@linq.ts/core</code> is the shared store <em>value</em> (query roots and factories), while the bare <code>import '@linq.ts/core/mem'</code> module is side-effect-only and exports no query API.
+</p>
+<div class="mt-2">
+<Code snippet={codeHtml['memory-plugins']} />
+</div>
+
 <h2 class="text-2xl font-bold mt-8">Same shape on SQL</h2>
 <div class="mt-2">
 <Code snippet={codeHtml['quickstart-sql']} />

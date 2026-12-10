@@ -2,25 +2,25 @@
 //
 // `from(Array/Set)` returns a live thin `SyncMemTableShell` (table-always
 // surface); any other non-string iterable returns a read-only
-// `DirectQueryable` view. `doExecute` throws until the `@linq.ts/core/mem-cud`
-// side-effect import installs the real `SyncMemTable` CUD wiring — reads
-// work, writes fail loudly. Terminals run synchronously.
+// `DirectQueryable` view. `doExecute` throws until a memory write feature
+// plugin (narrow `mem-insert`/`mem-update`/`mem-delete`/`mem-merge` or the
+// full `@linq.ts/core/mem` umbrella) installs handlers — reads work,
+// writes fail loudly. Terminals run synchronously.
 
 import type { MemHandle, SyncMemTableShell } from './mem-sync'
 import { SyncMemStore } from './mem-sync'
 import type { IterableRoot, SyncQueryable } from './query'
 import { assertReadableQueryable } from './write-only-common'
 
-export type { SyncMemTable } from './mem-cud'
-export type { SyncMemTableShell } from './mem-sync'
+export type { SyncMemTable, SyncMemTableShell } from './mem-sync'
 export { SyncMemStore } from './mem-sync'
 export type { SyncQueryable } from './query'
 export { isTable } from './table-brand'
 export type { WriteCommandOptions } from './write-only-common'
 export { assertReadableQueryable, isWriteOnlyQueryable } from './write-only-common'
-export type { SyncWriteOnlyQueryable } from './write-only-sync'
+export { SyncWriteOnlyQueryable } from './write-only-sync'
 
-/** Shared sync store shell (shells always; real CUD tables after `mem-cud`). */
+/** Shared sync store shell (shells always; real CUD tables after a write plugin). */
 export const syncStore = SyncMemStore.instance
 
 /** Sync root: Array/Set yield a thin table shell, other iterables a read-only view. Queryables pass through (no double-wrap). */

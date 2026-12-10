@@ -13,22 +13,17 @@ export * from './join-seam'
 export * from './join-spec'
 export * from './lx-types'
 export * from './mem'
+export { runArrayDirectSync, runSetDirectSync } from './mem-direct-compat'
+export { runArrayInsert, runSetInsert } from './mem-insert-impl'
+// Single `from`: `mem`'s writable-root overloads; `mem-linq`'s read-only
+// factory is intentionally excluded here to avoid the ambiguity.
+export { DirectQueryable, empty, from, MemQueryable, range, repeat } from './mem-linq'
 export type {
 	assertScalarInsertable,
 	assertSingle,
 	materializeMergeSourceSync,
 	resolvePatch,
-	runArrayDirectSync,
-	runArrayInsert,
-	runDirect,
-	runDirectInsert,
-	runDirectSync,
-	runSetDirectSync,
-	runSetInsert,
-} from './mem-cud'
-// Single `from`: `mem`'s writable-root overloads; `mem-linq`'s read-only
-// factory is intentionally excluded here to avoid the ambiguity.
-export { DirectQueryable, empty, from, MemQueryable, range, repeat } from './mem-linq'
+} from './mem-mutate-common'
 export * from './mem-sync'
 export * from './parse'
 export * from './pipeline'

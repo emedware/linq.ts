@@ -1,5 +1,6 @@
 import { expect } from 'chai'
 import { from } from '../src/sync'
+import '@linq.ts/core/mem-order'
 
 describe('sync ordering composition', () => {
 	const rows = [

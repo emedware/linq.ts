@@ -61,11 +61,16 @@ await build({
   `__from` (guarded `@linq.ts/lq/emit-sync` + `@linq.ts/core/sync` imports)
   so sync bundles never retain the async write class (`WriteOnlyQueryable`,
   `MemQueryable`, promise machinery). Use `'sync'` for sync-bundle builds
-  like `fixtures/lq-sync`. `emit-sync` imports `SyncWriteOnlyQueryable`
-  directly (no ctor param, no plugin splice) — add the hand-written
-  `import '@linq.ts/core/mem-cud'` side-effect once in the app when sync
-  writes must execute. Read templates emit no CUD import and bundle
-  read-only.
+  like `fixtures/lq-sync`. The plugin ALSO injects static bare imports for
+  each required memory feature (`import '@linq.ts/core/mem-order'`,
+  `import '@linq.ts/core/mem-insert'`, …) — derived from lowered operations,
+  deduplicated across all templates, skipping ones the app already wrote.
+  Migrations without the plugin's compile mode add those imports by hand
+  (one line, any file in the app); read templates emit no write-plugin
+  import and bundle read-only. `'async'` (default + explicit) injects no
+  memory imports — async memory apps import their narrow plugins (or the
+  full `@linq.ts/core/mem` umbrella) explicitly; Knex/provider-native ops
+  need none.
   Generic calls (`` lq<Row>`...` ``) work with any tag.
 
 Verify wiring with an invalid template: the build must fail naming the
@@ -117,7 +122,8 @@ calls over `@linq.ts/core/sync` roots. No async import, no promise in the path:
 
 ```ts
 import { from } from '@linq.ts/core/sync'
-import '@linq.ts/core/mem-cud' // one additive import restores sync writes
+import '@linq.ts/core/mem-insert' // one additive import enables sync inserts
+// (or '@linq.ts/core/mem' for every read/write family)
 
 // Even numbers from one Set into another — one `lq` command:
 const source = new Set([1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ n })))
@@ -131,9 +137,11 @@ console.log([...target].map((r) => r.n)) // [2, 4, 6, 8]
 
 Notes:
 
-- `from(Set)` over object rows returns a writable `SyncMemTable` with sync
-  verbs — but only with the `mem-cud` opt-in imported (hand-written, one
-  line, any file in the app). Without it, tables throw the opt-in error on
+- `from(Set)` over object rows returns a writable `SyncMemTable` shell with sync
+  verbs — but only with the matching write plugin imported (hand-written, one
+  line, any file in the app: `mem-insert` for inserts, `mem-update` /
+  `mem-delete` / `mem-merge` for the other verbs, or the full `mem` umbrella).
+  Without it, tables throw the missing-plugin error on
   write; non-Array/Set iterables (generators etc.) are read-only either way.
 - Compiled writes are parser-free via direct-verb emission (no
   `constructLqWrite` import): placeholder expressions evaluate once at

@@ -6,9 +6,8 @@
  * Compiled sync writes look like compiled async writes, just sync.
  */
 
-import { SyncWriteOnlyQueryable } from '@linq.ts/core/mem-cud'
 import type { SyncQueryable, WriteCommandOptions } from '@linq.ts/core/sync'
-import { SyncMemStore } from '@linq.ts/core/sync'
+import { SyncMemStore, SyncWriteOnlyQueryable } from '@linq.ts/core/sync'
 
 export * from './emit-read-sync'
 

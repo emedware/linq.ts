@@ -60,10 +60,16 @@
 	</code>
 	roots — no async import, no promise in the path. Write <code>select</code>s must project object
 	rows (<code>select {'{'} n: e.n {'}'}</code>; scalar <code>select e</code> is rejected, same rule
-	as the runtime tag). <code>emit-sync</code> imports
-	<code>SyncWriteOnlyQueryable</code> directly (no ctor param, no splice), so
-	add <code>import '@linq.ts/core/mem-cud'</code> once in the app
-	(hand-written CUD) when in-memory sync writes must execute.
+	as the runtime tag). Sync compilation (<code>flavor: 'sync'</code>) automatically
+	injects static bare imports for each required memory family
+	(<code>import '@linq.ts/core/mem-order'</code>,
+	<code>import '@linq.ts/core/mem-insert'</code>, ... — derived from lowered
+	operations, deduplicated, existing imports never duplicated); async
+	compilation (default + explicit) injects none — async memory apps import
+	their narrow plugins (or the full <code>import '@linq.ts/core/mem'</code>
+	umbrella) explicitly, and provider-native (Knex) operations need no memory
+	import at all. Fluent and runtime-tag code paths use the same explicit
+	imports: no automatic module loading anywhere.
 	Full agent guide: <code>packages/lq/skills/build/SKILL.md</code> (ships with
 	the <code>@linq.ts/lq</code> npm tarball as the <code>lq-build</code> skill).
 </p>
@@ -72,28 +78,23 @@
 
 <h2 class="text-2xl font-bold mt-6">Rollup + compiled-sync dogfood</h2>
 <p class="py-4 opacity-80">
-	<code>fixtures/lq-sync</code> applies the skill end to end: a read-only entry
-	(<code>from</code>/<code>orderby</code>/<code>select</code> over a source
-	<code>Set</code>, displaying <code>1..8</code>) plus a
-	<code>+mem-cud</code> write entry (one compiled sync <code>lq</code>
-	command inserting even numbers from a source <code>Set</code> into a target
-	<code>Set</code> via <code>@linq.ts/core/sync</code> + the
-	<code>@linq.ts/core/mem-cud</code> opt-in, displaying <code>2,4,6,8</code>).
-	It installs <code>@linq.ts/core</code>
-	+ <code>@linq.ts/lq</code> from packed tarballs (workspace-excluded, like an external user),
-	bundles each entry with rollup twice (plain + terser-minified, deps inlined via <code>nodeResolve</code>),
-	and its tests assert every bundle holds the expected numbers and carries no parser markers (<code>
-		desugar
-	</code>, <code>constructLqWrite</code>, <code>acorn</code>); the default carries no CUD
-	machinery while the <code>+mem-cud</code> output keeps it (markers-present assertion guards the
-	<code>sideEffects: false</code> + bare-import retention). Current sizes:
-	read-only <code>dist/bundle.js 39,721 bytes (gzip 10,732)</code>,
-	<code>dist/bundle.min.js 15,706 bytes (gzip 4,595)</code>;
-	<code>+mem-cud dist/bundle-cud.js 72,824 bytes (gzip 18,940)</code>,
-	<code>dist/bundle-cud.min.js 28,980 bytes (gzip 8,015)</code> (ceilings in
-	<code>scripts/report-sizes.mjs</code> + <code>test/bundle.test.mjs</code>). Re-verify with
-	<code>sh fixtures/lq-sync/refresh.sh</code>
-	(repacks tarballs, clean <code>npm install</code>, build + bundle + test).
+	<code>fixtures/lq-sync</code> tests packed tarballs as an external application would.
+	Its bundle matrix covers base filtering/projection (displaying <code>3..8</code>),
+	ordering (displaying <code>1..8</code>), insert-only and combined queries
+	(displaying <code>2,4,6,8</code>), full <code>mem</code> imports, and missing-plugin controls.
+	Each entry produces plain and terser-minified Rollup bundles, with raw and gzip size checks,
+	parser-free and self-contained output assertions, and feature-isolation checks.
+	Published installer files are explicitly marked as side-effectful so bare imports survive bundling.
+</p>
+<p class="py-4 opacity-80">
+	Measured minified sizes are: base <code>17,132 bytes (gzip 5,070)</code>,
+	ordering-only <code>17,846 bytes (gzip 5,311)</code>,
+	insert-only <code>24,899 bytes (gzip 7,280)</code>, and
+	full-memory compiled insert <code>36,748 bytes (gzip 10,018)</code>.
+	The ordering-only bundle currently exceeds the pre-modularization baseline
+	of <code>16,624 bytes (gzip 5,036)</code>; further reduction remains an optimization opportunity.
+	Re-verify with <code>sh fixtures/lq-sync/refresh.sh</code>
+	(repacks tarballs, clean install, build, bundles, size checks, and tests).
 </p>
 
 <Code snippet={codeHtml['lq-plugin-rollup']} />

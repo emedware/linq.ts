@@ -1,6 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { from, mem } from '@linq.ts/core'
-import '@linq.ts/core/mem-cud'
+import '@linq.ts/core/mem-delete'
+import '@linq.ts/core/mem-insert'
+import '@linq.ts/core/mem-merge'
+import '@linq.ts/core/mem-update'
 import { from as syncFrom } from '@linq.ts/core/sync'
 import { expect } from 'chai'
 import * as lqEmit from '../src/emit'
@@ -17,6 +20,8 @@ import {
 	lqPlugin,
 	validateSource,
 } from '../src/plugin'
+import '@linq.ts/core/mem-order'
+import '@linq.ts/core/mem-join'
 
 // File samples embed raw lq`...` templates. A block comment holds the
 // backtick char so no test source ever nests template literals (BT === '`').
@@ -202,11 +207,13 @@ describe('lq-build-plugin', () => {
 		) as { code: string }
 		expect(compiledFile.code).to.include('@linq.ts/lq/emit')
 		expect(compiledFile.code).to.not.include('constructLqWrite')
-		// Async flavor keeps the core barrel write path: no mem-cud splice.
+		// Async flavor keeps the core barrel write path: no narrow-plugin splice.
 		expect(compiledFile.code).to.not.include('mem-cud')
-		// Sync flavor: no mem-cud splice either — `emit-sync` imports
-		// `SyncWriteOnlyQueryable` directly, and the opt-in is a hand-written
-		// side-effect import when the app needs sync writes.
+		expect(compiledFile.code).to.not.include('mem-insert')
+		expect(compiledFile.code).to.not.include('mem-update')
+		// Sync flavor: no narrow-plugin splice either — `emit-sync` imports
+		// `SyncWriteOnlyQueryable` from the sync entry, and the opt-in is a
+		// hand-written side-effect import when the app needs sync writes.
 		const syncPlugin = lqPlugin({ mode: 'compile', flavor: 'sync' })
 		const syncWriteFile = (syncPlugin.transform as (c: string, id: string) => unknown)(
 			`import { lq } from '@linq.ts/lq/sync-types'\n${lqFile('delete u in ${t}')}`,
@@ -215,11 +222,13 @@ describe('lq-build-plugin', () => {
 		expect(syncWriteFile.code).to.include('@linq.ts/lq/emit-sync')
 		expect(syncWriteFile.code).to.not.include('__memCud')
 		expect(syncWriteFile.code).to.not.include('mem-cud')
+		expect(syncWriteFile.code).to.not.include('mem-insert')
 		const syncReadFile = (syncPlugin.transform as (c: string, id: string) => unknown)(
 			`import { lq } from '@linq.ts/lq/sync-types'\n${lqFile('from u in ${t} where u.id === 1 select u')}`,
 			'f.ts'
 		) as { code: string }
 		expect(syncReadFile.code).to.not.include('mem-cud')
+		expect(syncReadFile.code).to.not.include('mem-order')
 		void compiled
 	})
 	it('sync flavor emits constructLqEmitWriteSync with sync result modes', async () => {

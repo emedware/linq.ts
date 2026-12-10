@@ -1,3 +1,5 @@
+import '@linq.ts/core/mem-join'
+import '@linq.ts/core/mem-aggregate'
 import { range as coreRange, DirectQueryable, from as fromArray } from '@linq.ts/core'
 import { expect } from 'chai'
 import { arrayStaff, arrayUsers } from './parity-fixture'

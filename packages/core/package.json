@@ -9,6 +9,7 @@
       "import": "./dist/index.js",
       "require": "./dist/index.cjs"
     },
+    "./package.json": "./package.json",
     "./provide": {
       "types": "./dist/provide.d.ts",
       "import": "./dist/provide.js",
@@ -19,10 +20,65 @@
       "import": "./dist/sync.js",
       "require": "./dist/sync.cjs"
     },
-    "./mem-cud": {
-      "types": "./dist/mem-cud.d.ts",
-      "import": "./dist/mem-cud.js",
-      "require": "./dist/mem-cud.cjs"
+    "./mem": {
+      "types": "./dist/mem-all.d.ts",
+      "import": "./dist/mem-all.js",
+      "require": "./dist/mem-all.cjs"
+    },
+    "./mem-order": {
+      "types": "./dist/mem-order.d.ts",
+      "import": "./dist/mem-order.js",
+      "require": "./dist/mem-order.cjs"
+    },
+    "./mem-set": {
+      "types": "./dist/mem-set.d.ts",
+      "import": "./dist/mem-set.js",
+      "require": "./dist/mem-set.cjs"
+    },
+    "./mem-group": {
+      "types": "./dist/mem-group.d.ts",
+      "import": "./dist/mem-group.js",
+      "require": "./dist/mem-group.cjs"
+    },
+    "./mem-join": {
+      "types": "./dist/mem-join.d.ts",
+      "import": "./dist/mem-join.js",
+      "require": "./dist/mem-join.cjs"
+    },
+    "./mem-aggregate": {
+      "types": "./dist/mem-aggregate.d.ts",
+      "import": "./dist/mem-aggregate.js",
+      "require": "./dist/mem-aggregate.cjs"
+    },
+    "./mem-sequence": {
+      "types": "./dist/mem-sequence.d.ts",
+      "import": "./dist/mem-sequence.js",
+      "require": "./dist/mem-sequence.cjs"
+    },
+    "./mem-insert": {
+      "types": "./dist/mem-insert.d.ts",
+      "import": "./dist/mem-insert.js",
+      "require": "./dist/mem-insert.cjs"
+    },
+    "./mem-update": {
+      "types": "./dist/mem-update.d.ts",
+      "import": "./dist/mem-update.js",
+      "require": "./dist/mem-update.cjs"
+    },
+    "./mem-delete": {
+      "types": "./dist/mem-delete.d.ts",
+      "import": "./dist/mem-delete.js",
+      "require": "./dist/mem-delete.cjs"
+    },
+    "./mem-merge": {
+      "types": "./dist/mem-merge.d.ts",
+      "import": "./dist/mem-merge.js",
+      "require": "./dist/mem-merge.cjs"
+    },
+    "./mem-transaction": {
+      "types": "./dist/mem-transaction.d.ts",
+      "import": "./dist/mem-transaction.js",
+      "require": "./dist/mem-transaction.cjs"
     },
     "./join-across": {
       "types": "./dist/join-across-entry.d.ts",
@@ -30,7 +86,32 @@
       "require": "./dist/join-across-entry.cjs"
     }
   },
-  "sideEffects": false,
+  "sideEffects": [
+    "./dist/mem-all.js",
+    "./dist/mem-all.cjs",
+    "./dist/mem-order.js",
+    "./dist/mem-order.cjs",
+    "./dist/mem-set.js",
+    "./dist/mem-set.cjs",
+    "./dist/mem-group.js",
+    "./dist/mem-group.cjs",
+    "./dist/mem-join.js",
+    "./dist/mem-join.cjs",
+    "./dist/mem-aggregate.js",
+    "./dist/mem-aggregate.cjs",
+    "./dist/mem-sequence.js",
+    "./dist/mem-sequence.cjs",
+    "./dist/mem-insert.js",
+    "./dist/mem-insert.cjs",
+    "./dist/mem-update.js",
+    "./dist/mem-update.cjs",
+    "./dist/mem-delete.js",
+    "./dist/mem-delete.cjs",
+    "./dist/mem-merge.js",
+    "./dist/mem-merge.cjs",
+    "./dist/mem-transaction.js",
+    "./dist/mem-transaction.cjs"
+  ],
   "scripts": {
     "dev": "tsdown --watch",
     "build": "tsdown",

@@ -4,6 +4,7 @@ import type { Department, User } from '../../knex/tests/provider'
 import { clearQueries, executedQueries, provider } from '../../knex/tests/provider'
 import * as lqEmitRead from '../src/emit-read'
 import lq from '../src/index'
+import '@linq.ts/core/mem-join'
 import { compileSource, validateSource } from '../src/plugin'
 
 // File samples embed raw lq`...` templates without nesting template literals (BT === '`').

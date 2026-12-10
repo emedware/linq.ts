@@ -2,6 +2,9 @@ import { from as fromArray } from '@linq.ts/core'
 import { expect } from 'chai'
 import { arrayUsers, sortRows } from './parity-fixture'
 import { clearQueries, executedQueries, provider, type User } from './provider'
+import '@linq.ts/core/mem-set'
+import '@linq.ts/core/mem-aggregate'
+import '@linq.ts/core/mem-order'
 
 describe('query-language-parity: paging and ordering', () => {
 	beforeEach(() => {

@@ -4,16 +4,18 @@
  * `@linq.ts/core/sync` entry) points here so sync bundles never retain the
  * write machinery — planners, appliers, handler dicts, sync dispatch, the
  * `SyncMemTable`/verb wiring, or the write-only surface. Add the write edge
- * with one additive side-effect import, see `@linq.ts/core/mem-cud`, which
- * installs the real `SyncMemTable` (CUD verbs) onto the thin shell below and
- * patches `doExecute`. The async entry (`mem.ts`) reuses these shared
- * helpers — one copy, no duplication.
+ * with one additive side-effect import of a write feature plugin (narrow
+ * `mem-insert`/`mem-update`/`mem-delete`/`mem-merge` or the full `mem`
+ * umbrella), which installs handlers onto the thin shell below. The async
+ * entry (`mem.ts`) reuses these shared helpers — one copy, no duplication.
  */
 import type { Match, WriteCommand, WriteCommandSource, WriteTarget } from './cud'
 import { AExecutor } from './cud'
+import { memWriteSync, missingWriteFeatureError } from './mem-features'
 import { DirectQueryable } from './mem-linq'
 import type { SyncQueryable } from './query'
 import { assertIterableRoot, stableKey } from './query'
+import { TABLE_SOURCE } from './table-brand'
 import { assertReadableQueryable } from './write-only-common'
 
 /** Clone a row so stored, staged, and returned snapshots never alias each other. */
@@ -107,11 +109,14 @@ export function scalarRowKind(row: unknown): 'number' | 'string' | 'boolean' | '
  * surface); any other non-string iterable yields a read-only
  * `DirectQueryable` view. Carries the CUD verb surface itself — reads work,
  * writes dispatch through the owning store's `doExecute`, which throws the
- * `mem-cud` opt-in error until `mem-cud` installs the real runner. Keeps the
- * read-only sync bundle free of `table.ts`/`cud.ts` verb machinery (verbs are
- * hand-written one-liners here, not inherited).
+ * missing-plugin error until the matching write feature (`mem-insert`,
+ * `mem-update`, `mem-delete`, `mem-merge`) or the full `mem` umbrella is
+ * installed. Keeps the read-only sync bundle free of `table.ts`/`cud.ts`
+ * verb machinery (verbs are hand-written one-liners here, not inherited).
  */
 export interface SyncMemTableShell<Entry> extends SyncQueryable<Entry> {
+	/** Capability brand — write dispatch and LQ guards probe this, not `instanceof`. */
+	readonly [TABLE_SOURCE]: true
 	readonly handle: MemHandle<Entry>
 	readonly rows: MemHandle<Entry>
 	readonly store: SyncMemStoreShell
@@ -180,10 +185,18 @@ export interface SyncMemTableShell<Entry> extends SyncQueryable<Entry> {
 }
 
 /**
+ * Writable sync table name. The thin shell returned by
+ * `SyncMemStoreShell.from` already carries the full CUD verb surface
+ * (dispatching through installed write handlers, missing-plugin error
+ * otherwise), so this is a plain alias: no separate class, no `table.ts`
+ * inheritance in the read-only bundle.
+ */
+export type SyncMemTable<Entry> = SyncMemTableShell<Entry>
+
+/**
  * Shared sync root: `from` over Array/Set yields a thin `SyncMemTableShell`
- * (table-always surface, throwing `doExecute`); other iterables yield a
- * read-only `DirectQueryable` view. `mem-cud` installs the real CUD table
- * wiring onto this shell at import.
+ * (table-always surface, missing-plugin `doExecute`); other iterables yield a
+ * read-only `DirectQueryable` view.
  */
 export class SyncMemStoreShell extends AExecutor<MemHandle, false> {
 	private static shared: SyncMemStoreShell | undefined
@@ -210,8 +223,8 @@ export class SyncMemStoreShell extends AExecutor<MemHandle, false> {
 			const collection = source as MemHandle<object>
 			const view = SyncMemStore.readableFrom(collection as unknown as Iterable<object>)
 			// Table-always surface: reads delegate to the live view, writes
-			// dispatch through the store so the missing opt-in throws the
-			// `mem-cud` hint (and the installed runner executes post-opt-in).
+			// dispatch through the store (missing-plugin hint until a write
+			// plugin installs its handlers; installed runners execute).
 			// Hand-written one-liners — no `table.ts` inheritance in the
 			// read-only bundle.
 			const verbs = {
@@ -322,6 +335,7 @@ export class SyncMemStoreShell extends AExecutor<MemHandle, false> {
 				},
 			}
 			const shell = Object.assign(Object.create(view), verbs, {
+				[TABLE_SOURCE]: true as const,
 				handle: collection,
 				rows: collection,
 				store: self,
@@ -341,18 +355,36 @@ export class SyncMemStoreShell extends AExecutor<MemHandle, false> {
 		const owner = SyncMemStore.instance as unknown as AExecutor<MemHandle, false>
 		return new DirectQueryable(source as Iterable<Entry>, [], owner)
 	}
-	protected doExecute(): never {
-		throw new Error(
-			`Sync CUD is not installed: add \`import '@linq.ts/core/mem-cud'\` once ` +
-				`(any file in the app) to enable sync writes.`
-		)
+	protected doExecute<Target extends object, Source>(
+		target: WriteTarget<Target, MemHandle, false>,
+		command: WriteCommand<Target, Source>,
+		result: 'count'
+	): number
+	protected doExecute<Target extends object, Source>(
+		target: WriteTarget<Target, MemHandle, false>,
+		command: WriteCommand<Target, Source>,
+		result: 'rows'
+	): readonly Target[]
+	protected doExecute<Target extends object, Source>(
+		target: WriteTarget<Target, MemHandle, false>,
+		command: WriteCommand<Target, Source>,
+		result: 'count' | 'rows'
+	): number | readonly Target[] {
+		const handler = memWriteSync(command.kind) as unknown as
+			| ((target: MemHandle<Target>, command: WriteCommand<Target, Source>) => readonly Target[])
+			| undefined
+		if (handler === undefined) throw missingWriteFeatureError(`sync ${command.kind}`, command.kind)
+		const collection = (target as unknown as { handle: MemHandle<Target> }).handle
+		const rows = handler(collection, command)
+		return result === 'count' ? rows.length : rows
 	}
 }
 
 /**
  * Readable sync in-memory root shell (see `SyncMemStoreShell`): `from`
  * returns thin table shells for Array/Set, read-only views otherwise.
- * `doExecute` throws until `@linq.ts/core/mem-cud` patches the runner.
+ * `doExecute` dispatches through installed write handlers and throws the
+ * missing-plugin error when the matching feature is not installed.
  */
 export type SyncMemStore = SyncMemStoreShell
 // (no biome-ignore: `type X` + `const X` in different declarations is the

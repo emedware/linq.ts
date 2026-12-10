@@ -1,144 +1,40 @@
-import type { Transaction, WriteCommand, WriteCommandSource, WriteTarget } from './cud'
+import type { Transaction, WriteCommand, WriteTarget } from './cud'
 import { AExecutor, guardScopedQuery } from './cud'
-import {
-	applyArrayDeleteFrom,
-	applyArrayMerge,
-	applySetDeleteFrom,
-	applySetMerge,
-	runArrayDirectSync,
-	runSetDirectSync,
-} from './mem-cud'
+import { memWriteAsync, missingWriteFeatureError } from './mem-features'
 import { DirectQueryable, empty, MemQueryable, range, repeat, setDefaultMemOwner } from './mem-linq'
 import type { MemHandle } from './mem-sync'
 import { cloneRow, isObjectCollection, scalarCollectionKind } from './mem-sync'
+import { assertMemTransactionEnabled } from './mem-transaction-guard'
 import { memTableExtraMethods } from './method-names'
 import type { IterableRoot, MemTableExtras, Queryable, SyncQueryable } from './query'
 import { AStore } from './store'
 import { ATable } from './table'
 import { idFct } from './utils'
-import { assertReadableQueryable } from './write-only-common'
 
-export type { SyncMemTable } from './mem-cud'
-export type { MemHandle } from './mem-sync'
+export type { MemHandle, SyncMemTable } from './mem-sync'
 // Back-compat: `mem.ts` stays the full async+sync entry, so sync helpers
-// historically imported from here keep resolving. The dedicated write edge
-// is `./mem-cud`; new code (and the `@linq.ts/core/sync` entry) imports the
-// table + store from `./mem-sync` directly.
+// historically imported from here keep resolving. Table shells dispatch
+// through installed write handlers; new code (and the `@linq.ts/core/sync`
+// entry) imports the table + store from `./mem-sync` directly.
 export { SyncMemStore, scalarCollectionKind } from './mem-sync'
 
 /**
- * Materialize a merge/deleteFrom source once, before the target mutates. Accepts any
- * enumerable queryable (memory roots, derived views, other providers'
- * sync sources, or async sources resolved via `toArray`); anything else is
- * rejected before the target changes.
+ * Dispatch to the installed async write handler for `command.kind`.
+ * Disabled commands throw the actionable missing-plugin diagnostic naming
+ * the exact feature import — before the target mutates.
  */
-async function materializeMergeSource<Source>(
-	source: WriteCommandSource<Source>,
-	op = 'mergeFrom'
-): Promise<Source[]> {
-	assertReadableQueryable(source, op)
-	if (source == null || typeof (source as Queryable<Source>).toArray !== 'function') {
-		throw new Error(`${op} source must be a queryable with toArray().`)
-	}
-	const sync = (source as unknown as { syncQueryable?: SyncQueryable<Source> }).syncQueryable
-	const raw: unknown =
-		sync !== undefined ? sync.toArray() : await (source as Queryable<Source>).toArray()
-	if (
-		typeof raw === 'string' ||
-		raw == null ||
-		typeof (raw as Iterable<Source>)[Symbol.iterator] !== 'function'
-	) {
-		throw new Error(`${op} source must be enumerable before changing the target.`)
-	}
-	return [...(raw as Iterable<Source>)].map((row) => cloneRow(row as object) as Source)
-}
-
-/**
- * Merge a materialized source into an array target. The source is read once
- * before any mutation; matches and actions are fully computed before the
- * array changes, so any failure leaves the array untouched.
- */
-async function runArrayMerge<Target extends object, Source>(
-	rows: Target[],
-	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
-): Promise<readonly Target[]> {
-	const sourceRows = await materializeMergeSource(command.source)
-	return applyArrayMerge(rows as object[], sourceRows, command as never) as readonly Target[]
-}
-/**
- * Delete a materialized source's hit-set from an array target. The source is
- * read once before any mutation; the hit-set is fully computed before the
- * array changes, so any match error or guard rejection leaves the array
- * untouched. Removed rows return as independent pre-image clones.
- */
-async function runArrayDeleteFrom<Target extends object, Source>(
-	rows: Target[],
-	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
-): Promise<readonly Target[]> {
-	const sourceRows = await materializeMergeSource(command.source, 'deleteFrom')
-	return applyArrayDeleteFrom(rows as object[], sourceRows, command as never) as readonly Target[]
-}
-/**
- * Merge a materialized source into a Set target. Works from an ordered
- * snapshot: matched members are patched in place only after the full plan
- * succeeds, inserts are added in source order, and affected snapshots return
- * in source order.
- */
-async function runSetMerge<Target extends object, Source>(
-	rows: Set<Target>,
-	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>
-): Promise<readonly Target[]> {
-	const sourceRows = await materializeMergeSource(command.source)
-	return applySetMerge(rows as Set<object>, sourceRows, command as never) as readonly Target[]
-}
-/**
- * Delete a materialized source's hit-set from a Set target. Works from an
- * ordered snapshot: the hit-set is fully computed before any member is
- * removed, so any match error or guard rejection leaves the set untouched.
- */
-async function runSetDeleteFrom<Target extends object, Source>(
-	rows: Set<Target>,
-	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>
-): Promise<readonly Target[]> {
-	const sourceRows = await materializeMergeSource(command.source, 'deleteFrom')
-	return applySetDeleteFrom(rows as Set<object>, sourceRows, command as never) as readonly Target[]
-}
-
-/**
- * In-place command runner over `rows` — async merge/deleteFrom edges via the
- * async materializer; all other commands already run synchronously.
- */
-function runArrayDirect<Target extends object, Source>(
-	rows: Target[],
-	command: WriteCommand<Target, Source>
-): Promise<readonly Target[]> | readonly Target[] {
-	if (command.kind === 'mergeFrom') return runArrayMerge(rows, command)
-	if (command.kind === 'deleteFrom') return runArrayDeleteFrom(rows, command)
-	return runArrayDirectSync(rows as object[], command as never) as readonly Target[]
-}
-
-/** Set-native command runner — async merge/deleteFrom edges via the async materializer. */
-function runSetDirect<Target extends object, Source>(
-	rows: Set<Target>,
-	command: WriteCommand<Target, Source>
-): Promise<readonly Target[]> | readonly Target[] {
-	if (command.kind === 'mergeFrom') return runSetMerge(rows, command)
-	if (command.kind === 'deleteFrom') return runSetDeleteFrom(rows, command)
-	return runSetDirectSync(rows as Set<object>, command as never) as readonly Target[]
-}
-
-/** Dispatch to the array or Set runner based on the backing collection. */
 function runDirect<Target extends object, Source>(
 	target: MemHandle<Target>,
 	command: WriteCommand<Target, Source>
 ): Promise<readonly Target[]> | readonly Target[] {
-	if (target instanceof Set)
-		return runSetDirect(target as Set<object>, command as never) as
-			| Promise<readonly Target[]>
-			| readonly Target[]
-	return runArrayDirect(target as object[], command as never) as
-		| Promise<readonly Target[]>
-		| readonly Target[]
+	const handler = memWriteAsync(command.kind) as unknown as
+		| ((
+				target: MemHandle<Target>,
+				command: WriteCommand<Target, Source>
+		  ) => Promise<readonly Target[]> | readonly Target[])
+		| undefined
+	if (handler === undefined) throw missingWriteFeatureError(command.kind, command.kind)
+	return handler(target, command)
 }
 
 /**
@@ -272,6 +168,7 @@ export class MemStore extends AStore<MemHandle> {
 		return this
 	}
 	beginTransaction(): Promise<MemTransaction> {
+		assertMemTransactionEnabled('beginTransaction')
 		return Promise.resolve(new MemTransaction(this))
 	}
 	/**
@@ -283,6 +180,7 @@ export class MemStore extends AStore<MemHandle> {
 	beginScopedTransaction(
 		targets: readonly WriteTarget<unknown, MemHandle>[]
 	): Promise<MemTransaction> {
+		assertMemTransactionEnabled('beginScopedTransaction')
 		for (const target of targets) {
 			if (target == null || typeof target !== 'object' || !('handle' in target)) {
 				throw new Error('Transaction target must be a writable root with a handle.')
@@ -364,6 +262,7 @@ export class MemTransaction extends AExecutor<MemHandle> implements Transaction<
 	 * @throws when the transaction is settled, or the target belongs to another executor
 	 */
 	query<Entry extends object>(target: WriteTarget<Entry, MemHandle>): Queryable<Entry> {
+		assertMemTransactionEnabled('MemTransaction.query')
 		if (this.settled) throw new Error('Transaction has already been committed or rolled back.')
 		if ((target as WriteTarget<Entry, MemHandle>).owner !== this.owner)
 			throw new Error('Write target belongs to another CUD executor.')
@@ -399,6 +298,7 @@ export class MemTransaction extends AExecutor<MemHandle> implements Transaction<
 		c: WriteCommand<Target, Source>,
 		r: 'count' | 'rows'
 	): Promise<number | readonly Target[]> {
+		assertMemTransactionEnabled('MemTransaction.execute')
 		if (this.settled)
 			return Promise.reject(new Error('Transaction has already been committed or rolled back.'))
 		const rows = (await runDirect(
@@ -408,6 +308,7 @@ export class MemTransaction extends AExecutor<MemHandle> implements Transaction<
 		return r === 'count' ? rows.length : rows
 	}
 	async commit(): Promise<void> {
+		assertMemTransactionEnabled('MemTransaction.commit')
 		if (this.settled) throw new Error('Transaction has already been committed or rolled back.')
 		for (const [live, copy] of this.staged) {
 			if (Array.isArray(live)) {
@@ -422,6 +323,7 @@ export class MemTransaction extends AExecutor<MemHandle> implements Transaction<
 		this.settled = true
 	}
 	async rollback(): Promise<void> {
+		assertMemTransactionEnabled('MemTransaction.rollback')
 		if (this.settled) throw new Error('Transaction has already been committed or rolled back.')
 		this.staged.clear()
 		this.settled = true

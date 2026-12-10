@@ -3,7 +3,7 @@
 // `join()` across execution contexts dispatches here. The default stub throws
 // a "no join-across configured" error naming the opt-in subpath import before
 // any SQL executes; `installJoinAcrossResolver()` (called by the join-across
-// entry on import, mem-cud precedent) swaps in the real runner exactly once.
+// entry on import, narrow-plugin precedent) swaps in the real runner exactly once.
 //
 // Type-only spec types (see `./join-spec`) keep this module runner-free:
 // importing `join-spec` values here would drag key probes + strategy

@@ -1,3 +1,4 @@
+import '../src/mem-sequence'
 import { expect } from 'chai'
 import { from } from '../src/index'
 

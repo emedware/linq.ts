@@ -37,6 +37,12 @@ import {
 	toBindings,
 	validateIndexArg,
 } from '@linq.ts/core/provide'
+import '@linq.ts/core/mem-order'
+import '@linq.ts/core/mem-set'
+import '@linq.ts/core/mem-group'
+import '@linq.ts/core/mem-join'
+import '@linq.ts/core/mem-aggregate'
+import '@linq.ts/core/mem-sequence'
 import { decodeCell } from './decode'
 import type { DiscoveryCache } from './discovery'
 import { resolveTable } from './discovery'

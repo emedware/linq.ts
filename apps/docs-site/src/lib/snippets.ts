@@ -38,6 +38,7 @@ pnpm --filter docs-site dev  # docs at http://localhost:5174`,
 	'quickstart-mem': {
 		lang: 'ts',
 		code: `import { from } from '@linq.ts/core'
+import '@linq.ts/core/mem-order' // side-effect only: enables orderBy/thenBy
 
 // users is an array (or Set) of rows — from() wraps it in a Queryable
 const names = await from(users)
@@ -46,6 +47,39 @@ const names = await from(users)
 	.select((u) => u.name)
 	.toArray()
 // ['Bob', 'David']`,
+	},
+	'memory-plugins': {
+		lang: 'ts',
+		code: `import { from, mem } from '@linq.ts/core'
+// mem above is the shared store VALUE (query roots + factories).
+// The side-effect module '@linq.ts/core/mem' below is different:
+// no values exported — importing it only installs every family.
+
+// base API needs no opt-in: from/range/repeat/empty, iteration,
+// where/select/selectMany, skip/take, bind, element terminals,
+// any/all/contains/sequenceEqual, count/longCount,
+// toArray/toList/toDictionary/toHashSet, cast/ofType
+// normal query entries: from/mem from '@linq.ts/core',
+// from from '@linq.ts/core/sync' (sync flavor)
+import '@linq.ts/core/mem-order' // orderBy/thenBy/order
+import '@linq.ts/core/mem-set' // distinct/union/intersect/except (+By)
+import '@linq.ts/core/mem-group' // groupBy/countBy/aggregateBy/toLookup
+import '@linq.ts/core/mem-join' // local join/groupJoin
+import '@linq.ts/core/mem-aggregate' // sum/avg/min/max/minBy/maxBy/aggregate
+import '@linq.ts/core/mem-sequence' // concat/append/reverse/skipWhile/chunk/zip/...
+import '@linq.ts/core/mem-insert' // insert/insertGet
+import '@linq.ts/core/mem-update' // update/updateGet
+import '@linq.ts/core/mem-delete' // delete/deleteGet
+import '@linq.ts/core/mem-merge' // upsert/mergeFrom/deleteFrom (+Get twins)
+// deleteFrom lives in mem-merge, not mem-delete
+import '@linq.ts/core/mem-transaction' // async memory transactions
+import '@linq.ts/core/mem' // umbrella: every family above, no API values
+// join-across stays separate: memory-to-remote joins still need it
+
+// each import is side-effect-only: it installs the family for the app,
+// enables roots built before the import, and never exports query values.
+// without its family, the op throws naming the exact import, before
+// reading (reads) or mutating (writes) anything.`,
 	},
 	'quickstart-sql': {
 		lang: 'ts',
@@ -76,7 +110,9 @@ const rows = await lq<User>\`
 	},
 	'quickstart-page': {
 		lang: 'ts',
-		code: `// paging stays on the query — mem slices, SQL adds LIMIT/OFFSET
+		code: `import '@linq.ts/core/mem-order' // side-effect only: enables orderBy
+
+// paging stays on the query — mem slices, SQL adds LIMIT/OFFSET
 const page = await users
 	.where((u) => u.department === 'IT')
 	.orderBy((u) => u.age)
@@ -132,7 +168,9 @@ await q.toArray() // still HR rows`,
 	},
 	'core-filter-sync': {
 		lang: 'ts',
-		code: `// sync-only helpers (in-memory + grouped inners) take partials too
+		code: `import '@linq.ts/core/mem-sequence' // side-effect only: enables skipWhile/takeWhile
+
+// sync-only helpers (in-memory + grouped inners) take partials too
 const top2 = users.syncQueryable
 	.takeWhile({ active: true })
 	.toArray()
@@ -182,7 +220,9 @@ for await (const u of provider.from<User>('users').take(5)) {
 	},
 	'core-projection': {
 		lang: 'ts',
-		code: `const names = await users
+		code: `import '@linq.ts/core/mem-set' // side-effect only: enables distinct/distinctBy
+
+const names = await users
 	.select((u) => u.name)
 	.toArray()
 
@@ -195,7 +235,9 @@ const uniqEmails = await users.select((u) => u.email).distinct().toArray()`,
 	},
 	'core-ordering': {
 		lang: 'ts',
-		code: `const page = await users
+		code: `import '@linq.ts/core/mem-order' // side-effect only: enables orderBy/thenBy
+
+const page = await users
 	.orderBy((u) => u.age)
 	.thenByDescending((u) => u.name)
 	.skip(10)
@@ -204,7 +246,9 @@ const uniqEmails = await users.select((u) => u.email).distinct().toArray()`,
 	},
 	'core-join': {
 		lang: 'ts',
-		code: `const rows = await users
+		code: `import '@linq.ts/core/mem-join' // side-effect only: enables local join/groupJoin
+
+const rows = await users
 	.join(
 		departments,
 		(u) => u.deptId,
@@ -215,7 +259,9 @@ const uniqEmails = await users.select((u) => u.email).distinct().toArray()`,
 	},
 	'core-join-left': {
 		lang: 'ts',
-		code: `// left join: unmatched outers survive with a null inner
+		code: `import '@linq.ts/core/mem-join' // side-effect only: enables local join/groupJoin
+
+// left join: unmatched outers survive with a null inner
 const rows = await users
 	.join(
 		departments,
@@ -279,7 +325,9 @@ const rows = await users
 	},
 	'core-setops': {
 		lang: 'ts',
-		code: `// union / intersect / except (+ *By keyed variants), concat, distinct
+		code: `import '@linq.ts/core/mem-set' // side-effect only: enables set ops
+
+// union / intersect / except (+ *By keyed variants), concat, distinct
 const hires = await itStaff.union(hrStaff).toArray()
 const both = await itStaff.intersect(managers).toArray()
 const onlyIt = await itStaff.except(managers).toArray()
@@ -289,12 +337,17 @@ const byEmail = await users.distinctBy((r) => r.email).toArray()`,
 	},
 	'core-agg': {
 		lang: 'ts',
-		code: `const headcount = await users.count()
+		code: `import '@linq.ts/core/mem-aggregate' // side-effect only: enables reductions
+
+const headcount = await users.count()
 const totalAge = users.sum((u) => u.age)`,
 	},
 	'core-agg-group': {
 		lang: 'ts',
-		code: `const byDept = await users
+		code: `import '@linq.ts/core/mem-group' // side-effect only: enables groupBy
+import '@linq.ts/core/mem-aggregate' // side-effect only: enables average
+
+const byDept = await users
 	.groupBy((u) => u.department)
 	.select((g) => ({ dept: g.key, n: g.count(), avg: g.average((u) => u.age) }))
 	.toArray()`,
@@ -346,9 +399,11 @@ await staff.mergeFrom(newHires, (t, s) => t.id === s.id, {
 	'sync-writes': {
 		lang: 'ts',
 		code: `import { from } from '@linq.ts/core/sync'
-import '@linq.ts/core/mem-cud' // one additive import restores sync writes
+import '@linq.ts/core/mem-insert'
+import '@linq.ts/core/mem-update'
+import '@linq.ts/core/mem-merge' // upsert/mergeFrom/deleteFrom
 
-const users = from(rows) // object array => SyncMemTable (sync verbs)
+const users = from(rows) // object array => SyncMemTable shell (sync verbs)
 users.update({ id: 1 }, { age: 12 }) // => 1, no promise; live array patched
 users.deleteFrom([{ id: 2 }], (t, s) => t.id === s.id)
 users.mergeFrom(newHires, (t, s) => t.id === s.id, {
@@ -718,10 +773,11 @@ export default {
 	output: [{ file: 'dist/bundle.js', format: 'es' }],
 	// flavor: 'sync' emits constructLqEmitWriteSync + __from (sync entry),
 	// so sync bundles never retain the async write class. emit-sync
-	// imports SyncWriteOnlyQueryable directly (no ctor param, no plugin
-	// splice); add the mem-cud side-effect import once in the app when
-	// sync writes must execute (see SKILL.md section 1);
-	// read templates emit no CUD import and bundle read-only.
+	// imports SyncWriteOnlyQueryable from the sync entry (no ctor param, no
+	// plugin splice); add narrow write-plugin side-effect imports (or the
+	// full mem umbrella) once in the app when sync writes must execute
+	// (see SKILL.md section 1);
+	// read templates emit no write-plugin import and bundle read-only.
 	plugins: [lqPlugin({ mode: 'compile', flavor: 'sync' })],
 }`,
 	},

@@ -8,6 +8,11 @@ import {
 	range,
 	repeat,
 } from '../src'
+import '../src/mem-set'
+import '../src/mem-group'
+import '../src/mem-join'
+import '../src/mem-aggregate'
+import '../src/mem-sequence'
 
 /** Sync in-memory root: the only surface carrying the memory-only sequence ops. */
 function sync<Entry>(rows: Entry[]): DirectQueryableType<Entry> {

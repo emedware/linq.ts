@@ -1,6 +1,7 @@
 import { expect } from 'chai'
 import { from, parsePredicate } from '../src/provide'
 import { from as syncFrom } from '../src/sync'
+import '@linq.ts/core/mem-order'
 
 describe('explicit-bind: mem/sync snapshot semantics (2.2)', () => {
 	const rows = [{ stuff: 1 }, { stuff: 5 }, { stuff: 10 }]

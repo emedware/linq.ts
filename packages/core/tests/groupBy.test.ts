@@ -1,3 +1,5 @@
+import '../src/mem-group'
+import '../src/mem-aggregate'
 import { expect } from 'chai'
 import { from } from '../src'
 

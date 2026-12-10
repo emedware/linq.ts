@@ -6,6 +6,8 @@ import { arrayDepartments, arrayUsers } from '../../knex/tests/parity-fixture'
 import type { Department, User } from '../../knex/tests/provider'
 import { clearQueries, executedQueries, provider } from '../../knex/tests/provider'
 import lq from '../src/index'
+import '@linq.ts/core/mem-group'
+import '@linq.ts/core/mem-join'
 
 describe('lq knex parity', () => {
 	beforeEach(() => {

@@ -19,9 +19,13 @@
 import {
 	type ATable,
 	assertReadableQueryable,
+	collectEmitFeatures,
 	from as coreFrom,
+	featureForWriteKind,
 	isTable,
 	isWriteOnlyQueryable,
+	type LqEmitOpKind,
+	type MemFeatureId,
 	MemStore,
 	type PendingWriteOptions,
 	type Queryable,
@@ -387,6 +391,13 @@ export interface LqAnalysis {
 	sourceIndex: number
 	ops: LqEmitOp[]
 	lets: Record<string, string>
+	/**
+	 * Memory features required when emitting with `flavor: 'sync'`.
+	 * Derived from lowered operations (not keyword scans): one entry per
+	 * emitted optional method, in first-use order. Write analyses report
+	 * their kinds separately (see `LqWriteAnalysis.features`).
+	 */
+	features: MemFeatureId[]
 }
 
 /** Structural analysis of a write template for compile emission. */
@@ -407,6 +418,36 @@ export interface LqWriteAnalysis {
 	wheres: string[]
 	/** Normalized terminal object selection (receiver-expanded); null for delete. */
 	selectFrag: string | null
+	/**
+	 * Memory features required when emitting with `flavor: 'sync'`: the
+	 * write kind's feature first, then features of any source-query
+	 * operations required to build the command (currently base-only, but
+	 * recorded structurally for forward compatibility).
+	 * Single-target insert: `['mem-insert']`; source-driven update/delete:
+	 * `['mem-merge']`; every emitted command dispatches to exactly one
+	 * write feature whose handlers execute it.
+	 */
+	features: MemFeatureId[]
+}
+
+export type { LqEmitOpKind } from '@linq.ts/core'
+export {
+	collectEmitFeatures,
+	featureForEmitOpKind,
+	featureForWriteKind,
+	featuresForEmitOpKind,
+} from '@linq.ts/core'
+
+/**
+ * Union of required features across read ops, deduplicated in first-use
+ * order. Base-only templates yield `[]` (no import needed).
+ *
+ * Delegates to the shared kind-based manifest in `mem-features.ts` — one
+ * source of truth with the runtime dispatch (no generated string
+ * heuristics, no keyword scans).
+ */
+function collectOpFeatures(ops: LqEmitOp[]): MemFeatureId[] {
+	return collectEmitFeatures(ops.map((op) => op.type as LqEmitOpKind))
 }
 
 /** Terminal select shared checks: parseability + duplicate keys (shape-agnostic).
@@ -540,6 +581,17 @@ function parseWriteTemplate(
 export function analyzeWriteStructure(body: string, valuesLength: number): LqWriteAnalysis | null {
 	try {
 		const { spec, shape } = parseWriteTemplate(body, valuesLength)
+		// Source-driven update/delete lower to mergeFrom/deleteFrom commands
+		// (single dispatch kind), not update/delete — record the emitted kind.
+		const singleTarget = spec.sourceVar === null && spec.targetKey === null
+		const emittedKind =
+			spec.op === 'update' || spec.op === 'delete'
+				? singleTarget
+					? spec.op
+					: spec.op === 'update'
+						? 'mergeFrom'
+						: 'deleteFrom'
+				: 'insert'
 		return {
 			op: spec.op,
 			rangeVar: spec.rangeVar,
@@ -550,6 +602,7 @@ export function analyzeWriteStructure(body: string, valuesLength: number): LqWri
 			sourceKey: spec.sourceKey,
 			wheres: [...shape.wheres],
 			selectFrag: shape.selectFrag,
+			features: [featureForWriteKind(emittedKind)],
 		}
 	} catch {
 		return null
@@ -2472,7 +2525,7 @@ function analyzeStructureInner(
 	const last = ops[ops.length - 1]
 	if (last.type !== 'select' && last.type !== 'group') return null
 	if (sourceIndex < 0) return null
-	return { rangeVar, sourceIndex, ops, lets }
+	return { rangeVar, sourceIndex, ops, lets, features: collectOpFeatures(ops) }
 }
 
 /** Expand `let` bindings textually (analysis copy of `applyLets`). */

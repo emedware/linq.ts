@@ -5,6 +5,8 @@ import { clearQueries, executedQueries, provider, type User } from '../../knex/t
 import * as emit from '../src/emit-read'
 import * as emitSync from '../src/emit-read-sync'
 import lq from '../src/index'
+import '@linq.ts/core/mem-group'
+import '@linq.ts/core/mem-aggregate'
 import { compileSource, validateSource } from '../src/plugin'
 
 const rows = [

@@ -25,9 +25,8 @@ not statically analyzable SHALL throw a verbose build error — never kept as a
 runtime `lq` tag as-is. Invalid shapes report the runtime-identical validation
 diagnostic; valid-but-uncompilable shapes (pair-carry second-`from` with later
 outer use, `join` after `group ... into` (scalar-`into` joins and left-join
-after any `into` stay rejected),
-`where` after `group ... into`, stub re-run divergence) report WHY they don't
-compile with a fix hint.
+after any `into` stay rejected), `orderby` after any `into` continuation, stub
+re-run divergence) report WHY they don't compile with a fix hint.
 
 #### Scenario: Compiled output parity
 - **WHEN** compiling `` lq`from u in ${users} where u.age > 25 select u.name` ``
@@ -40,7 +39,7 @@ compile with a fix hint.
   providers.
 
 #### Scenario: Uncompilable shape throws WHY
-- **WHEN** compiling a valid-but-uncompilable shape (e.g. `where` after `group ... into`)
+- **WHEN** compiling a valid-but-uncompilable shape (e.g. `orderby` after `group ... into`)
 - **THEN** the build fails with a diagnostic naming the reason and the fix
   (project with `select` first), and `validate-only` mode passes the same file.
 
@@ -50,9 +49,9 @@ Compile emission SHALL cover `select … into` continuations, `join` after a
 `select … into` continuation (inner join, incl. `join ... into g` groupJoin
 fused at the terminal `select`, via the object-projection chain so the
 `into`-alias keys address the projected rows on every provider), `where`
-after a `group ... into` continuation (key-only `where` pushes down to a
-pre-group `.where()`; aggregate `where` filters grouped rows via the HAVING
-stage with full parity), value placeholders in expression position
+after a `group ... into` continuation lowered positionally (key-only `where`
+pushes down to a pre-group `.where()` on the key expression; any other `where`
+emits the `groupBy` HAVING predicate with full parity), value placeholders in expression position
 (emitted `.bind()` on async, hoisted `const` snapshots on sync), longer `from`
 chains as `selectMany` continuations, collision-renamed `let` bindings, and
 double `orderby` with replace semantics; shapes outside the supported slice
@@ -173,3 +172,52 @@ Compiled write emission SHALL evaluate each referenced placeholder expression ex
 #### Scenario: Uncompilable write throws
 - **WHEN** a write template is valid but not statically analyzable in compile mode
 - **THEN** the build fails with the verbose diagnostic.
+
+### Requirement: Granular memory plugin imports
+With `flavor: 'sync'`, compile mode SHALL derive required memory features from lowered operations and inject deduplicated static bare imports of their `@linq.ts/core/mem-*` modules, including helper-generated operations across all templates. It SHALL NOT import `mem` or `mem-cud` implicitly or change expression evaluation order or source maps. Async compilation SHALL inject no memory plugins and SHALL preserve application-written imports.
+
+#### Scenario: Ordering-only compiled read
+- **WHEN** a basic template with `orderby` compiles with `flavor: 'sync'`
+- **THEN** it imports `mem-order` once and no unrelated optional memory family
+
+#### Scenario: Ordered insert source
+- **WHEN** an insert template contains an ordered source query and compiles with `flavor: 'sync'`
+- **THEN** it enables `mem-insert` and `mem-order`, without enabling update, delete, merge, or the umbrella
+
+#### Scenario: Multiple templates and existing imports
+- **WHEN** a source file compiled with `flavor: 'sync'` contains multiple templates and an existing bare feature import
+- **THEN** the output includes each required plugin at most once and preserves every template's placeholder evaluation and output mapping
+
+#### Scenario: Helper-generated features
+- **WHEN** sync lowering of a supported template adds grouping, local joins, set operations, aggregation, or optional sequence operations
+- **THEN** its plugin requirements include the families of those generated operations, even when their method names do not appear in the original template
+
+#### Scenario: Basic read needs no optional plugin
+- **WHEN** a template lowers entirely to base `from`, filtering, projection, and ordinary materialization
+- **THEN** compilation adds no optional memory feature imports
+
+### Requirement: Async compilation remains provider-neutral
+Async compilation, including the default flavor, SHALL NOT infer a memory provider from a template's operations or automatically import memory plugins. Async memory applications SHALL enable their capabilities explicitly. Provider-native operations SHALL require no memory plugin, and async emit helpers SHALL NOT install one indirectly.
+
+#### Scenario: Async Knex insert
+- **WHEN** an insert template targeting a Knex table compiles with the default or explicit async flavor
+- **THEN** the compiler adds no `mem-*` or full `mem` import, its emit-helper graph installs no memory plugin, and the insert uses the native provider
+
+#### Scenario: Async memory insert requires application opt-in
+- **WHEN** a compiled async insert targets memory without a user-written memory plugin import
+- **THEN** the compiler adds none and execution reports the missing `mem-insert` capability before mutation
+
+#### Scenario: Explicit async memory imports are preserved
+- **WHEN** an async memory application explicitly imports `mem-insert` or `mem` and compiles an insert
+- **THEN** compilation preserves that import, adds no memory plugins, and execution uses the application's enabled capabilities
+
+### Requirement: Emit helpers do not enable unrelated memory features
+Runtime-neutral compiled emit helpers SHALL retain only the command lifecycle and feature dispatch needed for their emitted operation. Importing an insert helper SHALL NOT enable other writes or optional read families. Runtime LQ and handwritten fluent calls SHALL use the same installed memory capabilities and diagnostics, without runtime auto-loading.
+
+#### Scenario: Insert helper bundle stays narrow
+- **WHEN** a compiled sync insert is bundled from packed packages with its generated plugin imports
+- **THEN** it preserves deferred single execution and returning behavior while excluding update/delete/merge implementations and parser dependencies
+
+#### Scenario: Runtime tag uses explicit capabilities
+- **WHEN** a runtime-tag memory query invokes an optional operation without its plugin
+- **THEN** it reports the same actionable missing-plugin error as the equivalent fluent operation
