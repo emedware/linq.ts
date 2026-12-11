@@ -4,6 +4,13 @@ C# LINQ-style queries in TypeScript — one composable API over in-memory rows a
 
 ```ts
 import { from } from '@linq.ts/core'
+import '@linq.ts/core/mem-order'
+
+const users = [
+  { name: 'Alice', age: 22 },
+  { name: 'Bob', age: 30 },
+  { name: 'David', age: 40 },
+]
 
 // in-memory
 const names = await from(users)
@@ -16,25 +23,39 @@ const names = await from(users)
 
 ```ts
 import knex from 'knex'
-import { KnexQueryProvider } from '@linq.ts/knex'
+import { KnexStore } from '@linq.ts/knex'
 
-const db = knex({ client: 'sqlite3', connection: { filename: ':memory:' } })
-const provider = new KnexQueryProvider(db)
+interface User { name: string; age: number }
+const db = knex({ client: 'sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+try {
+  await db.schema.createTable('users', (t) => { t.string('name'); t.integer('age') })
+  await db('users').insert([{ name: 'Bob', age: 30 }, { name: 'David', age: 40 }])
+  const provider = new KnexStore(db)
 
-// same shape, compiled to parameterized SQL (identifiers → `??`, values → `?`)
-const rows = await provider
-  .from<User>('users')
-  .where((u) => u.age > 25)
-  .select((u) => ({ name: u.name, age: u.age }))
-  .toArray()
+  // Compiled to parameterized SQL.
+  const rows = await provider.from<User>('users')
+    .where((u) => u.age > 25)
+    .select((u) => ({ name: u.name, age: u.age }))
+    .toArray()
+  // [{ name: 'Bob', age: 30 }, { name: 'David', age: 40 }]
+} finally {
+  await db.destroy()
+}
 ```
 
 ```ts
 import { lq } from '@linq.ts/lq'
+import { from } from '@linq.ts/core'
+import '@linq.ts/core/mem-order'
+
+const users = [
+  { name: 'Alice', age: 22 },
+  { name: 'Bob', age: 30 },
+  { name: 'David', age: 40 },
+]
 
 // comprehension DSL — desugars to the same where/select/orderBy/join/groupBy calls
-const rows = await lq<User>`
-  from u in ${users}
+const rows = await lq<string>`from u in ${from(users)}
   where u.age > 25
   orderby u.age
   select u.name
@@ -59,8 +80,9 @@ Consumer agent skills ship in the published core tarball (`skills/collection-rec
 | Package | npm | What it does |
 |---|---|---|
 | `packages/core` | `@linq.ts/core` | Provider-neutral surface: `Queryable` / `SyncQueryable`, in-memory `from` / `range` / `repeat` / `empty`, CUD writes (`@linq.ts/core/provide`). Ships `skills/` (collection-recipes, data-store-queries). |
-| `packages/knex` | private (`@linq.ts/knex`, local tarball only) | SQL provider: `KnexStore`, `KnexQueryable`, deferred `toSQL()` / `toQueryPlan()` / streaming. Install from `./vendor/*.tgz` built from this repo — never from the npm registry. |
-| `packages/idb` | private (`@linq.ts/idb`, local tarball only) | IndexedDB provider. Same local-tarball rule as knex. |
+| `packages/knex` | `@linq.ts/knex` | SQL provider: `KnexStore`, `KnexQueryable`, deferred `toSQL()` / `toQueryPlan()` / streaming. |
+| `packages/idb` | `@linq.ts/idb` | IndexedDB provider for the browser. |
+| `packages/google-sheets` | `@linq.ts/google-sheets` | Native-table Google Sheets provider (spreadsheet as database). |
 | `packages/lq` | `@linq.ts/lq` | `lq` tagged-template DSL (`.` runtime, `./plugin` build plugin, `./grammars` editor grammars). |
 | `apps/editors` | private, never on npm | TS Server plugin + VSCode extension (`linq-ts.lq`): diagnostics + semantic tokens for `lq` templates. See its [README](./apps/editors/README.md). |
 
@@ -77,6 +99,8 @@ pnpm test
 
 ```ts
 import { from, range } from '@linq.ts/core'
+import '@linq.ts/core/mem-order'
+import '@linq.ts/core/mem-aggregate'
 
 // filtering + projection + paging + aggregates
 const page = await from(users)
@@ -87,7 +111,7 @@ const page = await from(users)
   .select((u) => ({ name: u.name, age: u.age }))
   .toArray()
 
-const n = range(1, 10).sum() // 55
+const n = await range(1, 10).sum() // 55
 ```
 
 Deferred + inspectable on SQL:
@@ -142,8 +166,10 @@ and exits nonzero naming the first failing stage:
 3. `tests` — mocha suite.
 4. `biome check .` — non-mutating lint/format check (no `--write`).
 5. `check` — `check:imports` + `check:publish` + `check:grammars` + `check:docs`.
-6. `consumer-smoke` — `sh fixtures/consumer-smoke/refresh.sh`: rebuild +
-   repack core/lq, clean tarball install, then inside the fixture
+6. `package-contents` — inspect npm/pnpm tarball exports, license, and dependency versions.
+7. `browser` — build the packed IndexedDB fixture and run native Chromium checks.
+8. `consumer-smoke` — `sh fixtures/consumer-smoke/refresh.sh`: rebuild +
+   repack core/lq/knex, clean tarball install, then inside the fixture
    `check:resolution` (fixture-local paths) → `check:exports` (every
    declared ESM/CJS condition + skills/README metadata; side-effect
    modules in isolated processes) → `check:types` (NodeNext ESM/CJS +
@@ -154,22 +180,24 @@ and exits nonzero naming the first failing stage:
    documented peers) → `check:dual-path` (packed skill resources +
    recipe examples + `check:docs` + clean-tarball install +
    lq-sync bundle assertions, rebased after collection-membership
-   with 3% headroom — see fixtures/lq-sync/README.md).
-7. `sheets-fixture-build` — `sh fixtures/sheets-fe/refresh.sh`
+   with 3% headroom — see fixtures/lq-sync/README.md) →
+   `check:readmes` (actual introductory Markdown snippets) → `check:knex`
+   (packed SQL provider binding, writes, commit, rollback).
+9. `sheets-fixture-build` — `sh fixtures/sheets-fe/refresh.sh`
    (build only; live OAuth execution stays manual).
-8. `parity` — `pnpm test:parity`: deterministic shared read/write scenarios
+10. `parity` — `pnpm test:parity`: deterministic shared read/write scenarios
    for fluent, runtime lq and build-plugin compiled lq on memory and
    Knex/SQLite (S1 filter/project, S2 ordered paging, S3 explicit bind with
    quoted SQL-like text, S4 select-into join, S5 group aggregate filter,
    writes, transactions, plugin controls). Failure names the scenario,
    provider and execution mode.
-9. `sqlite-cli` — `sh fixtures/sqlite-cli/refresh.sh`: rebuild + repack
+11. `sqlite-cli` — `sh fixtures/sqlite-cli/refresh.sh`: rebuild + repack
    core/lq, clean tarball install, then the credential-free SQLite
    report/write example (parameterized report, committed write, sentinel
    rollback) with deterministic output and nonzero failure status.
-   Knex stays fixture-private (never packed or published).
+   The SQLite side runs through the fixture's own `knex` install.
 
-Tool prerequisites: Node 20+, `npm` (fixture installs), the repo's pnpm
+Tool prerequisites: Node 22+, Chromium, `tar`, `npm` (fixture installs), the repo's pnpm
 toolchain, and for the plugin stages `esbuild` + `unplugin` +
 `magic-string` (fixture devDependencies). No Google or database service
 credentials are needed — and none are read.
@@ -178,6 +206,28 @@ Live Sheets checklist (separate, manual): run the Sheets fixture's live
 OAuth flow against a test sheet and confirm read/write round-trips; this
 is never part of `verify:release` output.
 
-Browser dogfood work has not registered a required `verify:release`
-command yet, so it is not claimed as covered. Until it does, no
-stage is silently skipped — every listed stage runs or the command fails.
+The release gate also checks npm/pnpm package contents and runs the native
+Chromium IndexedDB fixture. Every required stage runs or the command fails.
+
+## Publishing
+
+Use the pinned pnpm toolchain from the repository root. Start from the reviewed,
+committed release revision, with all four public package versions aligned.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm verify:release
+pnpm --filter @linq.ts/core --filter @linq.ts/lq --filter @linq.ts/knex --filter @linq.ts/idb -r publish --access public
+```
+
+The core `prepublishOnly` hook runs the full release gate because core changes
+affect all providers. The lq, Knex, and IndexedDB hooks build the selected package
+and its workspace dependencies, then check its types, tests, lint, and package
+contents. These hooks also run for direct publishes from a package directory.
+`prepublishOnly` keeps fixture packing from recursively triggering verification.
+
+The verification checks both npm and pnpm file lists, license text, export targets,
+and packed dependency versions. Publish with pnpm so `workspace:*` dependencies
+become registry versions. Keep the default clean Git checks enabled. Publishing
+is a separate, explicit step; verification never publishes. After a successful
+publish, tag the released revision `v0.1.0` and create the matching GitHub release.

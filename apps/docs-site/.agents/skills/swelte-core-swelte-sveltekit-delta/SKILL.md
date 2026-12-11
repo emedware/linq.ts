@@ -17,6 +17,14 @@ route groups, with matching SSR/client selection and parent fallback. Boundaries
 retain wrappers strictly above their directory and replace the local wrapper
 and page. See `openspec/specs/ssr/reference.md` for hydration and unknown-URL behavior.
 
+Client navigations sharing wrappers keep the common `+route.svelte` prefix
+mounted (SvelteKit-style: no remount, state/DOM/scroll survive; param-only
+navigations mount nothing; all loads re-run, only mounting is diffed). Layouts
+must use `$effect`/guards/page-store subscriptions — not `onMount` — for
+per-navigation work. Scroll is window-only: plain links reset to top,
+`...-noscroll` keeps position, hashes scroll to anchors, back/forward restores
+the saved window position.
+
 `raw_body []u8` is available for webhook HMAC checks alongside parsed form/files.
 Existing primitives do not establish full application migration parity: page
 state, refresh, guarded streams and hydration still require representative

@@ -1,8 +1,24 @@
 {
   "name": "@linq.ts/core",
   "version": "0.1.0",
+  "description": "Composable LINQ queries for TypeScript arrays, sets, and iterables, with synchronous and asynchronous APIs.",
+  "keywords": ["linq", "typescript", "query", "collections", "iterable", "lazy", "fluent", "functional", "data-processing"],
   "type": "module",
   "packageManager": "pnpm@10.7.1",
+  "license": "MIT",
+  "author": {
+    "name": "François Marie De Mey",
+    "email": "fmdm@emedware.dev",
+    "url": "https://github.com/eddow"
+  },
+  "homepage": "https://github.com/eddow/linq.ts",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/eddow/linq.ts.git"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -120,6 +136,7 @@
   "scripts": {
     "dev": "tsdown --watch",
     "build": "tsdown",
+    "prepublishOnly": "pnpm --dir ../.. run prepublishOnly",
     "test": "mocha",
     "test:watch": "mocha watch"
   },
@@ -141,6 +158,7 @@
   "files": [
     "dist",
     "skills",
-    "README.md"
+    "README.md",
+    "LICENSE.md"
   ]
 }

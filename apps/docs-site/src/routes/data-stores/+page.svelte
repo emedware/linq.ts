@@ -17,8 +17,8 @@ import { codeHtml } from '#lib/snippets.gen.js'
 	binding, inspection before execution, and transaction boundaries. Start with the
 	<a class="link" href="/data-stores/quickstart">local SQLite walkthrough</a>, then read
 	<a class="link" href="/data-stores/execution">execution boundaries</a> before assuming any
-	expression pushes down. Availability is stated honestly: providers ship as local tarballs from
-	this repo today, not from the npm registry.
+	expression pushes down. All providers publish to npm — install the store's
+	package alongside <code>@linq.ts/core</code>.
 </p>
 
 <div class="grid md:grid-cols-2 gap-4 mt-4">

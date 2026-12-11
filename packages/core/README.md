@@ -1,4 +1,14 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/eddow/linq.ts/master/apps/docs-site/assets/favicon.svg" width="96" height="96" alt="linq.ts logo" />
+</p>
+
 # @linq.ts/core
+
+[![npm version](https://img.shields.io/npm/v/@linq.ts/core.svg)](https://www.npmjs.com/package/@linq.ts/core)
+[![npm downloads](https://img.shields.io/npm/dm/@linq.ts/core.svg)](https://www.npmjs.com/package/@linq.ts/core)
+[![Support on Ko-fi](https://img.shields.io/badge/Support-Ko--fi-ff5e5b?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/emedware)
+
+> 📚 [Documentation](https://linq-ts.emedware.dev/)
 
 Provider-neutral LINQ surface: composable `Queryable` / `SyncQueryable` queries plus
 write commands, with an in-memory provider. SQL providers build on this (see `@linq.ts/knex`).
@@ -9,17 +19,27 @@ cookbook, semantics, imports) and **data stores** (`/data-stores` docs).
 and `skills/data-store-queries` (valid name/description front-matter, local
 references included; discover manually — no automatic host installation is claimed).
 
-```ts
-import { from, range, repeat, empty } from '@linq.ts/core'
+For arrays and Sets, use the synchronous entry point — results are ordinary values:
 
-const rows = await from(users)
+```ts
+import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-order'
+import '@linq.ts/core/mem-aggregate'
+
+const users = [
+  { name: 'Alice', age: 22 },
+  { name: 'Bob', age: 30 },
+  { name: 'David', age: 40 },
+]
+
+const rows = from(users)
   .where((u) => u.age > 25)
   .orderBy((u) => u.age)
   .select((u) => ({ name: u.name, age: u.age }))
   .toArray()
 
-const total = from(users).sum((u) => u.age)
-const first = from(users).first((u) => u.name === 'Alice')
+const total = from(users).sum((u) => u.age) // 92
+const first = from(users).first((u) => u.name === 'Alice') // { name: 'Alice', age: 22 }
 ```
 
 ## What lives where

@@ -6,7 +6,7 @@ const bad = []
 // Only these package names may ever publish to npm. Everything else
 // (including any future non-private packages/* addition) must be added
 // here deliberately.
-const PUBLISH_ALLOW = new Set(['@linq.ts/core', '@linq.ts/lq'])
+const PUBLISH_ALLOW = new Set(['@linq.ts/core', '@linq.ts/lq', '@linq.ts/knex', '@linq.ts/idb'])
 for (const p of pkgs) {
   const j = JSON.parse(readFileSync(p, 'utf8'))
   const underApps = p.startsWith('apps/')

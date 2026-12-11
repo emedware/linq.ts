@@ -50,7 +50,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 </ul>
 
 <h2 class="text-2xl font-bold mt-6">Availability</h2>
-<p class="text-sm opacity-70 mt-2"><code>@linq.ts/knex</code> and <code>@linq.ts/idb</code> are private workspace packages: install them from local tarballs built from this repo, never from the npm registry. Only <code>@linq.ts/core</code> and <code>@linq.ts/lq</code> publish. See <a class="link" href="/install">Installation</a>.</p>
+<p class="text-sm opacity-70 mt-2">All providers publish to npm: <code>@linq.ts/knex</code>, <code>@linq.ts/idb</code>, <code>@linq.ts/google-sheets</code>. See <a class="link" href="/install">Installation</a>.</p>
 
 <DocsNav
 	next={{ href: '/knex/provider', label: 'Knex reference' }}

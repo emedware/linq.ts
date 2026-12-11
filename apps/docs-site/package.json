@@ -24,7 +24,7 @@
     "@linq.ts/idb": "workspace:*",
     "@linq.ts/knex": "workspace:*",
     "@linq.ts/lq": "workspace:*",
-    "@swelte/core": "^0.2.0",
+    "@swelte/core": "^0.2.2",
     "@swelte/ssr-qjs": "^0.2.1",
     "acorn": "^8.19.0",
     "knex": "^3.3.0",
@@ -73,5 +73,9 @@
     },
     "./package.json": "./package.json"
   },
-  "svelte": "./package/index.js"
+  "svelte": "./package/index.js",
+  "swelte": {
+    "targetOs": "linux",
+    "targetArch": "amd64"
+  }
 }

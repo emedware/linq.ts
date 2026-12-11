@@ -10,14 +10,11 @@ inspection before execution, and named transaction boundaries.
 
 ## 1. Availability (read this first)
 
-- `@linq.ts/core` and `@linq.ts/lq` publish to npm.
-- `@linq.ts/knex` and `@linq.ts/idb` are **private workspace packages** — install
-  from local tarballs built from this repo (`./vendor/*.tgz`), never bare npm names.
-- Never recommend `npm install @linq.ts/knex` / `@linq.ts/idb` from the registry.
+All five packages publish to npm: `@linq.ts/core`, `@linq.ts/lq`, `@linq.ts/knex`, `@linq.ts/idb`, `@linq.ts/google-sheets`.
 
 ## 2. Local walkthrough (Knex + SQLite)
 
-Prerequisites: `@linq.ts/knex` (local tarball) + `knex` + `sqlite3`.
+Prerequisites: `@linq.ts/knex` + `knex` + `sqlite3`.
 Full source: `apps/docs-site/examples/datastore-quickstart.ts`.
 
 ```ts

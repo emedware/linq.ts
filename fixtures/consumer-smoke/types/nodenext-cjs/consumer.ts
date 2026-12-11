@@ -2,7 +2,9 @@
 
 import type { SyncQueryable } from '@linq.ts/core'
 import { from } from '@linq.ts/core'
+import { KnexStore } from '@linq.ts/knex'
 import { lq } from '@linq.ts/lq'
+import knex from 'knex'
 
 interface User {
 	id: number
@@ -28,4 +30,17 @@ export function syncShape(q: SyncQueryable<User>): SyncQueryable<string> {
 
 export async function runLq(): Promise<string[]> {
 	return lq<string>`from u in ${from(users)} where u.age > 25 select u.name`.toArray()
+}
+
+export async function sqlConsumer(): Promise<string[]> {
+	const db = knex({ client: 'sqlite3', connection: { filename: ':memory:' } })
+	try {
+		return await new KnexStore(db)
+			.from<User>('users')
+			.where((u) => u.age > 25)
+			.select((u) => u.name)
+			.toArray()
+	} finally {
+		await db.destroy()
+	}
 }

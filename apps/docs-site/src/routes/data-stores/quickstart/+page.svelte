@@ -17,8 +17,8 @@ import { codeHtml } from '#lib/snippets.gen.js'
 	A complete local walkthrough over SQLite: explicit quoted-value binding, plan inspection before
 	execution, and a commit plus a rollback. Deterministic, self-contained, and self-cleaning —
 	the executable source (<code>examples/datastore-quickstart.ts</code>) creates its own
-	<code>:memory:</code> database and destroys it. Requires the private
-	<code>@linq.ts/knex</code> workspace package (local tarball) plus <code>knex</code> and
+	<code>:memory:</code> database and destroys it. Requires
+	<code>@linq.ts/knex</code> plus <code>knex</code> and
 	<code>sqlite3</code>.
 </p>
 

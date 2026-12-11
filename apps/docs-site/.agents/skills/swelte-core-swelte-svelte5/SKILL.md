@@ -61,6 +61,17 @@ Also rejected in SSR-compiled components: `node:` imports, `fetch(`, top-level `
 
 Directory `+error.svelte` boundaries inherit through physical ancestry (including groups), props `{ status?: number; message?: string }`. SSR and client share selection and parent fallback. Boundaries retain wrappers strictly above their directory and replace the local wrapper/page. See `openspec/specs/ssr/reference.md`.
 
+## Client navigation (layout-preserving)
+
+Navigations sharing `+route.svelte` wrappers keep the common component prefix
+mounted — no `onMount`/`onDestroy` re-run, `$state` and DOM (including inner
+scroll) survive, only props update in place. Param-only navigations mount
+nothing. All loads re-run on every navigation; only mounting is diffed. Layout
+components must use `$effect`/guards/page-store subscriptions, not `onMount`,
+for per-navigation work. Scroll is window-only: plain links scroll to top,
+`data-swelte-noscroll` keeps position, hashes scroll to anchors, back/forward
+restores the window position.
+
 ## Sources
 
 Stable — no spec dependency for the above

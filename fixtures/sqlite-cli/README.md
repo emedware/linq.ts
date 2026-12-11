@@ -1,9 +1,8 @@
 # sqlite-cli fixture (query-execution parity)
 
 Credential-free local SQLite consumer: packed `@linq.ts/core` + `@linq.ts/lq`
-from vendor tarballs, fixture-private Knex/SQLite wired to the packed
-providers. No service credentials, no workspace aliases. Knex stays private
-(not packed, not published).
+from vendor tarballs, registry `knex`/SQLite wired to the packed
+providers. No service credentials, no workspace aliases.
 
 ## Commands
 

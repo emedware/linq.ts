@@ -10,7 +10,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const root = join(here, '..')
 const require = createRequire(join(root, 'package.json'))
 
-const locals = ['@linq.ts/core', '@linq.ts/lq']
+const locals = ['@linq.ts/core', '@linq.ts/lq', '@linq.ts/knex']
 let failed = false
 for (const name of locals) {
   let entry

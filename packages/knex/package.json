@@ -1,9 +1,24 @@
 {
 	"name": "@linq.ts/knex",
 	"version": "0.1.0",
+	"description": "A Knex SQL provider for LINQ queries in TypeScript, with parameterized queries and data manipulation.",
+	"keywords": ["linq", "typescript", "query", "sql", "knex", "database", "sqlite", "postgresql"],
 	"type": "module",
 	"packageManager": "pnpm@10.7.1",
-	"private": true,
+	"license": "MIT",
+	"author": {
+		"name": "François Marie De Mey",
+		"email": "fmdm@emedware.dev",
+		"url": "https://github.com/eddow"
+	},
+	"homepage": "https://github.com/eddow/linq.ts",
+	"publishConfig": {
+		"access": "public"
+	},
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/eddow/linq.ts.git"
+	},
 	"exports": {
 		".": {
 			"types": "./dist/index.d.ts",
@@ -19,6 +34,7 @@
 	"scripts": {
 		"dev": "tsdown --watch",
 		"build": "tsdown",
+		"prepublishOnly": "node ../../scripts/verify-package-release.mjs knex",
 		"test": "mocha",
 		"test:watch": "mocha watch"
 	},
@@ -40,5 +56,6 @@
 	"dependencies": {
 		"@linq.ts/core": "workspace:*",
 		"knex": "^3.3.0"
-	}
+	},
+	"files": ["dist", "README.md", "LICENSE.md"]
 }

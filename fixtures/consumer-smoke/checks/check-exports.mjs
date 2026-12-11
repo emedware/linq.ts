@@ -53,7 +53,7 @@ function checkIsolated(specifier, condition) {
   }
 }
 
-for (const pkg of ['@linq.ts/core', '@linq.ts/lq']) {
+for (const pkg of ['@linq.ts/core', '@linq.ts/lq', '@linq.ts/knex']) {
   const { manifest, pkgDir } = loadManifest(pkg)
   for (const [subpath, conditions] of Object.entries(manifest.exports || {})) {
     if (typeof conditions === 'string') continue
@@ -86,7 +86,7 @@ for (const pkg of ['@linq.ts/core', '@linq.ts/lq']) {
     }
   }
   const files = manifest.files || []
-  for (const expected of ['skills', 'README.md']) {
+  for (const expected of [...(pkg === '@linq.ts/knex' ? [] : ['skills']), 'README.md', 'LICENSE.md']) {
     if (!files.includes(expected)) {
       failures.push(`${pkg}: packed files missing ${expected}`)
       continue

@@ -324,24 +324,16 @@ store.from<User>('users').where((u) => /^A/i.test(u.name)) // throws: unsupporte
 	'home-install': {
 		lang: 'bash',
 		code: `npm install @linq.ts/core
-npm install @linq.ts/lq      # comprehension DSL (optional, public)
-
-# data stores: what is published today vs local setup
-# @linq.ts/knex and @linq.ts/idb are private workspace packages —
-# they ship from this repo (local tarball), not from the npm registry.
-# bind a store only after installing its provider package
-npm install ./vendor/linq-ts-knex-0.1.0.tgz   # local tarball: Knex/SQLite provider
-npm install ./vendor/linq-ts-idb-0.1.0.tgz    # local tarball: IndexedDB provider (browser)`,
+npm install @linq.ts/lq      # comprehension DSL (optional)
+npm install @linq.ts/knex    # SQL provider (knex peer)
+npm install @linq.ts/idb      # IndexedDB provider (browser)`,
 	},
 	'install-library': {
 		lang: 'bash',
 		code: `npm install @linq.ts/core
-npm install @linq.ts/lq        # lq\`...\` comprehensions (optional, public)
-
-# then add what the app reads from (private workspace packages):
-# file:./vendor/... tarballs built from this repo — never bare npm names
-npm install ./vendor/linq-ts-knex-0.1.0.tgz     # SQL via knex
-npm install ./vendor/linq-ts-idb-0.1.0.tgz      # IndexedDB in the browser`,
+npm install @linq.ts/lq        # lq\`...\` comprehensions (optional)
+npm install @linq.ts/knex      # SQL via knex
+npm install @linq.ts/idb       # IndexedDB in the browser`,
 	},
 	'home-dev': {
 		lang: 'bash',
@@ -802,12 +794,12 @@ await staff.deleteFrom(from(leavers), (t, s) => t.id === s.id)`,
 await lq\`
 	update u in \${staff}
 	where u.active
-	select { active: false }\`.toArray()
+	select { active: false }\`
 
 await lq\`
 	delete u in \${staff}
 	from s in \${leavers}
-	on u.id equals s.id\`.toArray()`,
+	on u.id equals s.id\``,
 	},
 	'versus-linq-receiver': {
 		lang: 'ts',

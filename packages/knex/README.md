@@ -1,4 +1,14 @@
-# @linq.ts/knex (private)
+<p align="center">
+  <img src="https://raw.githubusercontent.com/eddow/linq.ts/master/apps/docs-site/assets/favicon.svg" width="96" height="96" alt="linq.ts logo" />
+</p>
+
+# @linq.ts/knex
+
+[![npm version](https://img.shields.io/npm/v/@linq.ts/knex.svg)](https://www.npmjs.com/package/@linq.ts/knex)
+[![npm downloads](https://img.shields.io/npm/dm/@linq.ts/knex.svg)](https://www.npmjs.com/package/@linq.ts/knex)
+[![Support on Ko-fi](https://img.shields.io/badge/Support-Ko--fi-ff5e5b?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/emedware)
+
+> 📚 [Documentation](https://linq-ts.emedware.dev/)
 
 SQL provider for `linq.ts`: the same `Queryable` shape as in-memory, lowered to a
 single parameterized statement per terminal (identifiers → `??`, values → `?` — never
@@ -11,7 +21,11 @@ PostgreSQL 15+, one-statement `deleteFrom` on every dialect).
 import knex from 'knex'
 import { KnexStore } from '@linq.ts/knex'
 
-const db = knex({ client: 'sqlite3', connection: { filename: ':memory:' } })
+interface User { name: string; age: number }
+const db = knex({ client: 'sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+try {
+await db.schema.createTable('users', (t) => { t.string('name'); t.integer('age') })
+await db('users').insert([{ name: 'Bob', age: 30 }, { name: 'David', age: 40 }])
 const provider = new KnexStore(db)
 
 const rows = await provider
@@ -42,12 +56,13 @@ await trx.execute(users, { kind: 'insert', rows: [{ name: 'Bo', age: 41 }] })
 await trx.query(users).toArray()
 await trx.commit() // or await trx.rollback()
 
-// direct named transactions via db.table(name) writable roots:
-// import { directCrud } from '@linq.ts/core/direct'
-// const dbq = directCrud(provider)
-// await dbq.transaction({ users: dbq.table<User>('users') }, async ({ users }) => {
-//   await users.insert([{ name: 'Bo', age: 41 }])
-// })
+// Direct transactions bind the named roots to the transaction connection.
+await provider.transaction({ users }, async ({ users }) => {
+  await users.insert([{ name: 'Cara', age: 28 }])
+})
+} finally {
+  await db.destroy()
+}
 ```
 
 ## What lives where

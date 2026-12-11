@@ -27,7 +27,8 @@
 		"test:watch": "mocha watch",
 		"check:docs": "node apps/docs-site/scripts/check-docs.mjs",
 		"bundle:report": "pnpm --filter docs-site bundle:report",
-		"verify:release": "node scripts/verify-release.mjs"
+		"verify:release": "node scripts/verify-release.mjs",
+		"prepublishOnly": "pnpm verify:release"
 	},
 	"types": "./dist/index.d.ts",
 	"devDependencies": {

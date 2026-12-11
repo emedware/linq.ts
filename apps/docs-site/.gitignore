@@ -6,3 +6,4 @@ package/
 server
 .DS_Store
 node_modules/
+.vercel

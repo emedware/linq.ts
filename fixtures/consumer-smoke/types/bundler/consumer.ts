@@ -4,6 +4,8 @@
 
 import type { Queryable } from '@linq.ts/core'
 import { from } from '@linq.ts/core'
+import { KnexStore } from '@linq.ts/knex'
+import knex from 'knex'
 import '@linq.ts/core/mem-order'
 import '@linq.ts/core/mem-set'
 import '@linq.ts/core/mem-group'
@@ -40,4 +42,17 @@ export async function run(): Promise<string[]> {
 		.where((u) => u.age > 25)
 		.select((u) => u.name)
 		.toArray()
+}
+
+export async function sqlConsumer(): Promise<string[]> {
+	const db = knex({ client: 'sqlite3', connection: { filename: ':memory:' } })
+	try {
+		return await new KnexStore(db)
+			.from<User>('users')
+			.where((u) => u.age > 25)
+			.select((u) => u.name)
+			.toArray()
+	} finally {
+		await db.destroy()
+	}
 }

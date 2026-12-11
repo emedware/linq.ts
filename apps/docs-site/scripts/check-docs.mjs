@@ -70,8 +70,8 @@ const driftChecks = [
   { key: 'datastore-quickstart', markers: ['KnexStore', 'toQueryPlan', 'beginTransaction', 'Bo'] },
   { key: 'datastore-inspect', markers: ['toSQL()', 'toQueryPlan()'] },
   { key: 'datastore-unsupported', markers: ['reject explicitly', 'pushdown'] },
-  { key: 'home-install', markers: ['local tarball', 'private workspace'] },
-  { key: 'install-library', markers: ['private workspace packages', './vendor/'] },
+  { key: 'home-install', markers: ['@linq.ts/knex', '@linq.ts/idb'] },
+  { key: 'install-library', markers: ['@linq.ts/knex', '@linq.ts/idb'] },
 ]
 for (const { key, markers } of driftChecks) {
   const keyTag = "\n\t'" + key + "':"

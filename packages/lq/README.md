@@ -1,4 +1,14 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/eddow/linq.ts/master/apps/docs-site/assets/favicon.svg" width="96" height="96" alt="linq.ts logo" />
+</p>
+
 # @linq.ts/lq
+
+[![npm version](https://img.shields.io/npm/v/@linq.ts/lq.svg)](https://www.npmjs.com/package/@linq.ts/lq)
+[![npm downloads](https://img.shields.io/npm/dm/@linq.ts/lq.svg)](https://www.npmjs.com/package/@linq.ts/lq)
+[![Support on Ko-fi](https://img.shields.io/badge/Support-Ko--fi-ff5e5b?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/emedware)
+
+> 📚 [Documentation](https://linq-ts.emedware.dev/)
 
 C#-parity query-comprehension DSL as a tagged template. `lq` desugars to the existing
 `where` / `select` / `orderBy` / `join` / `groupBy` method calls — no new execution path,
@@ -12,20 +22,23 @@ feed another query (pass explicit arrays instead). `writeOptions(cmd, …)` conf
 pending command in place; failures are retained per instance, so retry with a new command.
 
 ```ts
-import { lq } from '@linq.ts/lq'
+const users = [{ name: 'Bob', age: 30, deptId: 1 }]
+const depts = [{ id: 1, name: 'Engineering' }]
+const minAge = 25
 
-const rows = await lq`
-  from u in ${users}
+const rows = lq`from u in ${users}
   where u.age > ${minAge}
   orderby u.age descending
   select { name: u.name, age: u.age }
 `.toArray()
 
 // joins + grouping
-const deptCounts = await lq`
-  from u in ${users}
+const joined = lq`from u in ${users}
   join d in ${depts} on u.deptId equals d.id
-  group u by d.name into g
+  select { name: u.name, dept: d.name }
+`
+const deptCounts = lq`from row in ${joined}
+  group row by row.dept into g
   select { dept: g.key, n: g.count() }
 `.toArray()
 ```
@@ -39,15 +52,13 @@ behavior and laziness:
 ```ts
 // select u.{ id, name: u.name.toLowerCase() } means:
 // select { id: u.id, name: u.name.toLowerCase() }
-const slim = await lq`
-  from u in ${users}
+const slim = lq`from u in ${users}
   select u.{ id, name: u.name.toLowerCase() }
 `.toArray()
 
 // Joined fields keep their scope: bare `id` copies `u.id`,
 // explicit `department` reads the joined range variable.
-const joined = await lq`
-  from u in ${users}
+const joined = lq`from u in ${users}
   join d in ${depts} on u.deptId equals d.id
   select u.{ id, department: d.name }
 `.toArray()

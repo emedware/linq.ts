@@ -1,8 +1,7 @@
 // Credential-free SQLite report/write consumer (query-execution parity).
 // Workspace-excluded: packed @linq.ts/core + @linq.ts/lq from vendor tarballs,
-// fixture-private Knex (npm registry) for parameterized SQL + transactions.
-// @linq.ts/knex stays private and is never packed, published, or imported here:
-// the SQL side runs through the fixture's own Knex handle, the report side
+// registry knex for parameterized SQL + transactions.
+// The SQL side runs through the fixture's own knex handle (never the packed provider path), the report side
 // through the packed memory engine + runtime lq. Both assert fixed values.
 import knex from 'knex'
 import { mem } from '@linq.ts/core'

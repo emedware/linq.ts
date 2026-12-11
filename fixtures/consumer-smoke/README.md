@@ -1,6 +1,6 @@
 # consumer-smoke
 
-Packed-tarball consumer fixture for `@linq.ts/core` + `@linq.ts/lq`.
+Packed-tarball consumer fixture for `@linq.ts/core`, `@linq.ts/lq`, and `@linq.ts/knex`.
 Workspace-excluded: installs from `./vendor/*.tgz` via npm, never from
 workspace sources or the registry.
 
@@ -26,8 +26,8 @@ sh fixtures/consumer-smoke/refresh.sh
 
 What it does:
 
-1. `pnpm --filter @linq.ts/core build` and `pnpm --filter @linq.ts/lq build`.
-2. `pnpm pack` both packages into `fixtures/consumer-smoke/vendor/`.
+1. Build core, lq, and knex with pnpm.
+2. `pnpm pack` all three packages into `fixtures/consumer-smoke/vendor/`.
 3. Clean `npm install` in the fixture (removes `node_modules` first).
 4. `npm run check` — every stage below.
 
@@ -69,3 +69,8 @@ declaration errors in packed `.d.ts` files fail the check.
 
 Each stage exits nonzero on failure; `refresh.sh` (`set -eu`) stops at the
 first failing stage.
+
+The check also executes the introductory root/core/lq/knex README snippets
+against installed tarballs (`check:readmes`) and verifies SQL parameter binding,
+writes, transaction commit, and rollback through the packed `KnexStore`
+(`check:knex`). All three declaration-resolution modes include the SQL provider.

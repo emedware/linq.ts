@@ -10,6 +10,8 @@ const stages = [
   ['tests', ['pnpm', ['test']]],
   ['biome-check', ['npx', ['biome', 'check', '.']]],
   ['existing-checks', ['pnpm', ['check']]],
+  ['package-contents', ['node', ['scripts/check-package-contents.mjs']]],
+  ['browser', ['pnpm', ['test:browser']]],
   ['consumer-smoke', ['sh', ['fixtures/consumer-smoke/refresh.sh']]],
   ['sheets-fixture-build', ['sh', ['fixtures/sheets-fe/refresh.sh']]],
   ['parity', ['pnpm', ['test:parity']]],

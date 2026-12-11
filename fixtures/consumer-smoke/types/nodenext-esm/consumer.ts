@@ -1,6 +1,9 @@
 // Representative NodeNext ESM consumer against packed declarations.
+
 import { from } from '@linq.ts/core'
+import { KnexStore } from '@linq.ts/knex'
 import { lq } from '@linq.ts/lq'
+import knex from 'knex'
 
 interface User {
 	id: number
@@ -25,3 +28,16 @@ export async function runLq(): Promise<string[]> {
 }
 
 export const probe: Promise<string[]> = run()
+
+export async function sqlConsumer(): Promise<string[]> {
+	const db = knex({ client: 'sqlite3', connection: { filename: ':memory:' } })
+	try {
+		return await new KnexStore(db)
+			.from<User>('users')
+			.where((u) => u.age > 25)
+			.select((u) => u.name)
+			.toArray()
+	} finally {
+		await db.destroy()
+	}
+}

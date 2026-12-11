@@ -50,19 +50,14 @@ remove `private: true` when ready to publish. Packaging never publishes to npm.
 
 <!-- swelte:deploy -->
 
-`swelte deploy` writes the platform wrapper for this layout
-(`Dockerfile` + ignores, `package.json:swelte.targetOs/targetArch`) and
-**replaces this block** with the target's recipe:
-
 ```sh
-swelte deploy init --target vercel    # Dockerfile.vercel + .vercelignore
-swelte deploy init --target docker    # plain Dockerfile
-swelte deploy init --target fly       # + fly.toml
-swelte deploy init --target railway   # + railway.json
-swelte deploy init --target render    # + render.yaml
-swelte deploy init --target static    # dist/.swelte-static, no Dockerfile
-swelte deploy status                  # drift check (CI)
+npm run build        # swelte build → linux/amd64 from package.json
+vercel deploy            # preview URL
+vercel deploy --prod     # production
 ```
+
+Vercel builds `Dockerfile.vercel` in the cloud from the uploaded local `dist/`
+output — no toolchain in the cloud. Dashboard → project → Settings: Root Directory `apps/docs-site`, Dockerfile Path `Dockerfile.vercel`.
 
 <!-- /swelte:deploy -->
 

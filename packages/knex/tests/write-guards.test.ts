@@ -1,3 +1,4 @@
+import '@linq.ts/core/mem-merge'
 import { mem, WriteOnlyQueryable } from '@linq.ts/core'
 import { MemStore } from '@linq.ts/core/provide'
 import { expect } from 'chai'
