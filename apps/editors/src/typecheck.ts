@@ -1,26 +1,26 @@
 /**
- * Placeholder-aware checking for single-`from` queries (task 4.x).
+ * Shared editor scope + type analysis for diagnostics, hover, and completion.
  *
- * Resolves each `${src}` in `in` position through a caller-supplied element
- * resolver (the TS Server plugin wires it to the real `ts.Program`; tests
- * pass a stub), binds the range variable to that element type inside
- * `where`/`orderby`/`select` fragments, and reports:
- *
- *  - unknown member access (`u.nam`) reusing the runtime `checkIdents`
- *    error-string shape verbatim (`lq: clause N (kind) unknown range
- *    variable '<name>' (visible: ...) ...`) so Problems-panel text matches
- *    what the runtime tag throws for unresolvable names;
- *  - comparison operand mismatches (`u.age != 'Finance'` with `age: number`)
- *    naming both types (`number` vs `string`).
- *
- * Placeholders in value position are opaque spans -- never checked, never
- * interpolated. Scope is single-`from` only: group aliases (`g.key`/`g.count`)
- * and multi-source/join scoping are out of scope and skipped (no
- * diagnostics), owned by the follow-up.
+ * `analyzeTemplate` extracts one per-template view reused by all three
+ * features: template/interpolation spans, original clause spans, visible
+ * bindings, and lazily-resolved row/member types. Diagnostics keep
+ * runtime-identical message strings; hover/completion read the same
+ * bindings. Single-`from` reads report unknown members (`u.nam` reusing the
+ * runtime `checkIdents` shape verbatim so Problems-panel text matches the
+ * runtime tag) and comparison mismatches (`u.age != 'Finance'` naming both
+ * types). Placeholders in value position are opaque spans -- never checked,
+ * never interpolated. Unsupported scopes (join/group/continuation reads,
+ * deeper member chains, unresolvable sources) skip without invented types.
  */
 
 import {
+	type ClauseSpan,
 	expandReceiverBody,
+	type FragmentTokenSpan,
+	locateReceiverField,
+	locateTokenInFragment,
+	mapMarkedToSource,
+	markedRangeForError,
 	markSourcePlaceholders,
 	matchReceiverProjection,
 	mergeInsertSourceFrom,
@@ -34,9 +34,38 @@ import {
 import { parse } from 'acorn'
 
 export interface LqTypeDiagnostic {
+	/** Original-body (source-level `${...}`) offsets. */
 	start: number
 	end: number
 	message: string
+	/** 1-based clause index the diagnostic belongs to. */
+	clauseIndex: number
+	/** Clause kind (`where`, `select`, `on`, ...). */
+	kind: string
+}
+
+/** One template's shared editor analysis. */
+export interface LqTemplateAnalysis {
+	/** Supported scope kind: single-source read or write op. */
+	kind: 'read' | 'update' | 'delete' | 'insert'
+	/** Range variables visible in checked fragments (clause visibility). */
+	visibleVars: string[]
+	/** Original-body spans of each checked clause (for hover/completion). */
+	clauses: {
+		index: number
+		kind: string
+		span: ClauseSpan
+		fragmentStart: number
+		fragmentEnd: number
+	}[]
+	/** Original-body spans of each `${...}` interpolation (excluded zones). */
+	interpolations: { start: number; end: number }[]
+	/** Bind each visible variable to its row/member type, lazily. */
+	resolveVar: (name: string) => { props: ElementProps; typeString: string } | null
+	/** Marked-body text (NUL sentinels), the coordinate system checkers use. */
+	marked: string
+	/** Original source-level body (`${...}` intact). */
+	body: string
 }
 
 /** Variable binding for one write-template scope slot. */
@@ -230,6 +259,24 @@ function memberProp(member: { property?: unknown; computed?: boolean }): string 
 	return prop?.type === 'Identifier' ? (prop.name ?? null) : null
 }
 
+/** Minimal binary-expression view for comparison span recovery. */
+interface BinaryNode {
+	left?: { start?: number; end?: number }
+	right?: { start?: number; end?: number }
+}
+
+/** Fragment-relative span covering a comparison (`left op right`). */
+function comparisonSpan(fragment: string, node: BinaryNode): { start: number; end: number } | null {
+	const s = node.left?.start
+	const e = node.right?.end
+	if (typeof s !== 'number' || typeof e !== 'number') return null
+	// Acorn parses `(lowered)` with a 1-char `(` wrapper offset.
+	const start = s - 1
+	const end = e - 1
+	if (start < 0 || end <= start || end > fragment.length) return null
+	return { start, end }
+}
+
 /**
  * Walk an acorn fragment AST collecting (a) unknown member accesses on the
  * range var and (b) comparison mismatches (member type vs literal side).
@@ -240,8 +287,16 @@ function checkFragment(
 	elementProps: ElementProps,
 	clauseIndex: number,
 	kind: string
-): string[] {
-	const errors: string[] = []
+): {
+	message: string
+	span: FragmentTokenSpan | null
+	comparison: { start: number; end: number } | null
+}[] {
+	const errors: {
+		message: string
+		span: FragmentTokenSpan | null
+		comparison: { start: number; end: number } | null
+	}[] = []
 	// Value-position placeholders lower to `0` (opaque + skipped): `!= 0`
 	// keeps the comparison parseable without flagging the placeholder.
 	const NUL = String.fromCharCode(0)
@@ -304,7 +359,12 @@ function checkFragment(
 					computed: (n as { computed?: boolean }).computed,
 				})
 				if (prop !== null && !elementProps.has(prop) && !JS_GLOBALS.has(prop)) {
-					errors.push(failUnknown(`${rangeVar}.${prop}`))
+					const tok = `${rangeVar}.${prop}`
+					errors.push({
+						message: failUnknown(tok),
+						span: locateTokenInFragment(fragment, tok, 0),
+						comparison: null,
+					})
 				}
 			}
 		}
@@ -320,9 +380,12 @@ function checkFragment(
 			const pair: [string | null, string | null] | null =
 				lt !== null && rl !== null ? [lt, rl] : rt !== null && ll !== null ? [rt, ll] : null
 			if (pair !== null && pair[0] !== pair[1] && pair[0] !== 'null' && pair[1] !== 'null') {
-				errors.push(
-					`lq: clause ${clauseIndex} (${kind}) type mismatch: ${pair[0]} vs ${pair[1]}: \`${fragment.trim()}\``
-				)
+				const msg = `lq: clause ${clauseIndex} (${kind}) type mismatch: ${pair[0]} vs ${pair[1]}: \`${fragment.trim()}\``
+				errors.push({
+					message: msg,
+					span: null,
+					comparison: comparisonSpan(fragment, n as unknown as BinaryNode),
+				})
 			}
 		}
 		for (const v of Object.values(n)) {
@@ -345,14 +408,22 @@ function checkFragmentPair(
 	bound: ReadonlyMap<string, ElementProps>,
 	clauseIndex: number,
 	kind: string
-): string[] {
+): {
+	message: string
+	span: FragmentTokenSpan | null
+	comparison: { start: number; end: number } | null
+}[] {
 	const visible = [...bound.keys()]
 	if (visible.length <= 1) {
 		const sole = visible[0]
 		if (!sole) return []
 		return checkFragment(fragment, sole, bound.get(sole) as ElementProps, clauseIndex, kind)
 	}
-	const errors: string[] = []
+	const errors: {
+		message: string
+		span: FragmentTokenSpan | null
+		comparison: { start: number; end: number } | null
+	}[] = []
 	const NUL = String.fromCharCode(0)
 	const lowered = fragment.replace(new RegExp(`${NUL}\\d+${NUL}`, 'g'), '0')
 	let ast: unknown
@@ -387,7 +458,14 @@ function checkFragmentPair(
 					property: (n as { property?: unknown }).property,
 					computed: (n as { computed?: boolean }).computed,
 				})
-				errors.push(failUnknown(prop !== null ? `${base}.${prop}` : base))
+				errors.push({
+					message: failUnknown(prop !== null ? `${base}.${prop}` : base),
+					span:
+						prop !== null
+							? locateTokenInFragment(fragment, `${base}.${prop}`, 0)
+							: locateTokenInFragment(fragment, base, 0),
+					comparison: null,
+				})
 			} else if (base !== null && visible.includes(base)) {
 				const props = bound.get(base)
 				const prop = memberProp({
@@ -395,7 +473,11 @@ function checkFragmentPair(
 					computed: (n as { computed?: boolean }).computed,
 				})
 				if (prop !== null && props && !props.has(prop) && !JS_GLOBALS.has(prop)) {
-					errors.push(failUnknown(`${base}.${prop}`))
+					errors.push({
+						message: failUnknown(`${base}.${prop}`),
+						span: locateTokenInFragment(fragment, `${base}.${prop}`, 0),
+						comparison: null,
+					})
 				}
 			}
 		}
@@ -418,7 +500,12 @@ function checkFragmentPair(
 					p?.type === 'MemberExpression' && (p.property as unknown) === node && p.computed !== true
 				const isObjKey =
 					p?.type === 'Property' && (p.key as unknown) === node && p.computed !== true
-				if (!isMemberProp && !isObjKey) errors.push(failUnknown(name))
+				if (!isMemberProp && !isObjKey)
+					errors.push({
+						message: failUnknown(name),
+						span: locateTokenInFragment(fragment, name, 0),
+						comparison: null,
+					})
 			}
 		}
 		for (const v of Object.values(n)) {
@@ -435,7 +522,7 @@ function checkFragmentPair(
 export function checkWriteTemplate(
 	body: string,
 	resolve: ElementResolver
-): Array<{ clauseIndex: number; kind: string; message: string }> | null {
+): LqTypeDiagnostic[] | null {
 	const scope = analyzeWriteTemplate(body)
 	if (!scope) return null
 	// Bind each scope variable to its element type; an unresolvable slot
@@ -451,7 +538,37 @@ export function checkWriteTemplate(
 		bound.set(v.name, props)
 	}
 	if (bound.size === 0) return []
-	const out: Array<{ clauseIndex: number; kind: string; message: string }> = []
+	const out: LqTypeDiagnostic[] = []
+	const map = mapMarkedToSource(body)
+	let parsed: {
+		clauses: {
+			index: number
+			kind: string
+			text: string
+			span?: ClauseSpan
+			fragmentStart?: number
+			fragmentEnd?: number
+		}[]
+	} | null = null
+	try {
+		parsed = parseLqBody(
+			map.marked,
+			scope.vars.reduce((m, v) => Math.max(m, v.placeholderIndex), 0) + 1
+		)
+	} catch {
+		parsed = null
+	}
+	const pushRanged = (
+		clauseIndex: number,
+		kind: string,
+		message: string,
+		span: FragmentTokenSpan | null,
+		comparison: { start: number; end: number } | null,
+		fragment: string
+	): void => {
+		const loc = locateRanged(map, parsed, clauseIndex, kind, message, span, comparison, fragment)
+		out.push({ start: loc.start, end: loc.end, message, clauseIndex, kind })
+	}
 	// Join keys check FIRST (clause 1, both range vars visible): an unknown
 	// range var in either key names the variable plus the visible pair —
 	// verbatim with the runtime `validateWriteTemplate` shape.
@@ -461,8 +578,8 @@ export function checkWriteTemplate(
 		const kind = v.name.slice(0, sep)
 		if (kind !== 'on' && kind !== 'equals') continue
 		const frag = v.name.slice(sep + 1)
-		for (const message of checkFragmentPair(frag, bound, 1, kind)) {
-			out.push({ clauseIndex: 1, kind, message })
+		for (const d of checkFragmentPair(frag, bound, 1, kind)) {
+			pushRanged(1, kind, d.message, d.span, d.comparison, frag)
 		}
 	}
 	for (const f of scope.fragments) {
@@ -474,12 +591,12 @@ export function checkWriteTemplate(
 			const sole = [...bound.keys()][0]
 			const props = bound.get(sole)
 			if (!props) continue
-			for (const message of checkFragment(f.text, sole, props, f.index, f.kind)) {
-				out.push({ clauseIndex: f.index, kind: f.kind, message })
+			for (const d of checkFragment(f.text, sole, props, f.index, f.kind)) {
+				pushRanged(f.index, f.kind, d.message, d.span, d.comparison, f.text)
 			}
 		} else {
-			for (const message of checkFragmentPair(f.text, bound, f.index, f.kind)) {
-				out.push({ clauseIndex: f.index, kind: f.kind, message })
+			for (const d of checkFragmentPair(f.text, bound, f.index, f.kind)) {
+				pushRanged(f.index, f.kind, d.message, d.span, d.comparison, f.text)
 			}
 		}
 		// Selected property check: pair-aware. Terminal `select` on a
@@ -506,14 +623,11 @@ export function checkWriteTemplate(
 			if (boundProps === null || known === null) continue
 			for (const key of selectOutputKeys(f.text)) {
 				if (!(boundProps as ReadonlyMap<string, string>).has(key)) {
-					out.push({
-						clauseIndex: f.index,
-						kind: f.kind,
-						message:
-							`lq: clause ${f.index} (${f.kind}) unknown selected property '${key}' ` +
-							`(known: ${(known as string[]).join(', ') || '(none)'}) — check the target type: ` +
-							`\`${f.text.trim()}\``,
-					})
+					const selMsg =
+						`lq: clause ${f.index} (${f.kind}) unknown selected property '${key}' ` +
+						`(known: ${(known as string[]).join(', ') || '(none)'}) — check the target type: ` +
+						`\`${f.text.trim()}\``
+					pushRanged(f.index, f.kind, selMsg, locateTokenInFragment(f.text, key, 0), null, f.text)
 				}
 			}
 		}
@@ -537,16 +651,494 @@ function selectOutputKeys(fragment: string): string[] {
 export function checkSingleFromTemplate(
 	body: string,
 	resolve: ElementResolver
-): Array<{ clauseIndex: number; kind: string; message: string }> {
+): LqTypeDiagnostic[] {
 	const plan = analyzeSingleFrom(body)
 	if (!plan) return []
 	const props = resolve(plan.sourceIndex)
 	if (!props) return []
-	const out: Array<{ clauseIndex: number; kind: string; message: string }> = []
+	const out: LqTypeDiagnostic[] = []
+	const map = mapMarkedToSource(body)
+	let parsed: {
+		clauses: {
+			index: number
+			kind: string
+			text: string
+			span?: ClauseSpan
+			fragmentStart?: number
+			fragmentEnd?: number
+		}[]
+	} | null = null
+	try {
+		parsed = parseLqBody(map.marked, plan.sourceIndex + 1)
+	} catch {
+		parsed = null
+	}
 	for (const f of plan.fragments) {
-		for (const message of checkFragment(f.text, plan.rangeVar, props, f.index, f.kind)) {
-			out.push({ clauseIndex: f.index, kind: f.kind, message })
+		for (const d of checkFragment(f.text, plan.rangeVar, props, f.index, f.kind)) {
+			const loc = locateRanged(
+				map,
+				parsed,
+				f.index,
+				f.kind,
+				d.message,
+				d.span,
+				d.comparison,
+				f.text
+			)
+			out.push({
+				start: loc.start,
+				end: loc.end,
+				message: d.message,
+				clauseIndex: f.index,
+				kind: f.kind,
+			})
 		}
 	}
 	return out
+}
+
+/** Map a fragment-relative token/comparison span to original-body offsets. */
+function locateRanged(
+	map: ReturnType<typeof mapMarkedToSource>,
+	parsed: {
+		clauses: {
+			index: number
+			kind: string
+			text: string
+			span?: ClauseSpan
+			fragmentStart?: number
+			fragmentEnd?: number
+		}[]
+	} | null,
+	clauseIndex: number,
+	kind: string,
+	message: string,
+	span: FragmentTokenSpan | null,
+	comparison: { start: number; end: number } | null,
+	fragment: string
+): { start: number; end: number } {
+	if (parsed) {
+		const clause =
+			parsed.clauses.find((c) => c.index === clauseIndex) ??
+			parsed.clauses.find((c) => c.kind === kind)
+		if (clause) {
+			const fragStart = clause.fragmentStart ?? clause.span?.start ?? 0
+			const pick = comparison ?? span
+			// Receiver shorthand: unknown bare fields resolve in the ORIGINAL
+			// `u.{ ... }` body, not the expanded object text.
+			const quoted = message.match(/'([^']+)'/)?.[1]
+			if (quoted) {
+				const recvField = quoted.includes('.') ? (quoted.split('.').pop() ?? '') : quoted
+				const recv = locateReceiverField(fragment, recvField, 0)
+				const at =
+					recv ??
+					(pick ? { start: pick.start, end: pick.end } : locateTokenInFragment(fragment, quoted, 0))
+				if (at)
+					return {
+						start: map.markedToSource(fragStart + at.start),
+						end: Math.max(
+							map.markedToSource(fragStart + at.end),
+							map.markedToSource(fragStart + at.start) + 1
+						),
+					}
+			}
+			if (pick)
+				return {
+					start: map.markedToSource(fragStart + pick.start),
+					end: Math.max(
+						map.markedToSource(fragStart + pick.end),
+						map.markedToSource(fragStart + pick.start) + 1
+					),
+				}
+			const ranged = markedRangeForError(map.marked, parsed.clauses, {
+				clauseIndex,
+				clauseKind: kind,
+				fragment,
+				message,
+			})
+			if (ranged)
+				return {
+					start: map.markedToSource(ranged.start),
+					end: Math.max(map.markedToSource(ranged.end), map.markedToSource(ranged.start) + 1),
+				}
+		}
+	}
+	// Fallback: whole-body offsets (adapter overrides with clause/template ranges).
+	return { start: 0, end: Math.max(1, map.source.length) }
+}
+
+/**
+ * Shared per-template editor analysis (diagnostics + hover + completion).
+ *
+ * Extracts visible bindings, interpolation exclusions, original clause
+ * spans, and lazy row/member type resolution from the existing read/write
+ * gates. Returns null for unsupported scopes or unresolvable sources
+ * (unknown-source fallback: syntax diagnostics stay authoritative).
+ */
+export function analyzeTemplate(body: string, resolve: ElementResolver): LqTemplateAnalysis | null {
+	const read = analyzeSingleFrom(body)
+	if (read) {
+		const props = resolve(read.sourceIndex)
+		if (!props) return null
+		const typeString = `element[${[...props.keys()].join(', ') || 'unknown'}]`
+		const map = mapMarkedToSource(body)
+		let parsed: LqTemplateAnalysis['clauses'] | null = null
+		try {
+			const p = parseLqBody(map.marked, read.sourceIndex + 1)
+			parsed = p.clauses.map((c) => ({
+				index: c.index,
+				kind: c.kind,
+				span: c.span ?? { start: 0, end: 0 },
+				fragmentStart: c.fragmentStart ?? 0,
+				fragmentEnd: c.fragmentEnd ?? 0,
+			}))
+		} catch {
+			parsed = null
+		}
+		if (!parsed) return null
+		// Checked + declaring clauses: hover on the `from u` declaration resolves.
+		const wanted = new Set([1, ...read.fragments.map((f) => f.index)])
+		const clauses = parsed.filter((c) => wanted.has(c.index))
+		return {
+			kind: 'read',
+			visibleVars: [read.rangeVar],
+			clauses,
+			interpolations: interpolationSpans(body),
+			resolveVar: (name: string) => (name === read.rangeVar ? { props, typeString } : null),
+			marked: map.marked,
+			body,
+		}
+	}
+	const write = analyzeWriteTemplate(body)
+	if (write) {
+		const bound = new Map<string, ElementProps>()
+		for (const v of write.vars) {
+			if (v.name.startsWith('on:') || v.name.startsWith('equals:')) continue
+			if (v.placeholderIndex < 0) continue
+			const props = resolve(v.placeholderIndex)
+			if (!props) return null
+			bound.set(v.name, props)
+		}
+		if (bound.size === 0) return null
+		const map = mapMarkedToSource(body)
+		let parsed: LqTemplateAnalysis['clauses'] | null = null
+		try {
+			const maxIdx = write.vars.reduce((m, v) => Math.max(m, v.placeholderIndex), 0)
+			const p = parseLqBody(map.marked, maxIdx + 1)
+			parsed = p.clauses.map((c) => ({
+				index: c.index,
+				kind: c.kind,
+				span: c.span ?? { start: 0, end: 0 },
+				fragmentStart: c.fragmentStart ?? 0,
+				fragmentEnd: c.fragmentEnd ?? 0,
+			}))
+		} catch {
+			parsed = null
+		}
+		if (!parsed) return null
+		const wantedW = new Set([1, ...write.fragments.map((f) => f.index)])
+		const clauses = parsed.filter((c) => wantedW.has(c.index))
+		const typeStrings = new Map<string, string>()
+		for (const [name, props] of bound)
+			typeStrings.set(name, `element[${[...props.keys()].join(', ') || 'unknown'}]`)
+		return {
+			kind: write.op,
+			visibleVars: [...bound.keys()],
+			clauses,
+			interpolations: interpolationSpans(body),
+			resolveVar: (name: string) => {
+				const props = bound.get(name)
+				if (!props) return null
+				return { props, typeString: typeStrings.get(name) ?? 'unknown' }
+			},
+			marked: map.marked,
+			body,
+		}
+	}
+	return null
+}
+
+/** Original-body spans of each `${...}` interpolation (balanced scan). */
+export function interpolationSpans(body: string): { start: number; end: number }[] {
+	const out: { start: number; end: number }[] = []
+	let i = 0
+	while (i < body.length) {
+		if (body[i] === '$' && body[i + 1] === '{') {
+			const start = i
+			let depth = 1
+			i += 2
+			while (i < body.length && depth > 0) {
+				if (body[i] === '{') depth++
+				else if (body[i] === '}') depth--
+				i++
+			}
+			out.push({ start, end: i })
+		} else {
+			i++
+		}
+	}
+	return out
+}
+
+/** Cursor-local member context (`u.` / `u.na`) without a full expression parse. */
+export interface LqMemberContext {
+	/** Range variable (`u` in `u.na`). */
+	rangeVar: string
+	/** Partial member prefix (`na` in `u.na`, empty for `u.`). */
+	partial: string
+	/** Replacement span for the partial member (identifier-only, original-body offsets). */
+	replacementStart: number
+	replacementEnd: number
+	/** Full member-expression start (after the range var, for QuickInfo spans). */
+	memberStart: number
+	memberEnd: number
+	/** Clause the cursor is in. */
+	clauseIndex: number
+	kind: string
+}
+
+/** Direct range-variable/member hover target (`u` or `u.age`). */
+export interface LqHoverTarget {
+	kind: 'var' | 'member'
+	/** Range variable. */
+	rangeVar: string
+	/** Member name (member kind only). */
+	member: string | null
+	/** Original-body token span to highlight. */
+	start: number
+	end: number
+	/** Clause the token is in. */
+	clauseIndex: number
+	kind2: string
+}
+
+function isIdentChar(ch: string): boolean {
+	return /[A-Za-z0-9_]/.test(ch ?? '')
+}
+
+/**
+ * Recover the cursor-local member context for `u.` / `u.na` (4.1).
+ *
+ * Does not require a fully parsed expression: scans the marked-body line
+ * for the identifier + dot + partial-member shape at `cursorMarked` and
+ * validates the surrounding scope structure via the shared analysis.
+ * Returns null for unsupported scopes, unresolvable sources, quoted
+ * literals, interpolations, or deeper member chains (`u.a.b`).
+ */
+export function findMemberContext(
+	body: string,
+	cursorBody: number,
+	resolve: ElementResolver
+): (LqMemberContext & { analysis: LqTemplateAnalysis }) | null {
+	const analysis = analyzeTemplate(body, resolve)
+	if (!analysis) return null
+	const marked = analysis.marked
+	// Map original-body cursor to marked-body cursor.
+	const map = mapMarkedToSource(body)
+	let cursorMarked = -1
+	for (let m = 0; m <= marked.length; m++) {
+		if (map.markedToSource(m) >= cursorBody) {
+			cursorMarked = m
+			break
+		}
+	}
+	if (cursorMarked === -1) cursorMarked = marked.length
+	// Excluded zones: interpolations.
+	const interpMarked = interpolationSpans(marked)
+	for (const s of interpMarked) {
+		if (cursorMarked >= s.start && cursorMarked <= s.end) return null
+	}
+	// Quoted literals (source-level scan on the original body).
+	if (inQuotedLiteral(body, cursorBody)) return null
+	// Walk back: [partial][.]var — identifier chars then a dot.
+	let end = cursorMarked
+	while (end > 0 && isIdentChar(marked[end - 1])) end--
+	const partialStart = end
+	// Allow cursor inside/after the partial: partial runs to the cursor.
+	let mEnd = cursorMarked
+	while (mEnd < marked.length && isIdentChar(marked[mEnd])) mEnd++
+	const partial = marked.slice(partialStart, cursorMarked)
+	if (partial !== '' && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(partial)) return null
+	// The char before the partial must be a dot.
+	const dotAt = partialStart - 1
+	if (dotAt < 0 || marked[dotAt] !== '.') return null
+	// The var before the dot must be a bare identifier.
+	const varEnd = dotAt
+	let varStart = varEnd
+	while (varStart > 0 && isIdentChar(marked[varStart - 1])) varStart--
+	const rangeVar = marked.slice(varStart, varEnd)
+	if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(rangeVar)) return null
+	if (!analysis.visibleVars.includes(rangeVar)) return null
+	// Only direct members: no second dot (deeper chains decline).
+	if (varStart > 0 && marked[varStart - 1] === '.') return null
+	if (mEnd < marked.length && marked[mEnd] === '.' && isIdentChar(marked[mEnd + 1] ?? ''))
+		return null
+	// Cursor must be in a checked clause for this var (clause visibility).
+	const clause = clauseAtMarked(analysis, dotAt)
+	if (!clause) return null
+	const bound = analysis.resolveVar(rangeVar)
+	if (!bound) return null
+	// Original-body offsets for the replacement span (identifier only).
+	const replStart = map.markedToSource(partialStart)
+	const replEnd = map.markedToSource(cursorMarked)
+	const memStart = map.markedToSource(dotAt + 1)
+	const memEnd = map.markedToSource(mEnd)
+	return {
+		rangeVar,
+		partial,
+		replacementStart: replStart,
+		replacementEnd: Math.max(replEnd, replStart),
+		memberStart: memStart,
+		memberEnd: Math.max(memEnd, memStart),
+		clauseIndex: clause.index,
+		kind: clause.kind,
+		analysis,
+	}
+}
+
+/**
+ * Find a direct range-var or member hover target at an original-body offset.
+ *
+ * Returns the token span for `u` (var) or `u.age` (member, span covers the
+ * member token `age`). Declines interpolations, quoted literals,
+ * unsupported scopes, and deeper chains (`u.a.b` highlights nothing LQ).
+ */
+export function findHoverTarget(
+	body: string,
+	cursorBody: number,
+	resolve: ElementResolver
+): (LqHoverTarget & { analysis: LqTemplateAnalysis }) | null {
+	const analysis = analyzeTemplate(body, resolve)
+	if (!analysis) return null
+	const map = mapMarkedToSource(body)
+	let cursorMarked = -1
+	for (let m = 0; m <= markedLen(analysis); m++) {
+		if (map.markedToSource(m) >= cursorBody) {
+			cursorMarked = m
+			break
+		}
+	}
+	if (cursorMarked === -1) cursorMarked = markedLen(analysis)
+	for (const s of interpolationSpans(analysis.marked)) {
+		if (cursorMarked >= s.start && cursorMarked <= s.end) return null
+	}
+	if (inQuotedLiteral(body, cursorBody)) return null
+	const marked = analysis.marked
+	// Expand to the identifier under the cursor.
+	let s = cursorMarked
+	let e = cursorMarked
+	while (s > 0 && isIdentChar(marked[s - 1])) s--
+	while (e < marked.length && isIdentChar(marked[e])) e++
+	if (s >= e) return null
+	const ident = marked.slice(s, e)
+	if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(ident)) return null
+	const clause = clauseAtMarked(analysis, s)
+	if (!clause) return null
+	// Member position: `u.age` — ident preceded by `var.`.
+	if (s > 0 && marked[s - 1] === '.') {
+		const vEnd = s - 1
+		let vStart = vEnd
+		while (vStart > 0 && isIdentChar(marked[vStart - 1])) vStart--
+		const rangeVar = marked.slice(vStart, vEnd)
+		if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(rangeVar)) return null
+		if (!analysis.visibleVars.includes(rangeVar)) return null
+		if (vStart > 0 && marked[vStart - 1] === '.') return null
+		// Trailing deeper chain declines: `u.a.b` — cursor on `a` with `.b` after.
+		let after = e
+		while (after < marked.length && marked[after] === ' ') after++
+		if (marked[after] === '.') return null
+		const bound = analysis.resolveVar(rangeVar)
+		if (!bound) return null
+		const start = map.markedToSource(s)
+		const end = map.markedToSource(e)
+		return {
+			kind: 'member',
+			rangeVar,
+			member: ident,
+			start,
+			end: Math.max(end, start + 1),
+			clauseIndex: clause.index,
+			kind2: clause.kind,
+			analysis,
+		}
+	}
+	// Var position: bare `u` visible here (not a member prop, not a key).
+	if (!analysis.visibleVars.includes(ident)) return null
+	// Preceded by a dot -> member prop handled above (or deeper chain).
+	if (s > 0 && marked[s - 1] === '.') return null
+	const bound = analysis.resolveVar(ident)
+	if (!bound) return null
+	const start = map.markedToSource(s)
+	const end = map.markedToSource(e)
+	return {
+		kind: 'var',
+		rangeVar: ident,
+		member: null,
+		start,
+		end: Math.max(end, start + 1),
+		clauseIndex: clause.index,
+		kind2: clause.kind,
+		analysis,
+	}
+}
+
+function markedLen(analysis: LqTemplateAnalysis): number {
+	return analysis.marked.length
+}
+
+function clauseAtMarked(
+	analysis: LqTemplateAnalysis,
+	markedOffset: number
+): LqTemplateAnalysis['clauses'][number] | null {
+	const map = mapMarkedToSource(analysis.body)
+	const bodyOff = map.markedToSource(markedOffset)
+	// Clauses are stored in original-body coordinates: find the clause whose
+	// marked span contains the marked offset directly.
+	const marked = analysis.marked
+	void marked
+	void bodyOff
+	// Re-derive marked clause spans from the analysis body parse.
+	try {
+		const parsed = parseLqBody(analysis.marked, 64)
+		for (const c of parsed.clauses) {
+			const fs = c.fragmentStart ?? c.span?.start ?? 0
+			const fe = c.fragmentEnd ?? c.span?.end ?? analysis.marked.length
+			const cs = c.span?.start ?? 0
+			const ce = c.span?.end ?? analysis.marked.length
+			if (markedOffset >= fs && markedOffset <= fe) return matchAnalysisClause(analysis, c.index)
+			if (markedOffset >= cs && markedOffset <= ce) return matchAnalysisClause(analysis, c.index)
+		}
+	} catch {
+		return null
+	}
+	return null
+}
+
+function matchAnalysisClause(
+	analysis: LqTemplateAnalysis,
+	index: number
+): LqTemplateAnalysis['clauses'][number] | null {
+	return analysis.clauses.find((c) => c.index === index) ?? null
+}
+
+/** True when the original-body offset is inside a quoted literal. */
+function inQuotedLiteral(body: string, offset: number): boolean {
+	let quote: string | null = null
+	let i = 0
+	while (i < body.length && i < offset) {
+		const ch = body[i]
+		if (quote === null) {
+			if (ch === '"' || ch === "'" || ch === '`') quote = ch
+		} else if (ch === '\\') {
+			i++
+		} else if (ch === quote) {
+			quote = null
+		}
+		i++
+	}
+	// Inside a literal when a quote is still open at the cursor, or the
+	// cursor sits directly on a quote character.
+	if (quote !== null) return true
+	const at = body[offset]
+	return at === '"' || at === "'"
 }

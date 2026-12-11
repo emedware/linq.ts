@@ -31,7 +31,8 @@ const templateBody = expressionRules().map((r) => {
 const injection = {
 	name: `lq injection (${DEFAULT_TAG})`,
 	scopeName: 'inline.lq',
-	injectionSelector: 'L:source.ts -comment, L:source.tsx -comment, L:source.js -comment',
+	injectionSelector:
+		'L:source.ts -comment -string, L:source.tsx -comment -string, L:source.js -comment -string',
 	injectTo: ['source.ts', 'source.tsx', 'source.js'],
 	// vscode-textmate matches each `begin` against ONE line, so a single rule
 	// can never pair `lq<{` (line N) with its backtick (line N+k). Two rules:
@@ -208,6 +209,8 @@ console.log(`emitted vscode-lq v${LQ_VERSION}`)
 // Bundle the extension host entry separately from `pnpm build` (which owns
 // `dist/`): esbuild inlines the `@linq.ts/lq` workspace sources so the packed
 // VSIX installs with no node_modules. `vscode` stays external (host API).
+// Resolve LQ entrypoints from source explicitly: this app's tsconfig has no
+// workspace paths, so package exports would otherwise bundle stale dist files.
 execFileSync(
 	process.execPath,
 	[
@@ -225,6 +228,8 @@ execFileSync(
 			'esbuild'
 		),
 		'src/extension.ts',
+		`--alias:@linq.ts/lq/plugin=${join(root, '../../packages/lq/src/plugin.ts')}`,
+		`--alias:@linq.ts/lq/grammars=${join(root, '../../packages/lq/src/grammars.ts')}`,
 		'--bundle',
 		'--platform=node',
 		'--format=cjs',
@@ -256,6 +261,8 @@ execFileSync(
 	[
 		join(root, '../../node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild/bin/esbuild'),
 		'src/tsserver.ts',
+		`--alias:@linq.ts/lq/plugin=${join(root, '../../packages/lq/src/plugin.ts')}`,
+		`--alias:@linq.ts/lq/grammars=${join(root, '../../packages/lq/src/grammars.ts')}`,
 		'--bundle',
 		'--platform=node',
 		'--format=cjs',

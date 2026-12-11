@@ -34,7 +34,9 @@
     "ts-node": "^10.9.2",
     "tsdown": "^0.23.8",
     "tsx": "^4.23.15",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.4.1"
   },
   "dependencies": {
     "@linq.ts/lq": "workspace:*",

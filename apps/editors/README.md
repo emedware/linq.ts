@@ -7,7 +7,18 @@ in one VSIX. Distributed via editor channels only.
 ## Layout
 
 - `src/index.ts` — TypeScript Server plugin factory (`export default init`
-  with `create(info)` proxying `getSemanticDiagnostics`). Tag resolution:
+  with `create(info)` proxying `getSemanticDiagnostics`, `getQuickInfoAtPosition`,
+  `getCompletionsAtPosition`, and `getCompletionEntryDetails` with native
+  method binding and full argument forwarding. Diagnostics map to original
+  token/expression/clause ranges (template fallback only when unlocatable).
+  Hover shows the row type for a range variable (`u: User`) and the property
+  type for a direct member (`u.age: number`), highlighting the hovered token.
+  Completion offers members after `u.` or a partial name (`u.na`), replacing
+  only the identifier prefix; details show member types. LQ owns only
+  recognized range-variable/direct-member positions in supported scopes —
+  interpolations, quoted literals, ordinary code, unsupported read scopes
+  (join/group/continuation), deeper chains (`u.a.b`), and unknown types
+  delegate to native TypeScript. Tag resolution:
   `tsconfig.json` plugin entry `tagName` > VSCode `lq.tagName` (forwarded via
   `onConfigurationChanged`) > `"lq"`.
 - `src/extension.ts` — VSCode extension host entry: a
@@ -17,18 +28,20 @@ in one VSIX. Distributed via editor channels only.
   vsce's entrypoint check; keep the semantic-tokens legend at
   `tokenTypes: ['keyword', 'variable']` so `computeSemanticTokens` indices
   stay aligned).
-- `src/typecheck.ts` — placeholder-aware scope checking: single-`from`
-  reads plus write templates (`update`/`delete` target variable,
-  source-driven `insert` insertion-source variable). Shared
-  unknown-member / type-mismatch diagnostics reuse the runtime
-  error-string shape; unresolvable (dynamic-source) placeholders degrade
-  to the syntax-only path so runtime stays authoritative. Selected
-  patch/insert property checks reuse the same member checking when the
+- `src/typecheck.ts` — shared editor scope + type analysis (`analyzeTemplate`):
+  single-`from` reads plus write templates (`update`/`delete` target variable,
+  source-driven `insert` insertion-source variable, both variables of
+  source-driven update/delete). Visible bindings, interpolation exclusions,
+  original clause spans, and lazy row/member type resolution feed diagnostics,
+  hover, and completion alike. Shared unknown-member / type-mismatch
+  diagnostics reuse the runtime error-string shape with real original spans
+  (unknown-member squiggles cover only the property, e.g. `nam` in `u.nam`;
+  comparison mismatches cover the comparison); unresolvable (dynamic-source)
+  placeholders degrade to the syntax-only path so runtime stays authoritative.
+  Selected patch/insert property checks reuse the same member checking when the
   target/source type is known (unknown fields on *known* types diagnose;
-  dynamic shapes stay silent). Hover/completion are the named follow-up
-  (`lq-editor-completion`): the service ships scope + verbatim
-  diagnostics; semantic tokens already declare write-head variables
-  (`update`/`delete`/`from` range vars + `into` aliases).
+  dynamic shapes stay silent). Failures are isolated per template; analysis
+  runs against the current snapshot/program with no stale cross-request caches.
 - `scripts/emit-vscode.ts` — single writer for `generated/vscode-lq/`:
   `package.json` manifest, `lq.tmLanguage.json`, `lq.injection.tmLanguage.json`
   (`injectTo: source.ts/tsx/js`, default tag), `language-configuration.json`,
@@ -64,3 +77,37 @@ is no separate language-server process. After reinstalling a VSIX, run
 `typescript.tsserver.log` set to `verbose`, **TypeScript: Open TS Server Log**
 should show `lq-editors` loading. The TypeScript output channel alone does not
 show plugin activation.
+
+The VSIX emitter resolves the LQ plugin and grammar entrypoints directly from
+workspace source, so packing includes scanner fixes without a separate LQ build.
+`tests/packaged.test.ts` exercises both bundled scanner consumers, and
+`tests/textmate.test.ts` runs the emitted injection with VSCode's TypeScript
+grammar and TextMate/Oniguruma engines. Set `LQ_TEST_EXTENSION_DIR` to an extracted
+VSIX's `extension/` directory to run those checks against the archive itself.
+## Hover and completion (supported scopes and limits)
+
+Hover (`u: User`, `u.age: number`) and member completion (`u.` / `u.na`)
+work in the same scopes as type diagnostics:
+
+- single-`from` reads (`from u in ${users} where u.age > 18 select u`);
+- `update`/`delete` targets and both variables of source-driven
+  update/delete (`on`/`equals` keys included);
+- source-driven `insert` insertion-source variables.
+
+```ts
+// hover `u` -> `u: User`; hover `age` in `u.age` -> `u.age: number`
+const q = lq`from u in ${users} where u.age > 18 select u`
+// completions after `u.` list `name`, `age`; typing `u.na` filters to `name`
+// and replaces only `na`, leaving `u.` and surrounding text intact.
+```
+
+Limits (by design, all delegate to native TypeScript):
+
+- `${...}` interpolations and ordinary code outside templates;
+- quoted literals (`'Finance'` never completes LQ members);
+- unsupported read scopes (join/group/continuation) and deeper member
+  chains (`u.a.b` highlights nothing LQ);
+- unresolvable (dynamic) sources — syntax diagnostics stay authoritative;
+- templates under a non-configured tag (default `lq`, `tsconfig` entry
+  `tagName` > VSCode `lq.tagName`); unsaved edits are reflected because
+  analysis reads the current snapshot/program per request.

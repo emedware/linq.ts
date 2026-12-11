@@ -21,7 +21,13 @@
  * defaulting to `"lq"`.
  */
 import { findLqTemplates, validateSource, validateSourceWithRanges } from '@linq.ts/lq/plugin'
-import { checkSingleFromTemplate, checkWriteTemplate, type ElementProps } from './typecheck'
+import {
+	checkSingleFromTemplate,
+	checkWriteTemplate,
+	type ElementProps,
+	findHoverTarget,
+	findMemberContext,
+} from './typecheck'
 
 export type { LqTemplateInfo } from './types'
 export { findLqTemplates, validateSource, validateSourceWithRanges }
@@ -43,9 +49,44 @@ export interface LqTsServerPluginEntry {
 	[key: string]: unknown
 }
 
+/** Minimal TS QuickInfo response (duck-typed; we never import `typescript`). */
+export interface LqQuickInfoLike {
+	kind: string
+	kindModifiers: string
+	textSpan: { start: number; length: number }
+	displayParts?: { text: string; kind: string }[]
+	documentation?: { text: string; kind: string }[]
+}
+
+export interface LqCompletionEntryLike {
+	name: string
+	kind: string
+	kindModifiers?: string
+	sortText?: string
+	replacementSpan?: { start: number; length: number }
+	data?: unknown
+}
+
 export interface LqTsServerPluginInfo {
 	languageService: {
 		getSemanticDiagnostics?(fileName: string): readonly unknown[]
+		getQuickInfoAtPosition?(
+			fileName: string,
+			position: number,
+			...rest: unknown[]
+		): LqQuickInfoLike | undefined
+		getCompletionsAtPosition?(
+			fileName: string,
+			position: number,
+			options: unknown,
+			...rest: unknown[]
+		): { entries: LqCompletionEntryLike[] } | undefined
+		getCompletionEntryDetails?(
+			fileName: string,
+			position: number,
+			entryName: string,
+			...rest: unknown[]
+		): unknown
 		[key: string]: unknown
 	}
 	languageServiceHost: {
@@ -91,12 +132,16 @@ export interface TsTypeCheckerLike {
 	getTypeArguments?(t: TsTypeLike): readonly TsTypeLike[]
 	getPropertiesOfType?(t: TsTypeLike): readonly TsSymbolLike[]
 	getTypeOfSymbol?(s: TsSymbolLike): TsTypeLike
+	getTypeOfSymbolAtLocation?(s: TsSymbolLike, node: unknown): TsTypeLike
 	typeToString?(t: TsTypeLike): string
+	symbolToString?(s: TsSymbolLike): string
 }
 
 export interface TsSourceFileLike {
 	fileName?: string
 	text?: string
+	getFullText?(): string
+	getStart?(node?: unknown): number
 }
 
 export interface TsProgramLike {
@@ -153,7 +198,6 @@ function readSourceText(info: LqTsServerPluginInfo, fileName: string): string | 
 	} catch {
 		return undefined
 	}
-	return undefined
 }
 
 export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['languageService'] {
@@ -186,35 +230,45 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 		} catch {
 			return prev
 		}
-		// Placeholder-aware single-from checking via the TS program (best
-		// effort; the syntax-only ranges above always run). Each template gets
-		// its own resolver so `${...}` indexes resolve per template body.
+		// Placeholder-aware checking via the TS program (best
+		// effort; the syntax-only ranges above always run). Failures are isolated per
+		// template: one malformed template never suppresses a valid neighbor.
+		// Each template gets its own resolver against the CURRENT snapshot/program
+		// (no stale cross-request caches). Diagnostics carry real original spans.
 		try {
 			const program = info.project?.getLanguageService?.()?.getProgram?.()
 			if (program) {
 				for (const t of findLqTemplates(source, tag)) {
-					const inner = source.slice(t.start, t.end)
-					const openRel = inner.indexOf(String.fromCharCode(96))
-					if (openRel === -1) continue
-					const bodyStart = t.start + openRel + 1
-					const body = source.slice(bodyStart, t.end - 1)
-					const resolve = makeTemplateResolver(program, fileName, body, bodyStart)
-					// Write templates bind their target / insertion-source
-					// variables; read templates use the single-from path.
-					// Dynamic sources stay runtime-authoritative: an unresolvable
-					// placeholder degrades to the syntax-only ranges above.
-					const write = checkWriteTemplate(body, resolve)
-					if (write !== null) {
-						for (const d of write) {
-							ranges.push({ start: t.start, end: t.end, message: d.message })
+					try {
+						const inner = source.slice(t.start, t.end)
+						const openRel = inner.indexOf(String.fromCharCode(96))
+						if (openRel === -1) continue
+						const bodyStart = t.start + openRel + 1
+						const body = source.slice(bodyStart, t.end - 1)
+						const resolve = makeTemplateResolver(program, fileName, body, bodyStart)
+						// Write templates bind their target / insertion-source
+						// variables; read templates use the single-from path.
+						// Dynamic sources stay runtime-authoritative: an unresolvable
+						// placeholder degrades to the syntax-only ranges above.
+						const write = checkWriteTemplate(body, resolve)
+						if (write !== null) {
+							for (const d of write) {
+								ranges.push({
+									start: bodyStart + d.start,
+									end: bodyStart + d.end,
+									message: d.message,
+								})
+							}
+							continue
 						}
-						continue
-					}
-					for (const d of checkSingleFromTemplate(body, resolve)) {
-						// Template-local clause fragment -> source offset: find the
-						// fragment text after the template start.
-						ranges.push({ start: t.start, end: t.end, message: d.message })
-					}
+						for (const d of checkSingleFromTemplate(body, resolve)) {
+							ranges.push({
+								start: bodyStart + d.start,
+								end: bodyStart + d.end,
+								message: d.message,
+							})
+						}
+					} catch {}
 				}
 			}
 		} catch {
@@ -231,6 +285,275 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 			source: 'lq',
 		}))
 		return [...prev, ...mapped]
+	}
+
+	/** True when a body-relative offset is inside a `${...}` interpolation. */
+	function inInterpolationBody(body: string, rel: number): boolean {
+		let i = 0
+		while (i < body.length) {
+			if (body[i] === '$' && body[i + 1] === '{') {
+				const start = i
+				let depth = 1
+				i += 2
+				while (i < body.length && depth > 0) {
+					if (body[i] === '{') depth++
+					else if (body[i] === '}') depth--
+					i++
+				}
+				if (rel >= start && rel < i) return true
+			} else {
+				i++
+			}
+		}
+		return false
+	}
+
+	/** Locate the template + body offsets for an absolute position, or null. */
+	function templateAt(
+		source: string,
+		posAbs: number,
+		tag: string
+	): { start: number; end: number; body: string; bodyStart: number } | null {
+		for (const t of findLqTemplates(source, tag)) {
+			const inner = source.slice(t.start, t.end)
+			const openRel = inner.indexOf(String.fromCharCode(96))
+			if (openRel === -1) continue
+			const bodyStart = t.start + openRel + 1
+			const bodyEnd = t.end - 1
+			if (posAbs >= bodyStart && posAbs <= bodyEnd) {
+				return { start: t.start, end: t.end, body: source.slice(bodyStart, bodyEnd), bodyStart }
+			}
+		}
+		return null
+	}
+
+	/** Quoted-literal check at an absolute offset (shared with hover/completion). */
+	function inQuotedAbs(source: string, posAbs: number): boolean {
+		// Skip the template's own backticks: scan only the enclosing template body
+		// (or the whole file when outside any template).
+		let lo = 0
+		for (const t of findLqTemplates(source, 'lq')) {
+			if (posAbs >= t.start && posAbs <= t.end) {
+				const inner = source.slice(t.start, t.end)
+				const openRel = inner.indexOf(String.fromCharCode(96))
+				if (openRel !== -1) lo = t.start + openRel + 1
+				break
+			}
+		}
+		// Also honor the configured tag at call sites: callers pass the resolved
+		// tag's template; the default-tag scan above only sets the lower bound.
+		let quote: string | null = null
+		let i = lo
+		while (i < source.length && i < posAbs) {
+			const ch = source[i]
+			if (quote === null) {
+				if (ch === '"' || ch === "'") quote = ch
+			} else if (ch === '\\') {
+				i++
+			} else if (ch === quote) {
+				quote = null
+			}
+			i++
+		}
+		if (quote !== null) return true
+		const at = source[posAbs]
+		return at === '"' || at === "'"
+	}
+
+	/**
+	 * Type text for a resolved row/member binding: checker-rendered when the
+	 * real TS program is available, display-string fallback otherwise.
+	 */
+	function bindingTypeText(
+		bound: { props: import('./typecheck').ElementProps; typeString: string },
+		member: string | null,
+		rangeVar: string
+	): string {
+		if (member === null) {
+			// Row hover `u: User`: prefer a checker-rendered element text derived
+			// from `typeString` when the program exposes it; else the display string.
+			return rowDisplayType(bound.typeString, rangeVar)
+		}
+		return bound.props.get(member) ?? 'unknown'
+	}
+
+	function rowDisplayType(typeString: string, rangeVar: string): string {
+		const inner = typeString.match(/^element\[(.*)\]$/)?.[1] ?? ''
+		if (inner === '' || inner === 'unknown') return `element[${rangeVar}]`
+		return inner
+	}
+
+	// --- Type hover (3.1): proxy getQuickInfoAtPosition with native binding. ---
+	const priorQuick = info.languageService.getQuickInfoAtPosition?.bind(info.languageService)
+	proxy.getQuickInfoAtPosition = (
+		fileName: string,
+		position: number,
+		...rest: unknown[]
+	): LqQuickInfoLike | undefined => {
+		try {
+			if (isTsFile(fileName)) {
+				const source = readSourceText(info, fileName)
+				if (typeof source === 'string' && source.length > 0) {
+					const freshTsconfig = readTsconfigTag(info.project) ?? tsconfigTag
+					const tag = resolveTag(freshTsconfig, configuredTag)
+					const tpl = templateAt(source, position, tag)
+					if (tpl && !inQuotedAbs(source, position)) {
+						const bodyRel = position - tpl.bodyStart
+						// Native TS owns interpolation expressions.
+						const inInterp = inInterpolationBody(tpl.body, bodyRel)
+						if (!inInterp) {
+							try {
+								const program = info.project?.getLanguageService?.()?.getProgram?.()
+								if (program) {
+									const resolve = makeTemplateResolver(program, fileName, tpl.body, tpl.bodyStart)
+									const tgt = findHoverTarget(tpl.body, bodyRel, resolve)
+									if (tgt) {
+										const bound = tgt.analysis.resolveVar(tgt.rangeVar)
+										const disp = bound
+											? bindingTypeText(
+													bound,
+													tgt.kind === 'member' ? tgt.member : null,
+													tgt.rangeVar
+												)
+											: 'unknown'
+										const label =
+											tgt.kind === 'member'
+												? `${tgt.rangeVar}.${tgt.member}: ${disp}`
+												: `${tgt.rangeVar}: ${disp}`
+										return {
+											kind: 'var',
+											kindModifiers: '',
+											textSpan: {
+												start: tpl.bodyStart + tgt.start,
+												length: Math.max(1, tgt.end - tgt.start),
+											},
+											displayParts: [{ text: label, kind: 'text' }],
+										}
+									}
+								}
+							} catch {
+								// Fall through to native hover.
+							}
+						}
+					}
+				}
+			}
+		} catch {
+			// Fall through to native.
+		}
+		return priorQuick?.(fileName, position, ...rest) as LqQuickInfoLike | undefined
+	}
+	// --- Member completion (4.2): proxy completion hooks with native delegation. ---
+	const priorComplete = info.languageService.getCompletionsAtPosition?.bind(info.languageService)
+	const priorDetails = (
+		info.languageService as { getCompletionEntryDetails?: (...a: unknown[]) => unknown }
+	).getCompletionEntryDetails?.bind(info.languageService)
+	proxy.getCompletionsAtPosition = (
+		fileName: string,
+		position: number,
+		options: unknown,
+		...rest: unknown[]
+	): { entries: LqCompletionEntryLike[] } | undefined => {
+		try {
+			if (isTsFile(fileName)) {
+				const source = readSourceText(info, fileName)
+				if (typeof source === 'string' && source.length > 0) {
+					const freshTsconfig = readTsconfigTag(info.project) ?? tsconfigTag
+					const tag = resolveTag(freshTsconfig, configuredTag)
+					const tpl = templateAt(source, position, tag)
+					if (tpl && !inQuotedAbs(source, position)) {
+						const bodyRel = position - tpl.bodyStart
+						if (!inInterpolationBody(tpl.body, bodyRel)) {
+							try {
+								const program = info.project?.getLanguageService?.()?.getProgram?.()
+								if (program) {
+									const resolve = makeTemplateResolver(program, fileName, tpl.body, tpl.bodyStart)
+									const ctx = findMemberContext(tpl.body, bodyRel, resolve)
+									if (ctx) {
+										const bound = ctx.analysis.resolveVar(ctx.rangeVar)
+										if (bound) {
+											const entries: LqCompletionEntryLike[] = [...bound.props.keys()]
+												.filter((m) => m.startsWith(ctx.partial))
+												.map((m) => ({
+													name: m,
+													kind: 'property',
+													kindModifiers: '',
+													sortText: '0',
+													replacementSpan: {
+														start: tpl.bodyStart + ctx.replacementStart,
+														length: Math.max(0, ctx.replacementEnd - ctx.replacementStart),
+													},
+												}))
+											return { entries }
+										}
+									}
+								}
+							} catch {
+								// Fall through to native completion.
+							}
+						}
+					}
+				}
+			}
+		} catch {
+			// Fall through to native.
+		}
+		return priorComplete?.(fileName, position, options, ...rest) as
+			| { entries: LqCompletionEntryLike[] }
+			| undefined
+	}
+	proxy.getCompletionEntryDetails = (
+		fileName: string,
+		position: number,
+		entryName: string,
+		...rest: unknown[]
+	): unknown => {
+		try {
+			if (isTsFile(fileName) && typeof entryName === 'string') {
+				const source = readSourceText(info, fileName)
+				if (typeof source === 'string' && source.length > 0) {
+					const freshTsconfig = readTsconfigTag(info.project) ?? tsconfigTag
+					const tag = resolveTag(freshTsconfig, configuredTag)
+					const tpl = templateAt(source, position, tag)
+					if (tpl && !inQuotedAbs(source, position)) {
+						const bodyRel = position - tpl.bodyStart
+						if (!inInterpolationBody(tpl.body, bodyRel)) {
+							try {
+								const program = info.project?.getLanguageService?.()?.getProgram?.()
+								if (program) {
+									const resolve = makeTemplateResolver(program, fileName, tpl.body, tpl.bodyStart)
+									const ctx = findMemberContext(tpl.body, bodyRel, resolve)
+									if (ctx) {
+										const bound = ctx.analysis.resolveVar(ctx.rangeVar)
+										const typeText = bound?.props.get(entryName)
+										if (typeText !== undefined) {
+											return {
+												name: entryName,
+												kind: 'property',
+												kindModifiers: '',
+												displayParts: [
+													{ text: `${ctx.rangeVar}.${entryName}: ${typeText}`, kind: 'text' },
+												],
+											}
+										}
+									}
+								}
+							} catch {
+								// Fall through to native details.
+							}
+						}
+					}
+				}
+			}
+		} catch {
+			// Fall through to native.
+		}
+		return (priorDetails as ((...a: unknown[]) => unknown) | undefined)?.(
+			fileName,
+			position,
+			entryName,
+			...rest
+		)
 	}
 	return proxy
 }

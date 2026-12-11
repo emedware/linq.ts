@@ -5,8 +5,20 @@ import { analyzeStructure, resetBindSyntheticCounter } from '../src/desugar'
 import * as lqEmitRead from '../src/emit-read'
 import * as lqEmitReadSync from '../src/emit-read-sync'
 import lq from '../src/index'
-import { markSourcePlaceholders } from '../src/parser'
-import { compileBody, compileSource, lqPlugin, validateSource } from '../src/plugin'
+import {
+	mapMarkedToSource,
+	markedRangeForError,
+	markSourcePlaceholders,
+	parseLqBody,
+} from '../src/parser'
+import {
+	compileBody,
+	compileSource,
+	locateReceiverField,
+	lqPlugin,
+	validateSourceWithRanges as validateRanges,
+	validateSource,
+} from '../src/plugin'
 import '@linq.ts/core/mem-join'
 import '@linq.ts/core/mem-group'
 import { INVALID_CORPUS, VALID_CORPUS } from './lq-acceptance-corpus'
@@ -340,5 +352,106 @@ describe('lq shared acceptance corpus (1.1 pin)', () => {
 				}
 			}
 		})
+	})
+})
+
+describe('lq editor ranges (1.1/1.3)', () => {
+	it('maps clause spans with variable-length interpolations (exact original slices)', () => {
+		const body = 'from u in ${users} where u.age > ${min} select u.name'
+		const map = mapMarkedToSource(body)
+		const parsed = parseLqBody(map.marked, 2)
+		expect(parsed.clauses).to.have.length(3)
+		for (const c of parsed.clauses) {
+			expect(c.span, `clause ${c.index} span`).to.not.equal(undefined)
+			expect(c.fragmentStart, `clause ${c.index} fragmentStart`).to.be.a('number')
+			expect(c.fragmentEnd, `clause ${c.index} fragmentEnd`).to.be.a('number')
+			expect(map.marked.slice(c.fragmentStart, c.fragmentEnd)).to.equal(c.text)
+		}
+		// First where token maps into the original body at the right place.
+		const where = parsed.clauses[1]
+		const at = where.fragmentStart as number
+		expect(map.markedToSource(at)).to.be.greaterThanOrEqual(0)
+		expect(
+			body.slice(
+				map.markedToSource(where.span?.start as number),
+				map.markedToSource(where.span?.end as number)
+			)
+		).to.contain('where')
+	})
+	it('keeps repeated fragments distinct (per-occurrence spans)', () => {
+		const body = 'from u in ${a} where u.x > 1 select u.x'
+		const map = mapMarkedToSource(body)
+		const parsed = parseLqBody(map.marked, 1)
+		const where = parsed.clauses.find((c) => c.kind === 'where') as (typeof parsed.clauses)[number]
+		const select = parsed.clauses.find(
+			(c) => c.kind === 'select'
+		) as (typeof parsed.clauses)[number]
+		expect(where.span?.start).to.not.equal(select.span?.start)
+		const r1 = markedRangeForError(map.marked, parsed.clauses, {
+			clauseIndex: where.index,
+			clauseKind: where.kind,
+			fragment: where.text,
+			message: "lq: clause 2 (where) unknown range variable 'u.x' (visible: u)",
+		})
+		expect(r1).to.not.equal(null)
+		expect(map.marked.slice(r1?.start as number, r1?.end as number)).to.equal('u.x')
+	})
+	it('handles CRLF and Unicode offsets (UTF-16)', () => {
+		const body = 'from u in ${users}\r\nwhere u.name === "héllo 🌍" select u'
+		const map = mapMarkedToSource(body)
+		const parsed = parseLqBody(map.marked, 1)
+		expect(parsed.clauses.map((c) => c.kind)).to.deep.equal(['from', 'where', 'select'])
+		const where = parsed.clauses[1]
+		const srcStart = map.markedToSource(where.span?.start as number)
+		const srcEnd = map.markedToSource(where.span?.end as number)
+		expect(body.slice(srcStart, srcEnd)).to.contain('where')
+		expect(body.slice(srcStart, srcEnd)).to.contain('héllo')
+	})
+	it('returns token, clause, and template ranges from validateSourceWithRanges', () => {
+		// Structural malformed operator: `=!` does not parse.
+		const badOp = lqFile('from u in ${users} where u.age =! 1 select u')
+		const diags = validateRanges(badOp, 'f.ts')
+		expect(diags, badOp).to.have.length(1)
+		expect(diags[0].start).to.be.greaterThanOrEqual(0)
+		expect(diags[0].end).to.be.greaterThan(diags[0].start)
+		expect(diags[0].start).to.be.greaterThanOrEqual(badOp.indexOf('lq`'))
+		expect(diags[0].end).to.be.lessThanOrEqual(badOp.lastIndexOf('`') + 1)
+		expect(badOp.slice(diags[0].start, diags[0].end)).to.contain('u.age')
+		// Structural clause error stays clause-local.
+		const badSecond = lqFile('from u in ${users} where select u')
+		const badSecondDiags = validateRanges(badSecond, 'f.ts')
+		expect(badSecondDiags, badSecond).to.have.length(1)
+		expect(badSecondDiags[0].end).to.be.greaterThan(badSecondDiags[0].start)
+		expect(badSecondDiags[0].start).to.be.greaterThanOrEqual(badSecond.indexOf('where'))
+		expect(badSecondDiags[0].start).to.be.lessThan(badSecond.lastIndexOf('`'))
+		// Repeated occurrence: failure covers the offending occurrence, not a global search.
+		const multi = `const a = lq${BT}from u in \${x} where bad select u${BT}\nconst b = lq${BT}from u in \${y} select u${BT}`
+		const multiDiags = validateRanges(multi, 'f.ts')
+		expect(multiDiags).to.have.length(1)
+		expect(multi.slice(multiDiags[0].start, multiDiags[0].end)).to.contain('bad')
+		expect(multiDiags[0].start).to.be.greaterThanOrEqual(multi.indexOf('const a'))
+		expect(multiDiags[0].start).to.be.lessThan(multi.indexOf('const b'))
+		// Unlocatable fallback stays at template bounds.
+		expect(validateRanges('const q = 1', 'f.ts')).to.deep.equal([])
+	})
+	it('preserves receiver-shorthand and write-head provenance', () => {
+		// Receiver shorthand: bare `nam` maps to the ORIGINAL shorthand token.
+		const shorthand = 'u.{ id, nam }'
+		const recv = locateReceiverField(shorthand, 'nam', 0)
+		expect(recv).to.not.equal(null)
+		expect(shorthand.slice(recv?.start as number, recv?.end as number)).to.equal('nam')
+		// Source-driven write head: merged `on`/`equals` keys trace to the
+		// ORIGINAL head text (the `from` tail), not the merged line alone.
+		const sd = 'update u in ${t} from s in ${src} on u.id equals s.id'
+		const mapped = mapMarkedToSource(sd)
+		const parsedHead = parseLqBody(mapped.marked, 2)
+		expect(parsedHead.clauses[0].kind).to.equal('update')
+		const headRange = markedRangeForError(mapped.marked, parsedHead.clauses, {
+			clauseIndex: 1,
+			clauseKind: 'on',
+			fragment: parsedHead.clauses[0].text,
+			message: "lq: clause 1 (on) unknown range variable 'x.id' (visible: u, s)",
+		})
+		expect(headRange).to.not.equal(null)
 	})
 })

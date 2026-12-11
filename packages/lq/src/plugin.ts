@@ -33,13 +33,32 @@ import {
 	explainReadFallback,
 	validateWriteTemplate,
 } from './desugar'
-import { markSourcePlaceholders, parseLqBody, splitPlaceholders } from './parser'
+import {
+	mapMarkedToSource,
+	markedRangeForError,
+	markSourcePlaceholders,
+	parseLqBody,
+	parseLqBody as parseLqBodyForRanges,
+	splitPlaceholders,
+} from './parser'
 
 export { explainReadFallback } from './desugar'
-export type { ParsedClause, ParsedQuery } from './parser'
+export type {
+	ClauseSpan,
+	FragmentTokenSpan,
+	LqSourceLocation,
+	MarkedSourceMap,
+	ParsedClause,
+	ParsedQuery,
+	WriteHeadKeySpan,
+} from './parser'
 export {
 	expandReceiverBody,
 	findTopLevelOn,
+	locateReceiverField,
+	locateTokenInFragment,
+	mapMarkedToSource,
+	markedRangeForError,
 	markSourcePlaceholders,
 	matchReceiverProjection,
 	mergeInsertSourceFrom,
@@ -51,6 +70,7 @@ export {
 	splitTopLevelEntries,
 	splitUpdateDeleteHeadFragment,
 	splitWriteTargetFragment,
+	writeHeadKeyProvenance,
 } from './parser'
 
 export interface LqPluginOptions {
@@ -135,7 +155,33 @@ export function findLqTemplates(
 	const t = tag.length > 0 ? tag : 'lq'
 	const out: { start: number; end: number; body: string }[] = []
 	const re = templateOpenRe(t)
+	// Exclude host-language literals and comments before matching tag openers.
+	// Keep offsets intact: a quoted example must never consume the next query.
+	const excluded: { start: number; end: number }[] = []
+	for (let i = 0; i < source.length; i++) {
+		const start = i
+		const quote = source[i]
+		if (quote === "'" || quote === '"' || quote === '`') {
+			for (i++; i < source.length; i++) {
+				if (source[i] === '\\') i++
+				else if (source[i] === quote) break
+			}
+			excluded.push({ start, end: i + 1 })
+		} else if (source[i] === '/' && source[i + 1] === '/') {
+			while (i < source.length && source[i] !== '\n') i++
+			excluded.push({ start, end: i })
+		} else if (source[i] === '/' && source[i + 1] === '*') {
+			i = source.indexOf('*/', i + 2)
+			if (i === -1) i = source.length
+			else i++
+			excluded.push({ start, end: i + 1 })
+		}
+	}
+	let excludedIndex = 0
 	for (let m: RegExpExecArray | null = re.exec(source); m !== null; m = re.exec(source)) {
+		while (excludedIndex < excluded.length && excluded[excludedIndex].end <= m.index)
+			excludedIndex++
+		if (excluded[excludedIndex]?.start <= m.index) continue
 		const open = skipGenerics(source, m.index + m[0].length)
 		if (open === -1) {
 			re.lastIndex = m.index + m[0].length
@@ -268,7 +314,13 @@ export function validateSource(source: string, id: string, tag = 'lq'): string[]
 	return errors
 }
 
-/** Validate templates and keep template ranges for editor/TS Server mapping. */
+/** Validate templates and keep editor ranges for each failure.
+ *
+ * Range contract (additive, messages unchanged):
+ * - token/expression range when the error names the offending token;
+ * - otherwise the offending clause's fragment range;
+ * - template bounds only when no clause can be located.
+ */
 export function validateSourceWithRanges(
 	source: string,
 	id: string,
@@ -279,7 +331,34 @@ export function validateSourceWithRanges(
 		try {
 			validateBody(t.body)
 		} catch (e) {
-			out.push({ start: t.start, end: t.end, message: `${id}: ${(e as Error).message}` })
+			const err = e as { clauseIndex?: number; clauseKind?: string; message?: string }
+			const bodyStart = t.start + source.slice(t.start, t.end).indexOf(String.fromCharCode(96)) + 1
+			const map = mapMarkedToSource(t.body)
+			let range: { start: number; end: number } | null = null
+			try {
+				const parsed = parseLqBodyForRanges(map.marked, 0)
+				if (typeof err.clauseIndex === 'number' || typeof err.clauseKind === 'string') {
+					range = markedRangeForError(map.marked, parsed.clauses, {
+						clauseIndex: err.clauseIndex ?? -1,
+						clauseKind: err.clauseKind ?? '',
+						fragment: '',
+						message: (err as Error).message ?? String(e),
+					})
+				}
+			} catch {
+				range = null
+			}
+			if (range) {
+				const start = bodyStart + map.markedToSource(range.start)
+				const end = bodyStart + map.markedToSource(range.end)
+				out.push({
+					start,
+					end: Math.max(end, start + 1),
+					message: `${id}: ${(e as Error).message}`,
+				})
+			} else {
+				out.push({ start: t.start, end: t.end, message: `${id}: ${(e as Error).message}` })
+			}
 		}
 	}
 	return out

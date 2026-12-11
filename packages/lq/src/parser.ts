@@ -15,12 +15,27 @@
  */
 import { GRAMMAR_DEF } from './grammar-def'
 
+export interface ClauseSpan {
+	/** Start offset of the clause (inclusive, UTF-16 code units). */
+	start: number
+	/** End offset of the clause (exclusive, UTF-16 code units). */
+	end: number
+}
+
 export interface ParsedClause {
 	/** 1-based clause index (first `from` is clause 1). */
 	index: number
 	kind: string
 	/** Raw fragment text with NUL markers intact (not trimmed of markers). */
 	text: string
+	/** Additive marked-body span of the whole clause (keyword through end). */
+	span?: ClauseSpan
+	/**
+	 * Additive marked-body span of the clause fragment only (after the
+	 * keyword). `text === marked.slice(fragmentStart, fragmentEnd)` when set.
+	 */
+	fragmentStart?: number
+	fragmentEnd?: number
 }
 
 export interface ParsedQuery {
@@ -31,15 +46,102 @@ export interface ParsedQuery {
 
 /** Error carrying the clause index + offending fragment, per diagnostics spec. */
 export class LqSyntaxError extends Error {
+	/** Additive structured location (token/expression or clause range). */
+	public location?: LqSourceLocation
 	constructor(
 		public clauseIndex: number,
 		public clauseKind: string,
 		public fragment: string,
-		message: string
+		message: string,
+		location?: LqSourceLocation
 	) {
 		super(message)
 		this.name = 'LqSyntaxError'
+		if (location) this.location = location
 	}
+}
+
+/** Structured token/fragment location attached to validation errors (additive). */
+export interface LqSourceLocation {
+	/** 1-based clause index the error belongs to. */
+	clauseIndex: number
+	/** Clause kind (`where`, `select`, `on`, ...). */
+	clauseKind: string
+	/** Marked-body offset of the offending token/expression (inclusive). */
+	start: number
+	/** Marked-body offset of the offending token/expression (exclusive). */
+	end: number
+}
+
+/** Offending-token span inside a fragment (fragment-relative offsets). */
+export interface FragmentTokenSpan {
+	/** Fragment-relative start (inclusive). */
+	start: number
+	/** Fragment-relative end (exclusive). */
+	end: number
+}
+
+/** Locate `token` in `fragment` at `occurrence` (0-based) — empty span when absent. */
+export function locateTokenInFragment(
+	fragment: string,
+	token: string,
+	occurrence = 0
+): FragmentTokenSpan | null {
+	if (token.length === 0) return null
+	let seen = -1
+	let from = 0
+	while (from <= fragment.length) {
+		const at = fragment.indexOf(token, from)
+		if (at === -1) return null
+		seen++
+		if (seen === occurrence) return { start: at, end: at + token.length }
+		from = at + Math.max(1, token.length)
+	}
+	return null
+}
+
+/**
+ * Marked-body range for a validation error (token/expression when locatable,
+ * otherwise the offending clause). Pure additive helper shared by the build
+ * plugin and editor analysis: never throws, never changes messages.
+ *
+ * - Clause identity comes from `error.clauseIndex` (preferred) or
+ *   `error.clauseKind` + fragment match; merged write heads map to the
+ *   ORIGINAL head clause (clause 1), not the merged text.
+ * - Token refinement extracts the quoted name (`'u.nam'`) for unknown
+ *   range-variable/property diagnostics and locates its first occurrence in
+ *   the original clause fragment. Duplicate-field diagnostics stay
+ *   clause-level (the offending occurrence is ambiguous).
+ * - Returns null only when no clause can be located (template fallback).
+ */
+export function markedRangeForError(
+	marked: string,
+	clauses: ParsedClause[],
+	error: { clauseIndex: number; clauseKind: string; fragment: string; message: string }
+): { start: number; end: number } | null {
+	let clause: ParsedClause | undefined
+	if (Number.isInteger(error.clauseIndex) && error.clauseIndex >= 1) {
+		clause = clauses.find((c) => c.index === error.clauseIndex)
+	}
+	if (!clause && error.clauseKind) {
+		clause = clauses.find((c) => c.kind === error.clauseKind)
+	}
+	if (!clause) return null
+	const fragStart = clause.fragmentStart ?? clause.span?.start ?? 0
+	const fragEnd = clause.fragmentEnd ?? clause.span?.end ?? marked.length
+	const fragText = marked.slice(fragStart, fragEnd)
+	const clauseRange = { start: fragStart, end: fragEnd }
+	if (/duplicate/i.test(error.message)) return clauseRange
+	const quoted = error.message.match(/'([^']+)'/)
+	if (quoted) {
+		const token = quoted[1]
+		const span = locateTokenInFragment(fragText, token, 0)
+		if (span) return { start: fragStart + span.start, end: fragStart + span.end }
+		// Fall through to clause range when the quoted name is not in the
+		// original fragment (e.g. merged-head or rewritten text).
+		return clauseRange
+	}
+	return clauseRange
 }
 
 function isIdentChar(ch: string): boolean {
@@ -502,8 +604,16 @@ export function parseLqBody(body: string, _valuesLength: number): ParsedQuery {
 		const start = boundaries[b].index
 		const end = b + 1 < boundaries.length ? boundaries[b + 1].index : body.length
 		const kind = boundaries[b].kind
-		const raw = body.slice(start + kind.length, end)
-		clauses.push({ index: b + 1, kind, text: raw })
+		const fragStart = start + kind.length
+		const raw = body.slice(fragStart, end)
+		clauses.push({
+			index: b + 1,
+			kind,
+			text: raw,
+			span: { start, end },
+			fragmentStart: fragStart,
+			fragmentEnd: end,
+		})
 	}
 	let maxPlaceholder = -1
 	const markerRe = /\0(\d+)\0/g
@@ -511,6 +621,86 @@ export function parseLqBody(body: string, _valuesLength: number): ParsedQuery {
 		maxPlaceholder = Math.max(maxPlaceholder, Number(m[1]))
 	}
 	return { clauses, maxPlaceholder }
+}
+
+/**
+ * Length-preserving placeholder offset mapping.
+ *
+ * `markSourcePlaceholders` replaces each source-level `${...}` with a
+ * shorter NUL marker, so marked-body offsets drift. This additive helper
+ * records each marker's marked span plus the length of the original
+ * interpolation it replaced. `markedToSource(markedOffset)` maps a
+ * marked-body offset back to the original body using exact clause slices
+ * (variable-length interpolations, repeated fragments, CRLF, and Unicode
+ * included — UTF-16 offsets throughout).
+ */
+export interface MarkedSourceMap {
+	/** Original source-level body (`${...}` intact). */
+	source: string
+	/** Marked body (NUL sentinels), the coordinate system inputs use. */
+	marked: string
+	/** Marked offset of the original body start (0 for in-memory bodies). */
+	base: number
+	/** Map a marked-body offset to the original source offset. */
+	markedToSource(markedOffset: number): number
+	/** Verify `marked.slice(start, end)` against the original slice. */
+	originalSlice(start: number, end: number): string
+}
+
+/** Build a marked→source offset map for one source-level body. */
+export function mapMarkedToSource(sourceBody: string): MarkedSourceMap {
+	const NUL = String.fromCharCode(0)
+	const spans: {
+		markedStart: number
+		markedEnd: number
+		sourceStart: number
+		sourceEnd: number
+	}[] = []
+	let marked = ''
+	let i = 0
+	let count = 0
+	while (i < sourceBody.length) {
+		if (sourceBody[i] === '$' && sourceBody[i + 1] === '{') {
+			const sourceStart = i
+			let depth = 1
+			i += 2
+			while (i < sourceBody.length && depth > 0) {
+				if (sourceBody[i] === '{') depth++
+				else if (sourceBody[i] === '}') depth--
+				i++
+			}
+			const mark = `${NUL}${count}${NUL}`
+			count++
+			const markedStart = marked.length
+			marked += mark
+			spans.push({ markedStart, markedEnd: marked.length, sourceStart, sourceEnd: i })
+			continue
+		}
+		marked += sourceBody[i]
+		i++
+	}
+	const markedToSource = (markedOffset: number): number => {
+		if (markedOffset <= 0) return 0
+		if (markedOffset >= marked.length) return sourceBody.length
+		// Walk placeholder spans: each marker's chars map to the START of
+		// the original interpolation (exact original slice recovery uses
+		// clause spans + source text, not marker expansion).
+		let delta = 0
+		for (const s of spans) {
+			if (markedOffset < s.markedStart) return markedOffset + delta
+			if (markedOffset < s.markedEnd) return s.sourceStart
+			delta += s.sourceEnd - s.sourceStart - (s.markedEnd - s.markedStart)
+		}
+		return markedOffset + delta
+	}
+	return {
+		source: sourceBody,
+		marked,
+		base: 0,
+		markedToSource,
+		originalSlice: (start: number, end: number): string =>
+			sourceBody.slice(markedToSource(start), markedToSource(end)),
+	}
 }
 
 /** Split one `orderby` clause into `(key, descending?)[]` (comma = top level). */
@@ -1038,6 +1228,83 @@ export function assertNoDuplicateOutputKeys(
 		}
 		seen.add(key)
 	}
+}
+
+/**
+ * Receiver-shorthand provenance: locate a bare field inside the ORIGINAL
+ * `receiver.{ ... }` body (not the expanded object), so diagnostics can
+ * name the exact original token. Returns the fragment-relative span of the
+ * occurrence, or null when the body is not receiver form.
+ */
+export function locateReceiverField(
+	fragment: string,
+	field: string,
+	occurrence = 0
+): FragmentTokenSpan | null {
+	const m = matchReceiverProjection(fragment)
+	if (!m) return null
+	const idx = receiverBodyOffset(fragment, m.body)
+	if (idx === -1) return null
+	let seen = -1
+	let from = 0
+	while (from <= m.body.length) {
+		const at = m.body.indexOf(field, from)
+		if (at === -1) return null
+		const before = m.body.slice(0, at)
+		const after = m.body.slice(at + field.length)
+		// Bare-field check: the identifier before the cursor must be a
+		// segment start (empty or after a comma), and what follows must be
+		// a separator or the closing brace. Values after `:` never match.
+		const segStart = (before.split(',').pop() ?? '') + field
+		const segClean = segStart.replace(/^[\s{]*([A-Za-z_][A-Za-z0-9_]*)\s*$/, '$1')
+		const isBare =
+			/^[\s{,]*[A-Za-z_][A-Za-z0-9_]*\s*$/.test(` ${segStart}`) &&
+			segClean === field &&
+			/^(\s*(,|\}|$))/.test(after) &&
+			/^[A-Za-z_][A-Za-z0-9_]*$/.test(field)
+		if (isBare) {
+			seen++
+			if (seen === occurrence) return { start: idx + at, end: idx + at + field.length }
+		}
+		from = at + Math.max(1, field.length)
+	}
+	return null
+}
+
+/** Fragment-relative offset of the receiver body within `receiver.{ ... }`. */
+function receiverBodyOffset(fragment: string, body: string): number {
+	const open = fragment.indexOf('{')
+	if (open === -1) return -1
+	const at = fragment.indexOf(body, open)
+	return at
+}
+
+/** Fragment-relative spans of the join-key pair captured during a write-head merge. */
+export interface WriteHeadKeySpan {
+	/** Which key: `on` (target) or `equals` (source). */
+	kind: 'on' | 'equals'
+	/** The key text as it appeared in the ORIGINAL head fragment. */
+	text: string
+}
+
+/**
+ * Describe the head-merge provenance of a write template: merged
+ * `from … on … equals …` tails keep their ORIGINAL fragments so key
+ * diagnostics can search the unmerged text instead of the merged line.
+ * Returns null for single-target heads (no merge).
+ */
+export function writeHeadKeyProvenance(headFragment: string): WriteHeadKeySpan[] | null {
+	const m = headFragment.match(/\bfrom\b([\s\S]*)$/)
+	if (!m) return null
+	const tail = m[1]
+	const onAt = tail.search(/\bon\b/)
+	const eqAt = tail.search(/\bequals\b/)
+	if (onAt === -1 || eqAt === -1) return null
+	// Keep the raw key neighborhoods (full tail search is the caller's).
+	return [
+		{ kind: 'on', text: tail.slice(onAt, eqAt) },
+		{ kind: 'equals', text: tail.slice(eqAt) },
+	]
 }
 
 export function isBareRangeRef(fragment: string, rangeVars: ReadonlySet<string>): boolean {

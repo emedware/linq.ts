@@ -13,6 +13,12 @@ const users = new Map<string, string>([
 	['age', 'number'],
 ])
 const resolveUsers = (i: number): ElementProps | null => (i === 0 ? users : null)
+const legacy = new Map<string, string>([
+	['name', 'string'],
+	['active', 'boolean'],
+	['id', 'number'],
+])
+const resolveBoth = (i: number): ElementProps | null => (i === 0 ? users : i === 1 ? legacy : null)
 
 describe('lq-editor typecheck (single-from)', () => {
 	it('resolves in-${src} element type and binds the range var', () => {
@@ -73,13 +79,6 @@ describe('lq-editor typecheck (single-from)', () => {
 			['age', 'number'],
 			['id', 'number'],
 		])
-		const legacy = new Map<string, string>([
-			['name', 'string'],
-			['active', 'boolean'],
-			['id', 'number'],
-		])
-		const resolveBoth = (i: number): ElementProps | null =>
-			i === 0 ? users : i === 1 ? legacy : null
 		// update: unknown member on the bound target reports the shared shape
 		const bad = checkWriteTemplate(
 			'update u in ${t} where u.nam != 1 select { age: 1 }',
@@ -213,5 +212,52 @@ describe('lq-editor typecheck (single-from)', () => {
 		expect(
 			checkSingleFromTemplate('from u in ${users} select x.{ id }', resolveUsers)
 		).to.deep.equal([])
+	})
+})
+
+describe('lq-editor ranged diagnostics (2.1/2.2)', () => {
+	it('returns real original spans for unknown members and comparison mismatches', async () => {
+		const { checkSingleFromTemplate } = await import('../src/typecheck')
+		const body = 'from u in ${users} where u.nam != 1 select u'
+		const diags = checkSingleFromTemplate(body, resolveUsers)
+		expect(diags).to.have.length(1)
+		expect(diags[0].clauseIndex).to.equal(2)
+		expect(body.slice(diags[0].start, diags[0].end)).to.equal('u.nam')
+		const cmp = checkSingleFromTemplate(
+			"from u in ${users} where u.age != 'Finance' select u",
+			resolveUsers
+		)
+		expect(cmp).to.have.length(1)
+		expect(cmp[0].message).to.match(/type mismatch: number vs string/)
+		const slice = "from u in ${users} where u.age != 'Finance' select u".slice(
+			cmp[0].start,
+			cmp[0].end
+		)
+		expect(slice).to.contain("u.age != 'Finance'")
+	})
+	it('exposes shared editor analysis with interpolation exclusions and lazy types', async () => {
+		const { analyzeTemplate, interpolationSpans } = await import('../src/typecheck')
+		const body = 'from u in ${users} where u.age > ${min} select u.name'
+		const a = analyzeTemplate(body, resolveUsers)
+		expect(a?.kind).to.equal('read')
+		expect(a?.visibleVars).to.deep.equal(['u'])
+		expect(a?.clauses.map((c) => c.kind)).to.deep.equal(['from', 'where', 'select'])
+		expect(a?.interpolations).to.have.length(2)
+		// Interpolation exclusion: the `${users}` source span is excluded.
+		const srcSpan = interpolationSpans(body)[0]
+		expect(body.slice(srcSpan.start, srcSpan.end)).to.equal('${users}')
+		expect(a?.resolveVar('u')?.props.get('age')).to.equal('number')
+		expect(a?.resolveVar('x')).to.equal(null)
+		// Unknown source fallback.
+		expect(analyzeTemplate(body, () => null)).to.equal(null)
+		// Write target + source-driven insert bindings.
+		const w = analyzeTemplate('update u in ${t} where u.nam != 1 select { age: 1 }', resolveBoth)
+		expect(w?.kind).to.equal('update')
+		expect(w?.visibleVars).to.deep.equal(['u'])
+		const sd = analyzeTemplate(
+			'insert in ${t} from s in ${src} where s.nam select { id: s.id }',
+			resolveBoth
+		)
+		expect(sd?.visibleVars).to.deep.equal(['s'])
 	})
 })

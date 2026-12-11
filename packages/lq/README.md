@@ -147,6 +147,24 @@ Highlighting + diagnostics come from the same `grammar-def.ts` + parser: see
 [`apps/editors`](../../apps/editors/README.md) (`linq-ts.lq`, TextMate + semantic tokens
 + TS Server diagnostics via `validateSourceWithRanges`).
 
+### Editor range contract (`validateSourceWithRanges`)
+
+Ranges are additive metadata — diagnostic messages are unchanged:
+
+- token/expression range when the error names the offending token
+  (e.g. `u.nam` covers exactly `nam` in that occurrence);
+- otherwise the offending clause's fragment range;
+- template bounds only when no clause can be located.
+
+Offsets are UTF-16 code units (TypeScript/JavaScript string indexing).
+`parseLqBody` records additive `span`/`fragmentStart`/`fragmentEnd` per
+clause on marked (NUL-sentinel) bodies; `mapMarkedToSource` maps
+marked-body offsets back to original `${...}` source positions
+(variable-length interpolations, repeated fragments, CRLF, and Unicode).
+Receiver shorthand reports against the original `u.{ ... }` token
+(`locateReceiverField`); source-driven write-head `on`/`equals` keys trace
+to the original head fragment (`writeHeadKeyProvenance`).
+
 ## Build skill
 
 Agent-consumable doc for wiring the plugin, declaring `lq` as a global, and

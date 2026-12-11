@@ -371,6 +371,21 @@ describe('lq-build-plugin', () => {
 	it('finds template spans', () => {
 		expect(findLqTemplates(`a lq${BT}from u in x select u${BT} b`)).to.have.length(1)
 	})
+	it('ignores quoted tag openers without swallowing a following query', () => {
+		const query = `lq${BT}from u in \${users} select u${BT}`
+		for (const example of [
+			`expect(diags[0].start).to.be.greaterThanOrEqual(badOp.indexOf('lq${BT}'))`,
+			`const example = "lq${BT}not a query${BT}"`,
+			`// lq${BT}not a query${BT}`,
+			`/* lq${BT}not a query${BT} */`,
+		]) {
+			const source = `${example}\nconst q = ${query}`
+			const found = findLqTemplates(source)
+			expect(found).to.have.length(1)
+			expect(source.slice(found[0].start, found[0].end)).to.equal(query)
+			expect(validateSource(source, 'f.ts')).to.deep.equal([])
+		}
+	})
 	it('finds generic calls like lq<Row>`...`', () => {
 		const src = `const q = lq<Row>${BT}from u in \${users} select u${BT}`
 		const found = findLqTemplates(src)
@@ -412,6 +427,21 @@ describe('lq-build-plugin', () => {
 })
 
 describe('lq-grammars', () => {
+	it('excludes host strings and comments from the TextMate injection', () => {
+		const grammar = JSON.parse(
+			readFileSync(
+				new URL(
+					'../../../apps/editors/generated/vscode-lq/lq.injection.tmLanguage.json',
+					import.meta.url
+				),
+				'utf8'
+			)
+		)
+		for (const selector of grammar.injectionSelector.split(',')) {
+			expect(selector).to.include('-string')
+			expect(selector).to.include('-comment')
+		}
+	})
 	it('single-source: every clause keyword appears in all builders', () => {
 		const tm = JSON.stringify(getTextMateGrammar())
 		const mo = JSON.stringify(getMonarchDef())

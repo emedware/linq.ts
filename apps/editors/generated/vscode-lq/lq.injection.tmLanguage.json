@@ -1,7 +1,7 @@
 {
   "name": "lq injection (lq)",
   "scopeName": "inline.lq",
-  "injectionSelector": "L:source.ts -comment, L:source.tsx -comment, L:source.js -comment",
+  "injectionSelector": "L:source.ts -comment -string, L:source.tsx -comment -string, L:source.js -comment -string",
   "injectTo": [
     "source.ts",
     "source.tsx",
