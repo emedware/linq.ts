@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { transform } from 'esbuild'
 import { lqPlugin } from '@linq.ts/lq/plugin'
+import ts from 'typescript'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dir = mkdtempSync(join(root, 'tmp-compiled-readmes-'))
@@ -25,7 +26,15 @@ try {
     if (path === 'node_modules/@linq.ts/lq/README.md') {
       // The README assumes a globally declared tag and sync compilation.
       // No runtime global or hand-written memory imports may mask a missed transform.
-      assert(!/\bimport\b|\bawait\b/.test(snippets[index][1]), 'lq intro stays import-free and synchronous')
+      const ast = ts.createSourceFile('intro.ts', snippets[index][1], ts.ScriptTarget.Latest, true)
+      function checkSyntax(node) {
+        const imports = ts.isImportDeclaration(node) || ts.isImportEqualsDeclaration(node) ||
+          (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword)
+        const awaits = ts.isAwaitExpression(node) || (ts.isForOfStatement(node) && node.awaitModifier)
+        assert(!imports && !awaits, 'lq intro stays import-free and synchronous')
+        ts.forEachChild(node, checkSyntax)
+      }
+      checkSyntax(ast)
     }
     const hasLqTag = /\blq\s*(?:<[^`]*>)?\s*`/.test(source)
     if (hasLqTag) {
