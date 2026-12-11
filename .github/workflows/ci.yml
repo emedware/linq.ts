@@ -21,7 +21,9 @@ jobs:
       - name: Install workspace deps (frozen lockfile)
         run: pnpm install --frozen-lockfile
       - name: Build packages (before checks that import dist)
-        run: pnpm build
+        run: pnpm --filter './packages/*' -r build
+      - name: Build editors app (no docs-site native V binary on CI)
+        run: pnpm --filter @linq.ts/lq-editors build
       - name: Typecheck
         run: pnpm typecheck
       - name: Static checks (imports, fences, grammars, docs)
