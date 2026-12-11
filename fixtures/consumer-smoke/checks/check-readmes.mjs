@@ -26,12 +26,15 @@ try {
       // The README assumes a globally declared tag and sync compilation.
       // No runtime global or hand-written memory imports may mask a missed transform.
       assert(!/\bimport\b|\bawait\b/.test(snippets[index][1]), 'lq intro stays import-free and synchronous')
+    }
+    const hasLqTag = /\blq\s*(?:<[^`]*>)?\s*`/.test(source)
+    if (hasLqTag) {
       source = `declare const lq: import('@linq.ts/lq/sync-types').SyncLqTag\n${source}`
       const plugin = lqPlugin({ mode: 'compile', flavor: 'sync' })
       const compiled = await plugin.transform(source, join(dir, 'example.ts'))
-      assert(compiled, 'lq README must be compiled')
+      assert(compiled, `${path} snippet ${index + 1}: lq tags must be compiled`)
       source = typeof compiled === 'string' ? compiled : compiled.code
-      assert(!/\blq\s*`/.test(source), 'all global lq tags must be compiled away')
+      assert(!/\blq\s*(?:<[^`]*>)?\s*`/.test(source), 'all global lq tags must be compiled away')
     }
     const { code } = await transform(source, { loader: 'ts', format: 'esm', target: 'es2022' })
     const file = join(dir, 'example.mjs')

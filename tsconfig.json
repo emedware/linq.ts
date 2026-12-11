@@ -37,8 +37,7 @@
 			"@linq.ts/google-sheets/auth-browser": ["./packages/google-sheets/src/auth-browser"],
 			"@linq.ts/*": ["./packages/*/src"],
 			"knex": ["./node_modules/knex"]
-		},
-		"plugins": [{ "name": "@linq.ts/lq-editors", "tagName": "lq" }]
+		}
 	},
 	"include": [
 		"packages/**/*",
