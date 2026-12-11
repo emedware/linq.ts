@@ -126,7 +126,47 @@ pnpm build            # build all packages
 pnpm test             # mocha (packages/**/tests + apps/**/tests)
 pnpm check            # check:imports + check:publish + check:grammars + check:docs
 pnpm check:docs       # executable snippets, expected outputs, route/search links, skill resources
-pnpm verify:release   # packed-consumer release checks (when that change lands)
+pnpm verify:release   # credential-free release gate (see below)
 pnpm test:browser      # rebuild idb-browser fixture from tarballs + native Chromium checks
 pnpm biome            # formatter + linter
 ```
+
+## Release verification (`pnpm verify:release`)
+
+One credential-free command that runs every required local stage in order
+and exits nonzero naming the first failing stage:
+
+1. `build` — all workspace packages.
+2. `typecheck` — repo-wide `tsc --noEmit`.
+3. `tests` — mocha suite.
+4. `biome check .` — non-mutating lint/format check (no `--write`).
+5. `check` — `check:imports` + `check:publish` + `check:grammars` + `check:docs`.
+6. `consumer-smoke` — `sh fixtures/consumer-smoke/refresh.sh`: rebuild +
+   repack core/lq, clean tarball install, then inside the fixture
+   `check:resolution` (fixture-local paths) → `check:exports` (every
+   declared ESM/CJS condition + skills/README metadata; side-effect
+   modules in isolated processes) → `check:types` (NodeNext ESM/CJS +
+   Bundler consumers, no path mappings, no `skipLibCheck`) →
+   `check:examples` (core quickstart + runtime lq + bundler-compiled lq
+   with fixed expected output) → `check:minimal` (runtime lq without
+   optional peers) → `check:plugin` (real `lqPlugin` compile with
+   documented peers) → `check:dual-path` (packed skill resources +
+   recipe examples + `check:docs` + clean-tarball install +
+   lq-sync bundle assertions, rebased after collection-membership
+   with 3% headroom — see fixtures/lq-sync/README.md).
+7. `sheets-fixture-build` — `sh fixtures/sheets-fe/refresh.sh`
+   (build only; live OAuth execution stays manual).
+
+Tool prerequisites: Node 20+, `npm` (fixture installs), the repo's pnpm
+toolchain, and for the plugin stages `esbuild` + `unplugin` +
+`magic-string` (fixture devDependencies). No Google or database service
+credentials are needed — and none are read.
+
+Live Sheets checklist (separate, manual): run the Sheets fixture's live
+OAuth flow against a test sheet and confirm read/write round-trips; this
+is never part of `verify:release` output.
+
+Parity/browser stages are pending: `add-query-execution-parity` and the
+browser dogfood work have not registered required `verify:release`
+commands yet, so they are not claimed as covered. Until they do, no
+stage is silently skipped — every listed stage runs or the command fails.

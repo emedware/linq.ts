@@ -2,8 +2,7 @@
 // Sheets FE fixture: login -> discover -> query -> prepare -> insert/update/delete.
 // Runs against a real spreadsheet with the packed library (not workspace:*).
 
-import { directCrud } from '@linq.ts/core/direct'
-import { GoogleSheetsProvider, type SheetsError } from '@linq.ts/google-sheets'
+import { GoogleSheetsStore, type SheetsError } from '@linq.ts/google-sheets'
 import {
 	clearGoogleAccessToken,
 	createFetchSheetsTransport,
@@ -40,7 +39,7 @@ function errText(e: unknown): string {
 }
 
 let token: string | null = null
-let provider: GoogleSheetsProvider | null = null
+let provider: GoogleSheetsStore | null = null
 let requestCount = 0
 
 function spreadsheetId(): string {
@@ -58,7 +57,7 @@ function saveSpreadsheet(id: string) {
 	history.replaceState(null, '', url)
 }
 
-function providerOrThrow(): GoogleSheetsProvider {
+function providerOrThrow(): GoogleSheetsStore {
 	if (!provider) throw new Error('Log in first.')
 	return provider
 }
@@ -83,13 +82,13 @@ function rebuildProvider(id: string): void {
 	if (!transportRef) throw new Error('Log in first.')
 	const table = currentTable()
 	const keys = currentKeys()
-	provider = new GoogleSheetsProvider(
+	provider = new GoogleSheetsStore(
 		{ spreadsheetId: id, keys: keys.length > 0 ? [{ tableName: table, keys }] : [] },
 		transportRef as any
 	)
 }
 
-function ensureProvider(): GoogleSheetsProvider {
+function ensureProvider(): GoogleSheetsStore {
 	rebuildProvider(spreadsheetId())
 	return providerOrThrow()
 }
@@ -188,10 +187,7 @@ async function insertRow() {
 	const table = currentTable()
 	try {
 		const row = JSON.parse(input('rowjson').value || '{}') as Row
-		const db = directCrud(p)
-		const n = await (
-			db.table<Row>(table) as unknown as { insert(rows: Row[]): Promise<number> }
-		).insert([row])
+		const n = await p.execute(p.table<Row>(table), { kind: 'insert', rows: [row] })
 		log(`insert: affected=${n}`)
 	} catch (e) {
 		log(`insert failed: ${errText(e)}`)

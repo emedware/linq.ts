@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.env
+vendor/
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
+bun.lock
+bun.lockb
+npm-shrinkwrap.json
+tmp-compiled-*/

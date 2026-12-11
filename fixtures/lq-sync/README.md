@@ -24,11 +24,18 @@ Normal `@linq.ts/core/sync` roots and compiled writes retain table behavior.
 Optional plugins include argument preparation and result construction; the base
 query class retains small forwarding methods and one shared dispatch helper.
 
-Measured minified sizes after this reduction: base 10765 B (3632 B gzip),
+Measured minified sizes after this reduction (before collection bindings): base 10765 B (3632 B gzip),
 ordering 12153 B (4044 B gzip), insert-only 21028 B (6543 B gzip), full-memory
 compiled insert 36298 B (9862 B gzip). The base was 17132 B (5070 B gzip)
 before the method and read-root changes. Size gates cover raw, minified, and
 gzip output; implementation-absence checks guard feature isolation.
+
+Collection binding support (`9ab8d6b`) adds shared array/Set validation,
+snapshotting, and callback isolation. Current minified sizes are base 13213 B
+(4169 B gzip), ordering 14601 B (4584 B gzip), insert-only 23486 B
+(7054 B gzip), and full-memory compiled insert 38753 B (10363 B gzip).
+Ceilings were rebased to these outputs with 3% headroom, rounded up to
+100 raw bytes / 50 gzip bytes.
 
 Installs `@linq.ts/core` + `@linq.ts/lq` from packed tarballs, like an
 external user — never through the `workspace:` protocol. Root

@@ -2,7 +2,7 @@
 
 ## Before publish
 
-- add-idb-browser-dogfood - add-packed-consumer-release-checks - add-query-execution-parity
+- add-query-execution-parity
 - google sheet dogfood finish & smooth
 
 ## Whenever

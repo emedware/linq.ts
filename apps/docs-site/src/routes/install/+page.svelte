@@ -35,7 +35,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 	<div class="card bg-base-100 border border-base-200">
 		<div class="card-body">
 			<h2 class="card-title">Contributing</h2>
-			<p class="text-sm opacity-80">This page is for library users. To hack on linq.ts itself, clone <code>github.com/eddow/linq.ts</code> and see the repo README (<code>pnpm install && pnpm build</code>). To see the IndexedDB provider against native browser storage, run the runnable fixture: <code>sh fixtures/idb-browser/refresh.sh</code>, then <code>npm run test:browser</code> inside <code>fixtures/idb-browser</code> (needs Chromium: <code>npx playwright install chromium</code>).</p>
+			<p class="text-sm opacity-80">This page is for library users. To hack on linq.ts itself, clone <code>github.com/eddow/linq.ts</code> and see the repo README (<code>pnpm install && pnpm build</code>). Release gate: <code>pnpm verify:release</code> runs build + typecheck + tests + <code>biome check .</code> + existing gates + packed consumer-smoke fixture + Sheets fixture build (credential-free; live Sheets OAuth stays a separate manual checklist — see repo README). To see the IndexedDB provider against native browser storage, run the runnable fixture: <code>sh fixtures/idb-browser/refresh.sh</code>, then <code>npm run test:browser</code> inside <code>fixtures/idb-browser</code> (needs Chromium: <code>npx playwright install chromium</code>).</p>
 		</div>
 	</div>
 </div>

@@ -49,29 +49,27 @@ const ALL_BUNDLES = [
 ]
 const ABSENT = ['unknown range variable', 'desugar', 'constructLqWrite', 'acorn', 'parseLqBody']
 
-// Ratcheted ceilings (raw bytes) mirroring scripts/report-sizes.mjs — the
-// fixture fails if a bundle grows past them. New-family ceilings are set in
-// task 6.2 after measuring; until then they fail loudly (raw 0) so the
-// matrix cannot pass unmeasured.
+// Raw ceilings mirror scripts/report-sizes.mjs; see its collection-binding
+// rebaseline rationale and rounding policy.
 const CEILINGS = {
-	'dist/bundle.js': 31000,
-	'dist/bundle.min.js': 11200,
-	'dist/bundle-order.js': 35000,
-	'dist/bundle-order.min.js': 12600,
-	'dist/bundle-insert.js': 60000,
-	'dist/bundle-insert.min.js': 21800,
-	'dist/bundle-combined.js': 65000,
-	'dist/bundle-combined.min.js': 23800,
-	'dist/bundle-mem.js': 83000,
-	'dist/bundle-mem.min.js': 31800,
-	'dist/bundle-cud.js': 97500,
-	'dist/bundle-cud.min.js': 37300,
-	'dist/bundle-carry.js': 48000,
-	'dist/bundle-carry.min.js': 18400,
-	'dist/bundle-missing-read.js': 38000,
-	'dist/bundle-missing-read.min.js': 13800,
-	'dist/bundle-missing-write.js': 38000,
-	'dist/bundle-missing-write.min.js': 13800,
+	'dist/bundle.js': 34500,
+	'dist/bundle.min.js': 13700,
+	'dist/bundle-order.js': 38400,
+	'dist/bundle-order.min.js': 15100,
+	'dist/bundle-insert.js': 63200,
+	'dist/bundle-insert.min.js': 24200,
+	'dist/bundle-combined.js': 68400,
+	'dist/bundle-combined.min.js': 26400,
+	'dist/bundle-mem.js': 87700,
+	'dist/bundle-mem.min.js': 34300,
+	'dist/bundle-cud.js': 102300,
+	'dist/bundle-cud.min.js': 40000,
+	'dist/bundle-carry.js': 52000,
+	'dist/bundle-carry.min.js': 20800,
+	'dist/bundle-missing-read.js': 41600,
+	'dist/bundle-missing-read.min.js': 16200,
+	'dist/bundle-missing-write.js': 41700,
+	'dist/bundle-missing-write.min.js': 16200,
 }
 const ABSENT_IMPORT = ["from '@linq.ts/lq", 'from "@linq.ts/lq', "from '@linq.ts/core", 'from "@linq.ts/core']
 
