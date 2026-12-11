@@ -14,13 +14,13 @@ jobs:
       contents: read
       id-token: write # WIF federation only; no stored keys
     steps:
-      - uses: actions/checkout@11bd71901bbebab85bb75e3d235a17b263061a382 # v4.2.2
+      - uses: actions/checkout@v4
         with:
           ref: main # trusted ref only: never a PR-provided ref
-      - uses: actions/setup-node@39370e3970a6d0504776c54fd906764087146dd8 # v4.3.0
+      - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a8c380e26c0 # v4.1.0
+      - uses: pnpm/action-setup@v4
         with:
           version: 10.7.1
           run_install: false
@@ -28,7 +28,7 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Authenticate to Google Cloud (WIF impersonation, no keys)
         id: auth
-        uses: google-github-actions/auth@6fec0716d9408d74d2619d2f524d3ba04ad2ef0 # v2.1.4
+        uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_TEST_SERVICE_ACCOUNT }}
@@ -49,7 +49,7 @@ jobs:
           GOOGLE_SHEETS_TEST_SPREADSHEET_ID: ${{ vars.GOOGLE_SHEETS_TEST_SPREADSHEET_ID }}
       - name: Upload redacted failure summary (no auth material)
         if: failure()
-        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549cb2c436f18d0 # v4.6.0
+        uses: actions/upload-artifact@v4
         with:
           name: sheets-live-redacted-summary
           path: .sheets-live-* # runner writes redacted stage/request summaries only

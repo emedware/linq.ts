@@ -1,11 +1,8 @@
 # TODOs
 
-## Before publish
-
-
 ## Whenever
 
-- google sheet dogfood finish & smooth
+- question: toArray<type> or from<type> & lq<type> ?
 - extensions: other editors than vscode?
 - cachedProvider
 - graphql provider? other providers?
