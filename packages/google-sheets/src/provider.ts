@@ -82,6 +82,10 @@ export class GoogleSheetsStore extends AStore<string> implements QueryProvider {
 	get sheetsTransport(): SheetsTransport {
 		return this.transport
 	}
+	private invalidateTable(tableName: string): void {
+		this.cache.tables.delete(tableName)
+	}
+
 	private ctx(): SourceCtx {
 		return {
 			spreadsheetId: this.opts.spreadsheetId,
@@ -346,13 +350,21 @@ export class GoogleSheetsStore extends AStore<string> implements QueryProvider {
 				return v
 			})
 			try {
-				const app = await ctx.transport.appendToTable(ctx.spreadsheetId, ctx.table.tableId, sparse)
+				const app = await ctx.transport.appendToTable(
+					ctx.spreadsheetId,
+					ctx.table.tableId,
+					sparse,
+					ctx.table.sheetId
+				)
 				let appendedRowIndex = app.appendedRowIndex
 				if (appendedRowIndex == null) {
 					// Table appends (AppendCellsRequest.tableId) report no usable range in
-					// the reply. Resolve the row by re-reading the table and matching
-					// the just-appended key — deterministic, no blind re-append.
-					const after = await this.currentDecoded(ctx.table)
+					// the reply (replies:[{}]). Refresh discovery so the grown grid
+					// range is visible, then resolve by re-reading and matching the
+					// just-appended key — deterministic, no blind re-append.
+					this.invalidateTable(tableName)
+					const fresh = await this.tableMeta(tableName)
+					const after = await fetchTableRows(this.ctx(), fresh)
 					const want = keyString(r, ctx.keys)
 					const matches: number[] = []
 					for (let i = 0; i < after.length; i++) {
@@ -365,7 +377,7 @@ export class GoogleSheetsStore extends AStore<string> implements QueryProvider {
 							{ table: ctx.table.tableName, operation: 'insert' }
 						)
 					}
-					appendedRowIndex = ctx.table.gridRange.startRowIndex + matches[0] + 1
+					appendedRowIndex = fresh.gridRange.startRowIndex + matches[0] + 1
 				}
 				try {
 					await ctx.transport.createRowMetadata(ctx.spreadsheetId, [

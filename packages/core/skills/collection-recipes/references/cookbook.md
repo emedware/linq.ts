@@ -34,6 +34,8 @@ const rows = from(users)
 `mem-group` + `mem-aggregate` required.
 
 ```ts
+import { from } from '@linq.ts/core/sync'
+
 const byDept = from(users)
   .groupBy((u) => u.department, (dept, rows) => ({ dept, n: rows.count(), avg: rows.average((u) => u.age) }))
   .toArray()
@@ -42,7 +44,7 @@ const byDept = from(users)
 ## Reconcile records — MUTATES (`examples/recipe-reconcile.ts`)
 
 Patches the live table: matched rows patch, unmatched source rows insert,
-unmatched targets stay. `mem-merge` required; the source must be a queryable.
+unmatched targets stay. `mem-merge` required; the source stays a queryable (wrap with `from()` when needed).
 
 ```ts
 import { from } from '@linq.ts/core/sync'

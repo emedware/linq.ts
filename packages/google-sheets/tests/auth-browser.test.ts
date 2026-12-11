@@ -368,6 +368,23 @@ describe('fetch sheets transport (browser entry)', () => {
 		expect(n).to.equal(3)
 	})
 
+	it('table appends carry the owning sheetId alongside tableId', async () => {
+		let seen: unknown = null
+		const fetchFn = (async (url: string, init?: RequestInit) => {
+			if (String(url).endsWith(':batchUpdate')) {
+				seen = JSON.parse(String(init?.body))
+				return jsonResponse({ replies: [{}] })
+			}
+			throw new Error(`Unexpected request: ${url}`)
+		}) as typeof fetch
+		const transport = createFetchSheetsTransport(() => 't', { fetchFn, backoffBaseMs: 1 })
+		await transport.appendToTable('ss1', 'tbl123', [1, 'Bo'], 101)
+		const req = (seen as { requests: { appendCells: { sheetId?: number; tableId?: string } }[] })
+			.requests[0]
+		expect(req.appendCells.tableId).to.equal('tbl123')
+		expect(req.appendCells.sheetId).to.equal(101)
+	})
+
 	it('reports append network loss as INDETERMINATE (no blind retry)', async () => {
 		const fetchFn = (async (url: string) => {
 			if (String(url).includes('includeGridData=false')) return jsonResponse(seedMeta)

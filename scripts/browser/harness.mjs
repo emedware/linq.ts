@@ -39,7 +39,7 @@ async function connectCdp(wsUrl) {
 	const ws = await wsConnect(wsUrl)
 	let nextId = 1
 	const pending = new Map()
-	let eventCb = null
+	const eventCbs = new Set()
 	ws.addEventListener('message', (ev) => {
 		let msg
 		try {
@@ -55,7 +55,7 @@ async function connectCdp(wsUrl) {
 			else slot.resolve(msg.result)
 			return
 		}
-		if (msg.method && eventCb) eventCb(msg.method, msg.params)
+		if (msg.method) for (const cb of [...eventCbs]) { try { cb(msg.method, msg.params) } catch {} }
 	})
 	return {
 		send(method, params = {}) {
@@ -66,7 +66,8 @@ async function connectCdp(wsUrl) {
 			})
 		},
 		onEvent(cb) {
-			eventCb = cb
+			eventCbs.add(cb)
+			return () => { eventCbs.delete(cb) }
 		},
 		close() {
 			ws.close()
@@ -318,4 +319,114 @@ server.listen(port, '127.0.0.1', () => console.log('serving ' + dir + ' on ' + p
 			if (!ready) done(() => reject(new Error('static server did not start for ' + dir + ' on ' + port)))
 		}, 10000).unref?.()
 	})
+}
+
+// Sheets-test extension: pre-navigation script injection + endpoint
+// interception for credential-free fixture checks (task 4.1). The base
+// launch/serve surface above is untouched, so the existing IndexedDB check
+// keeps its behavior. Sheets interception lives in a separate launcher that
+// (a) injects synthetic GIS + fetch fixtures before any page script runs,
+// (b) records bearer usage + request summaries with credential redaction,
+// (c) blocks unexpected external requests by failing them with a recorded
+// endpoint name instead of contacting Google.
+export function redactBrowserText(input) {
+	return String(input ?? '')
+		.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/g, 'Bearer <redacted>')
+		.replace(/ya29\.[A-Za-z0-9._-]+/g, '<redacted-token>')
+		.replace(/access_token[^\n]{0,120}/g, 'access_token=<redacted>')
+}
+
+export async function launchIsolatedBrowserWithInterception(startUrl, opts = {}) {
+	const { preInjectSource = '', allowedHosts = ['127.0.0.1', 'localhost'] } = opts
+	const chrome = resolveChromeBinary()
+	const debugPort = 9333 + Math.floor(Math.random() * 6000)
+	const profile = join(tmpdir(), 'linq-browser-' + process.pid + '-' + Date.now().toString(36))
+	const child = spawn(
+		chrome,
+		[
+			'--headless=new',
+			'--no-sandbox',
+			'--disable-dev-shm-usage',
+			'--disable-gpu',
+			'--incognito',
+			'--user-data-dir=' + profile,
+			'--remote-debugging-port=' + debugPort,
+			'about:blank',
+		],
+		{ stdio: ['ignore', 'ignore', 'pipe'] }
+	)
+	let closed = false
+	const kill = async () => {
+		if (closed) return
+		closed = true
+		try { child.kill('SIGKILL') } catch { /* gone */ }
+	}
+	let stderr = ''
+	child.stderr?.on('data', (d) => { stderr += d.toString() })
+	child.on('error', (err) => {
+		console.error('browser-harness: failed to start Chromium (' + chrome + '): ' + err.message)
+		process.exit(1)
+	})
+	process.on('exit', () => { try { child.kill('SIGKILL') } catch { /* ignore */ } })
+	let tabs
+	try { tabs = await httpJson(`http://127.0.0.1:${debugPort}/json/list`) }
+	catch { await kill(); fail('Chromium did not expose remote debugging on port ' + debugPort + (stderr ? ':\n' + stderr.slice(-2000) : '.')) }
+	const pageTab = tabs.find((t) => t.webSocketDebuggerUrl) ?? tabs[0]
+	if (!pageTab) { await kill(); fail('Chromium exposed no debuggable tabs.') }
+	const cdp = await connectCdp(pageTab.webSocketDebuggerUrl).catch(async (e) => {
+		await kill(); fail('could not connect to Chromium CDP: ' + e.message)
+	})
+	await cdp.send('Page.enable')
+	await cdp.send('Runtime.enable')
+	await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] })
+	const trace = { requests: [], blocked: [], bearerUsed: false }
+	if (preInjectSource) await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: preInjectSource })
+	cdp.onEvent(async (method, params) => {
+		if (method !== 'Fetch.requestPaused') return
+		const url = params.request?.url ?? ''
+		let host = ''
+		try { host = new URL(url).hostname } catch { host = '' }
+		const isLocal = allowedHosts.includes(host) || url.startsWith('data:') || url.startsWith('blob:')
+		const headers = params.request?.headers ?? {}
+		const auth = headers.Authorization ?? headers.authorization ?? ''
+		if (typeof auth === 'string' && auth.startsWith('Bearer ')) trace.bearerUsed = true
+		if (isLocal) {
+			trace.requests.push({ url: redactBrowserText(url), method: params.request?.method ?? 'GET' })
+			try { await cdp.send('Fetch.continueRequest', { requestId: params.requestId }) } catch { /* closed */ }
+			return
+		}
+		trace.blocked.push(redactBrowserText(url))
+		try { await cdp.send('Fetch.failRequest', { requestId: params.requestId, errorReason: 'BlockedByClient' }) } catch { /* closed */ }
+	})
+	const waitLoad = () => new Promise((resolve, reject) => {
+		const timer = setTimeout(() => reject(new Error('page load timed out')), 30000)
+		cdp.onEvent((method) => { if (method === 'Page.loadEventFired') { clearTimeout(timer); resolve() } })
+	})
+	const nav = async (url) => { const done = waitLoad(); await cdp.send('Page.navigate', { url }); await done }
+	await nav(startUrl).catch(async (e) => { cdp.close(); await kill(); fail(e.message + ': ' + startUrl) })
+	return {
+		url: startUrl,
+		trace,
+		async evalPage(fn) {
+			const res = await cdp.send('Runtime.evaluate', {
+				expression: (/^\s*\(\s*\{/.test(fn) || /^\s*\{/.test(fn) ? (/^\s*\(/.test(fn) ? fn : '(' + fn + ')') : /^\s*\(/.test(fn) ? '(' + fn + ')()' : /return|const |let |var |;/.test(fn) ? '(() => {' + fn + '})()' : fn),
+				awaitPromise: true,
+				returnByValue: true,
+			})
+			if (res.exceptionDetails) throw new Error('page evaluation failed: ' + (res.exceptionDetails.exception?.description ?? res.exceptionDetails.text ?? 'unknown error'))
+			return res.result?.value
+		},
+		async waitFor(fn, timeoutMs = 15000) {
+			const deadline = Date.now() + timeoutMs
+			for (;;) {
+				let value = null
+				try { value = await this.evalPage(fn) } catch { /* not ready */ }
+				if (value) return value
+				if (Date.now() > deadline) fail('condition not met within ' + timeoutMs + 'ms: ' + fn)
+				await new Promise((r) => setTimeout(r, 250))
+			}
+		},
+		async goto(url) { await nav(url); this.url = url },
+		async close() { cdp.close(); await kill() },
+	}
 }

@@ -26,6 +26,7 @@ const users = [{ name: 'Bob', age: 30, deptId: 1 }]
 const depts = [{ id: 1, name: 'Engineering' }]
 const minAge = 25
 
+// lq is a global (compiled) — no import; sync reads return values, no await
 const rows = lq`from u in ${users}
   where u.age > ${minAge}
   orderby u.age descending
@@ -55,6 +56,7 @@ behavior and laziness:
 const slim = lq`from u in ${users}
   select u.{ id, name: u.name.toLowerCase() }
 `.toArray()
+// same as: select { id: u.id, name: u.name.toLowerCase() }
 
 // Joined fields keep their scope: bare `id` copies `u.id`,
 // explicit `department` reads the joined range variable.

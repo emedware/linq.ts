@@ -474,7 +474,7 @@ export function createFetchSheetsTransport(
 			)
 			return { updated: json?.totalUpdatedRows ?? updates.length }
 		},
-		async appendToTable(spreadsheetId, tableId, values) {
+		async appendToTable(spreadsheetId, tableId, values, sheetId?: number) {
 			let json: any
 			try {
 				json = await authed(
@@ -486,6 +486,7 @@ export function createFetchSheetsTransport(
 							requests: [
 								{
 									appendCells: {
+										...(typeof sheetId === 'number' ? { sheetId } : null),
 										tableId,
 										rows: [{ values: values.map(toCellValue) }],
 										fields: 'userEnteredValue',

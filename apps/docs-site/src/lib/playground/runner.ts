@@ -2,7 +2,7 @@
  * Client-only playground runner: compiles the lq body (`compileBody`), runs
  * the emitted chain twice — once with `table(name)` bound to
  * `KnexStore.from(name)` (stub knex → `toSQL()` display, never executed),
- * once with `table(name)` bound to `mem.from(sampleRows[name])` (real rows).
+ * once with `table(name)` bound to `from(sampleRows[name])` (real rows).
  *
  * Everything here runs in the visitor's browser only: dynamic imports behind
  * `typeof window`/`onMount` keep SSR/QJS from touching knex/acorn. IDB plan
@@ -151,7 +151,7 @@ function evalChain(
 	}
 }
 
-/** Playground `from`: pass Queryables through, else delegate to mem `from`. */
+/** Playground `from`: pass Queryables through, else delegate to memory `from`. */
 function makePlaygroundFrom(mods: PlaygroundModules): (source: unknown) => unknown {
 	const memFrom = mods.from as (source: unknown) => unknown
 	return (source: unknown) => {

@@ -17,7 +17,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 <h2 class="text-2xl font-bold mt-8">3. Spreadsheet identity and access</h2>
 <p class="py-2 opacity-80 text-sm">Copy the <code>spreadsheetId</code> from the spreadsheet URL. Enable the Sheets API, then either share the spreadsheet with a service account or use user OAuth. Credentials stay in your secret store — the provider only receives an injected, already-authenticated transport. Browser apps use the <code>@linq.ts/google-sheets/auth-browser</code> subpath (GIS token client, spreadsheets scope only, tokens in memory):</p>
 <Code snippet={codeHtml['sheets-browser-auth']} />
-<p class="py-2 opacity-80 text-sm">Try it end to end with the workspace-excluded dogfood fixture (<code>fixtures/sheets-fe</code>, fixed origin <code>http://localhost:5174</code> — authorize exactly that origin on the Client ID, and use a disposable spreadsheet):</p>
+<p class="py-2 opacity-80 text-sm">Try it end to end with the workspace-excluded dogfood fixture (<code>fixtures/sheets-fe</code>, fixed origin <code>http://localhost:5274</code> — authorize exactly that origin on the Client ID, and use a disposable spreadsheet). Three levels of coverage: <code>pnpm test:sheets:browser</code> runs the packed build in headless Chromium against synthetic GIS + controlled Sheets responses (no Google access, mocked boundary); <code>pnpm test:sheets:live</code> runs the explicit real-API contract suite against a disposable spreadsheet (operator credentials required); the manual checklist below stays the authority for actual Google login and consent:</p>
 <Code snippet={codeHtml['sheets-fixture']} />
 <Code snippet={codeHtml['sheets-provider']} />
 <h2 class="text-2xl font-bold mt-8">4. Declare keys and prepare metadata</h2>

@@ -43,7 +43,7 @@ cp .env.example .env   # then fill VITE_GOOGLE_CLIENT_ID (+ optional VITE_SPREAD
 cd fixtures/sheets-fe
 npm install            # creates package-lock.json + node_modules locally
 npm run build          # must pass with no workspace: protocol
-npm run dev            # serves http://localhost:5174
+npm run dev            # serves http://localhost:5274
 ```
 
 `package.json` pins `file:./vendor/*.tgz`; verify with
@@ -70,3 +70,32 @@ npm run dev            # serves http://localhost:5174
   exactly `http://localhost:5274` (fixed `vite.config.ts` port, `strictPort`).
 - GIS blocked: allow `https://accounts.google.com/gsi/client` in blockers.
 - Stale pack: `npm run build` failing on new APIs means re-pack from the root.
+
+## Automated checks (credential-free) vs live API vs manual login
+
+- **Automated browser check (no Google access):** `pnpm test:sheets:browser`
+  from the repo root refreshes packed tarballs and drives the production
+  build in headless Chromium with synthetic GIS + controlled Sheets HTTP
+  responses. Requires a Chromium binary (`CHROME_PATH` or Playwright
+  Chromium); fails nonzero with install guidance when missing. Coverage is
+  mocked at the external boundary - provider, transport, and UI code are the
+  shipped artifacts.
+- **Live API contract (explicit, credential-dependent):** `pnpm
+  test:sheets:live` from the repo root (see
+  `packages/google-sheets/README.md` "Live contract tests" for setup). Not
+  part of ordinary tests or release verification.
+- **Manual real-login checklist above stays the authority** for actual Google
+  OAuth consent and live Sheets behavior. Automated coverage never performs
+  real Google login.
+
+### Automated browser check details
+
+- Command: `npm run test:browser` in this directory, or `pnpm
+  test:sheets:browser` from the repo root (refreshes packed tarballs first).
+- Serves `dist/` on the fixed port `5274` (`strictPort`; refuses a stale port)
+  and drives headless Chromium with pre-navigation injection
+  (`scripts/mock-preinject.js`: synthetic GIS token client + stateful Sheets
+  v4 responses at the external `sheets.googleapis.com` boundary).
+- Unexpected external requests fail the run; request summaries are redacted.
+- Prerequisites: a Chromium binary (`CHROME_PATH` or Playwright Chromium).
+  No Google credentials, no network, finite deadlines.

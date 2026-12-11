@@ -106,7 +106,8 @@ export interface SheetsTransport {
 	appendToTable(
 		spreadsheetId: string,
 		tableId: string,
-		values: (unknown | null)[]
+		values: (unknown | null)[],
+		sheetId?: number
 	): Promise<{ appendedRowIndex: number | null }>
 	/** Attach row-identity metadata after append / during preparation. */
 	createRowMetadata(

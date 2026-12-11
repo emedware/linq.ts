@@ -48,6 +48,14 @@ export class SheetsError extends Error {
 	}
 }
 
+/** Strip credential material from a transport failure message. */
+export function redactTransportMessage(message: string): string {
+	return message
+		.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/g, 'Bearer <redacted>')
+		.replace(/ya29\.[A-Za-z0-9._-]+/g, '<redacted-token>')
+		.replace(/-----BEGIN [A-Z ]+-----[\s\S]*?-----END [A-Z ]+-----/g, '<redacted-key>')
+}
+
 /** Map a transport-level failure to a contextual SheetsError without leaking
  * secrets. `status` drives quota/auth/network discrimination. */
 export function mapTransportError(
@@ -55,7 +63,8 @@ export function mapTransportError(
 	context: { spreadsheetId?: string; table?: string; operation?: string }
 ): SheetsError {
 	if (err instanceof SheetsError) return err
-	const message = err instanceof Error ? err.message : String(err)
+	const raw = err instanceof Error ? err.message : String(err)
+	const message = redactTransportMessage(raw)
 	const status = (err as { status?: number })?.status ?? (err as { code?: number })?.code ?? null
 	if (status === 401 || status === 403 || /auth|permission|credential/i.test(message)) {
 		return new SheetsError(

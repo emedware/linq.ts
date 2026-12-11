@@ -10,7 +10,8 @@
 		"build": "vite build",
 		"preview": "vite preview --port 5274",
 		"refresh": "sh ./refresh.sh",
-		"refresh:dev": "sh ./refresh.sh --dev"
+		"refresh:dev": "sh ./refresh.sh --dev",
+		"test:browser": "node ./scripts/check.mjs"
 	},
 	"dependencies": {
 		"@linq.ts/core": "file:./vendor/linq.ts-core-0.1.0.tgz",

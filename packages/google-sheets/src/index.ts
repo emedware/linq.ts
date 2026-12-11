@@ -5,7 +5,13 @@ export { wrapGoogleClient } from './adapters'
 export { decodeCell } from './decode'
 export { fetchDiscovery, resolveTable } from './discovery'
 export type { SheetsErrorCode, SheetsRetryability } from './errors'
-export { cellAddress, mapTransportError, SheetsError, withReadBackoff } from './errors'
+export {
+	cellAddress,
+	mapTransportError,
+	redactTransportMessage,
+	SheetsError,
+	withReadBackoff,
+} from './errors'
 export type { PreparedTableInfo } from './provider'
 export {
 	GoogleSheetsQueryable,

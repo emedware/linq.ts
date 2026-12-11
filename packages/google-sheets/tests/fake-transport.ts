@@ -217,7 +217,8 @@ export class FakeSheetsTransport implements SheetsTransport {
 	async appendToTable(
 		id: string,
 		tableId: string,
-		values: (unknown | null)[]
+		values: (unknown | null)[],
+		_sheetId?: number
 	): Promise<{ appendedRowIndex: number | null }> {
 		this.log.push({ op: 'appendToTable', table: tableId })
 		const f = this.fail(`appendToTable:${tableId}`) ?? this.fail('appendToTable')

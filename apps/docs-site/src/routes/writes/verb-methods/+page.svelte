@@ -14,7 +14,7 @@
 
 <h1 class="text-4xl font-bold mt-2">Verb methods</h1>
 <p class="py-4 opacity-80">
-	One method per write command on every table root — <code>mem.from(rows)</code>, <code>store.table(name)</code>, and <code>store.store(name)</code>. Every command has a
+	One method per write command on every table root — <code>from(rows)</code>, <code>store.table(name)</code>, and <code>store.store(name)</code>. Every command has a
 	<code>*Get</code>
 	twin — same mutation, but returning the affected row snapshots instead of a count, for when the
 	caller needs to see what was written (post-images for <code>insert</code>/<code>
@@ -116,7 +116,7 @@
 <Code snippet={codeHtml['verb-transaction-mem']} />
 </div>
 <p class="text-sm opacity-70 mt-2">
-	Memory: pass mem.from(rows) roots (arrays or Sets). The live collections stay untouched until
+	Memory: pass from(rows) roots (arrays or Sets). The live collections stay untouched until
 	commit; aliases of the same collection share staged state.
 </p>
 <div class="mt-2">

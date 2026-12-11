@@ -257,10 +257,10 @@ const names = await from(users)
 	},
 	'imports-lq': {
 		lang: 'ts',
-		code: `// lq stays optional in both paths: runtime tag or compiled plugin
-import lq from '@linq.ts/lq'
+		code: `// lq stays optional in both paths: global tag (compiled), no import — never for small apps
+// uncompiled runtime only: import { lq } from '@linq.ts/lq'
 
-const rows = await lq\`
+const rows = lq\`
   from u in \${users}
   where u.age > 25
   select u.name
@@ -340,15 +340,15 @@ npm install @linq.ts/idb       # IndexedDB in the browser`,
 		code: `git clone https://github.com/eddow/linq.ts
 cd linq.ts
 pnpm install && pnpm build
-pnpm --filter docs-site dev  # docs at http://localhost:5174`,
+pnpm --filter docs-site dev  # docs at http://localhost:5274`,
 	},
 	'quickstart-mem': {
 		lang: 'ts',
-		code: `import { from } from '@linq.ts/core'
+		code: `import { from } from '@linq.ts/core/sync'
 import '@linq.ts/core/mem-order' // side-effect only: enables orderBy/thenBy
 
 // users is an array (or Set) of rows — from() wraps it in a Queryable
-const names = await from(users)
+const names = from(users)
 	.where((u) => u.age > 25)
 	.orderBy((u) => u.age)
 	.select((u) => u.name)
@@ -357,8 +357,8 @@ const names = await from(users)
 	},
 	'memory-plugins': {
 		lang: 'ts',
-		code: `import { from, mem } from '@linq.ts/core'
-// mem above is the shared store VALUE (query roots + factories).
+		code: `import { from } from '@linq.ts/core'
+// from above is the shared memory root factory (query roots + tables).
 // The side-effect module '@linq.ts/core/mem' below is different:
 // no values exported — importing it only installs every family.
 
@@ -366,7 +366,7 @@ const names = await from(users)
 // where/select/selectMany, skip/take, bind, element terminals,
 // any/all/contains/sequenceEqual, count/longCount,
 // toArray/toList/toDictionary/toHashSet, cast/ofType
-// normal query entries: from/mem from '@linq.ts/core',
+// normal query entries: from from '@linq.ts/core',
 // from from '@linq.ts/core/sync' (sync flavor)
 import '@linq.ts/core/mem-order' // orderBy/thenBy/order
 import '@linq.ts/core/mem-set' // distinct/union/intersect/except (+By)
@@ -405,10 +405,8 @@ const rows = await store
 	},
 	'quickstart-lq': {
 		lang: 'ts',
-		code: `import lq from '@linq.ts/lq'
-
-// comprehension DSL desugars to where/select/orderBy
-const rows = await lq<User>\`
+		code: `// comprehension DSL desugars to where/select/orderBy — lq is a global (compiled), no import
+const rows = lq<User>\`
 	from u in \${users}
 	where u.age > 25
 	orderby u.age
@@ -417,10 +415,11 @@ const rows = await lq<User>\`
 	},
 	'quickstart-page': {
 		lang: 'ts',
-		code: `import '@linq.ts/core/mem-order' // side-effect only: enables orderBy
+		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-order' // side-effect only: enables orderBy
 
 // paging stays on the query — mem slices, SQL adds LIMIT/OFFSET
-const page = await users
+const page = from(users)
 	.where((u) => u.department === 'IT')
 	.orderBy((u) => u.age)
 	.skip(10)
@@ -437,86 +436,95 @@ for await (const row of q) { /* cursor streaming, no full buffering */ }`,
 	},
 	'core-filter': {
 		lang: 'ts',
-		code: `const adults = await users
+		code: `import { from } from '@linq.ts/core/sync'
+
+const adults = from(users)
 	.where((u) => u.age >= 18)
 	.toArray()
 
-const firstAlice = users.first((u) => u.name === 'Alice')
-const maybe = users.firstOrDefault((u) => u.age > 99) // null, no throw
+const firstAlice = from(users).first((u) => u.name === 'Alice')
+const maybe = from(users).firstOrDefault((u) => u.age > 99) // null, no throw
 
-const hasAdmins = await users.any((u) => u.role === 'admin')`,
+const hasAdmins = from(users).any((u) => u.role === 'admin')`,
 	},
 	'core-filter-partial': {
 		lang: 'ts',
-		code: `// every unary predicate takes a callback or a partial object
-const itAdults = await users
+		code: `import { from } from '@linq.ts/core/sync'
+
+// every unary predicate takes a callback or a partial object
+const itAdults = from(users)
 	.where({ department: 'IT', age: 30 })
 	.toArray()
 
 // undefined fields are ignored; null matches only null;
 // {} (or undefined-only) matches every row
-const noManager = await users.where({ managerId: null }).toArray()
-const everyone = await users.where({}).toArray()
+const noManager = from(users).where({ managerId: null }).toArray()
+const everyone = from(users).where({}).toArray()
 
 // first / single / last (+ OrDefault) take the same form
-const ada = await users.first({ name: 'Ada' })
-const one = await users.single({ id: 2 }) // throws on 0 or 2+ rows
-const fallback = await users.firstOrDefault({ name: 'Zed' }, { id: -1, name: '?' })
+const ada = from(users).first({ name: 'Ada' })
+const one = from(users).single({ id: 2 }) // throws on 0 or 2+ rows
+const fallback = from(users).firstOrDefault({ name: 'Zed' }, { id: -1, name: '?' })
 
 // any / all / count / longCount too — same matching on every provider
-const active = await users.count({ active: true })
-const allIt = await users.all({ department: 'IT' })
+const active = from(users).count({ active: true })
+const allIt = from(users).all({ department: 'IT' })
 
 // the object is snapshotted when composed: later mutation is ignored
 const ex = { department: 'HR' }
-const q = users.where(ex)
+const q = from(users).where(ex)
 ex.department = 'IT'
-await q.toArray() // still HR rows`,
+q.toArray() // still HR rows`,
 	},
 	'core-filter-bind': {
 		lang: 'ts',
-		code: `// bind maps names to snapshotted scalars or scalar collections
+		code: `import { from } from '@linq.ts/core/sync'
+
+// bind maps names to snapshotted scalars or scalar collections
 const k = 5
-const adults = await users.bind({ k }).where((u) => u.age >= k).toArray()
+const adults = from(users).bind({ k }).where((u) => u.age >= k).toArray()
 
 // arrays and Sets snapshot too: later mutation is ignored
 let ids: unknown = [1, 2]
-const q = users.bind({ ids: ids as number[] })
+const q = from(users).bind({ ids: ids as number[] })
 ;(ids as number[]).push(3)
-await q.where((u) => (ids as unknown as number[]).includes(u.id)).toArray() // still [1, 2]
+q.where((u) => (ids as unknown as number[]).includes(u.id)).toArray() // still [1, 2]
 
 // collections accept one non-null type plus null; sparse arrays,
 // undefined elements, non-finite numbers, and nested values throw at bind
-users.bind({ ids: [1, 'a'] }) // throws: mixed scalar types`,
+from(users).bind({ ids: [1, 'a'] }) // throws: mixed scalar types`,
 	},
 	'core-filter-membership': {
 		lang: 'ts',
-		code: `// Inline membership translates directly to SQL IN; no binding needed.
-await users.where((u) => [1, 2, 3].includes(u.id)).toArray()
-await users.select((u) => ({ id: u.id, hit: [1, 2, 3].includes(u.id) })).toArray()
-await users.where((u) => ![1, 2, 3].includes(u.id)).toArray()
+		code: `import { from } from '@linq.ts/core/sync'
+
+// Inline membership translates directly to SQL IN; no binding needed.
+from(users).where((u) => [1, 2, 3].includes(u.id)).toArray()
+from(users).select((u) => ({ id: u.id, hit: [1, 2, 3].includes(u.id) })).toArray()
+from(users).where((u) => ![1, 2, 3].includes(u.id)).toArray()
 
 // Bind only when referencing an external collection by name.
 const ids = [1, 2]
 const tags = new Set(['a'])
-const q = users.bind({ ids, tags })
-await q.where((u) => ids.includes(u.id)).toArray()
-await q.where((u) => tags.has(u.tag)).toArray()
+const q = from(users).bind({ ids, tags })
+q.where((u) => ids.includes(u.id)).toArray()
+q.where((u) => tags.has(u.tag)).toArray()
 
 // Empty membership is false; null matches only explicit null.
-await users.where((u) => ([] as number[]).includes(u.id)).toArray() // []
-await users.where((u) => [1, null].includes(u.managerId)).toArray()`,
+from(users).where((u) => ([] as number[]).includes(u.id)).toArray() // []
+from(users).where((u) => [1, null].includes(u.managerId)).toArray()`,
 	},
 	'core-filter-sync': {
 		lang: 'ts',
-		code: `import '@linq.ts/core/mem-sequence' // side-effect only: enables skipWhile/takeWhile
+		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-sequence' // side-effect only: enables skipWhile/takeWhile
 
 // sync-only helpers (in-memory + grouped inners) take partials too
-const top2 = users.syncQueryable
+const top2 = from(users)
 	.takeWhile({ active: true })
 	.toArray()
 
-const rest = users.syncQueryable
+const rest = from(users)
 	.skipWhile({ active: true })
 	.toArray()`,
 	},
@@ -561,24 +569,26 @@ for await (const u of provider.from<User>('users').take(5)) {
 	},
 	'core-projection': {
 		lang: 'ts',
-		code: `import '@linq.ts/core/mem-set' // side-effect only: enables distinct/distinctBy
+		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-set' // side-effect only: enables distinct/distinctBy
 
-const names = await users
+const names = from(users)
 	.select((u) => u.name)
 	.toArray()
 
-const cards = await users
+const cards = from(users)
 	.select((u) => ({ name: u.name, age: u.age }))
 	.toArray()
 
 // value-equality: distinct compares by stableKey, not reference
-const uniqEmails = await users.select((u) => u.email).distinct().toArray()`,
+const uniqEmails = from(users).select((u) => u.email).distinct().toArray()`,
 	},
 	'core-ordering': {
 		lang: 'ts',
-		code: `import '@linq.ts/core/mem-order' // side-effect only: enables orderBy/thenBy
+		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-order' // side-effect only: enables orderBy/thenBy
 
-const page = await users
+const page = from(users)
 	.orderBy((u) => u.age)
 	.thenByDescending((u) => u.name)
 	.skip(10)
@@ -587,11 +597,12 @@ const page = await users
 	},
 	'core-join': {
 		lang: 'ts',
-		code: `import '@linq.ts/core/mem-join' // side-effect only: enables local join/groupJoin
+		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-join' // side-effect only: enables local join/groupJoin
 
-const rows = await users
+const rows = from(users)
 	.join(
-		departments,
+		departments, // array or Set: pass it directly, no from() needed
 		(u) => u.deptId,
 		(d) => d.id,
 		(u, d) => ({ user: u.name, dept: d.name }),
@@ -600,12 +611,13 @@ const rows = await users
 	},
 	'core-join-left': {
 		lang: 'ts',
-		code: `import '@linq.ts/core/mem-join' // side-effect only: enables local join/groupJoin
+		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-join' // side-effect only: enables local join/groupJoin
 
 // left join: unmatched outers survive with a null inner
-const rows = await users
+const rows = from(users)
 	.join(
-		departments,
+		departments, // array or Set: pass it directly, no from() needed
 		(u) => u.deptId,
 		(d) => d.id,
 		(u, d) => ({ user: u.name, dept: d?.name ?? null }),
@@ -666,29 +678,47 @@ const rows = await users
 	},
 	'core-setops': {
 		lang: 'ts',
-		code: `import '@linq.ts/core/mem-set' // side-effect only: enables set ops
+		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-set' // side-effect only: union/intersect/except/distinct
+import '@linq.ts/core/mem-sequence' // side-effect only: concat
 
-// union / intersect / except (+ *By keyed variants), concat, distinct
-const hires = await itStaff.union(hrStaff).toArray()
-const both = await itStaff.intersect(managers).toArray()
-const onlyIt = await itStaff.except(managers).toArray()
+// sync throughout: terminals return values directly, no await
+const hires = from(itStaff).union(hrStaff).toArray() // dedups
+const both = from(itStaff).intersect(managers).toArray()
+const onlyIt = from(itStaff).except(managers).toArray()
+const all = from(itStaff).concat(hrStaff).toArray() // keeps duplicates
+const uniq = from(emails).distinct().toArray()
 
-// keyed: first row per key wins
-const byEmail = await users.distinctBy((r) => r.email).toArray()`,
+// pairwise, order-sensitive — returns a boolean, not rows
+const same = from([1, 2]).sequenceEqual([1, 2]) // true`,
+	},
+	'core-setops-by': {
+		lang: 'ts',
+		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-set' // side-effect only: enables *By variants
+
+// keyed: first row per key wins, no custom comparer —
+// case-insensitive matching belongs in the key (u.email.toLowerCase())
+const byEmail = from(users).distinctBy((u) => u.email).toArray()
+const hiresByEmail = from(itStaff).unionBy(hrStaff, (u) => u.email).toArray()
+const bothByEmail = from(itStaff).intersectBy(managers, (u) => u.email).toArray()
+const onlyItByEmail = from(itStaff).exceptBy(managers, (u) => u.email).toArray()`,
 	},
 	'core-agg': {
 		lang: 'ts',
-		code: `import '@linq.ts/core/mem-aggregate' // side-effect only: enables reductions
+		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-aggregate' // side-effect only: enables reductions
 
-const headcount = await users.count()
-const totalAge = users.sum((u) => u.age)`,
+const headcount = from(users).count()
+const totalAge = from(users).sum((u) => u.age)`,
 	},
 	'core-agg-group': {
 		lang: 'ts',
-		code: `import '@linq.ts/core/mem-group' // side-effect only: enables groupBy
+		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-group' // side-effect only: enables groupBy
 import '@linq.ts/core/mem-aggregate' // side-effect only: enables average
 
-const byDept = await users
+const byDept = from(users)
 	.groupBy((u) => u.department)
 	.select((g) => ({ dept: g.key, n: g.count(), avg: g.average((u) => u.age) }))
 	.toArray()`,
@@ -721,7 +751,7 @@ const removed = await staff.deleteGet({ name: 'Ada' })`,
 	},
 	'verb-delete-from': {
 		lang: 'ts',
-		code: `// leavers: any query of source rows — an array works, or another provider's query
+		code: `// leavers: any iterable of source rows — an array works, or another provider's query
 await staff.deleteFrom(leavers, (t, s) => t.id === s.id)
 const removed = await staff.deleteFromGet(leavers, (t, s) => t.id === s.id)`,
 	},
@@ -731,7 +761,7 @@ const removed = await staff.deleteFromGet(leavers, (t, s) => t.id === s.id)`,
 	},
 	'verb-merge': {
 		lang: 'ts',
-		code: `// incoming: any query of source rows — an array works, or another provider's query
+		code: `// incoming: any iterable of source rows — an array works, or another provider's query
 await staff.mergeFrom(newHires, (t, s) => t.id === s.id, {
 	whenMatched: (t, s) => ({ hired: true }),
 	whenNotMatched: (s) => ({ ...s, hired: true }),
@@ -746,31 +776,31 @@ import '@linq.ts/core/mem-merge' // upsert/mergeFrom/deleteFrom
 
 const users = from(rows) // object array => SyncMemTable shell (sync verbs)
 users.update({ id: 1 }, { age: 12 }) // => 1, no promise; live array patched
-users.deleteFrom([{ id: 2 }], (t, s) => t.id === s.id)
-users.mergeFrom(newHires, (t, s) => t.id === s.id, {
+users.deleteFrom(from([{ id: 2 }]), (t, s) => t.id === s.id)
+users.mergeFrom(from(newHires), (t, s) => t.id === s.id, {
 	whenMatched: (t, s) => ({ hired: true }),
 	whenNotMatched: (s) => ({ ...s, hired: true }),
 })`,
 	},
 	'versus-linq-partial': {
 		lang: 'ts',
-		code: `import { from } from '@linq.ts/core'
+		code: `import { from } from '@linq.ts/core/sync'
 
 // C#: users.Where(u => u.Age = 30 && u.Department == "IT")
 // linq.ts: the same lambda — or a partial object, no lambda at all
-const page = await from(users)
+const page = from(users)
 	.where({ department: 'IT', age: 30 })
 	.toArray()
 
 // undefined fields are ignored; null matches only null;
 // {} matches every row
-const noManager = await from(users).where({ managerId: null }).toArray()`,
+const noManager = from(users).where({ managerId: null }).toArray()`,
 	},
 	'versus-linq-cud': {
 		lang: 'ts',
-		code: `import { mem } from '@linq.ts/core'
+		code: `import { from } from '@linq.ts/core'
 
-const staff = mem.from(users) // every root is a table
+const staff = from(users) // every root is a table
 
 // update + delete take the same predicate forms as where:
 // lambdas or partial objects
@@ -779,6 +809,7 @@ await staff.delete({ age: 0 })
 
 // source-driven variants move rows between tables —
 // no LINQ equivalent, one command per provider
+// (write sources stay queryables — Wrap with from() when needed)
 await staff.mergeFrom(from(leavers), (t, s) => t.id === s.id, {
 	whenMatched: (t, s) => ({ active: false }),
 	whenNotMatched: (s) => ({ ...s, active: true }),
@@ -787,32 +818,30 @@ await staff.deleteFrom(from(leavers), (t, s) => t.id === s.id)`,
 	},
 	'versus-linq-cud-lq': {
 		lang: 'ts',
-		code: `import lq from '@linq.ts/lq'
-
-// the same commands as comprehension heads —
+		code: `// the same commands as comprehension heads —
 // operation-first, same guards, same result modes
+// (lq is a global — compiled, no import; write targets stay queryable roots)
 await lq\`
 	update u in \${staff}
 	where u.active
-	select { active: false }\`
+	select { active: false }\`.count()
 
 await lq\`
 	delete u in \${staff}
 	from s in \${leavers}
-	on u.id equals s.id\``,
+	on u.id equals s.id\`.count()`,
 	},
 	'versus-linq-receiver': {
 		lang: 'ts',
-		code: `import lq from '@linq.ts/lq'
-
-// C# anonymous type: select new { u.Id, u.Name }
+		code: `// C# anonymous type: select new { u.Id, u.Name }
 // lq receiver projection: bare fields copy from u, explicit
 // entries compute or rename — joined variables stay in scope
-const slim = await lq\`
+// (lq is a global — compiled, no import)
+const slim = lq\`
 	from u in \${users}
 	select u.{ id, name }\`.toArray()
 
-const joined = await lq\`
+const joined = lq\`
 	from u in \${users}
 	join d in depts on u.deptId equals d.id
 	select u.{ id, department: d.name }\`.toArray()`,
@@ -939,9 +968,8 @@ for await (const row of q) { /* ... */ }`,
 	},
 	'lq-syntax': {
 		lang: 'ts',
-		code: `import lq from '@linq.ts/lq'
-
-const rows = await lq\`
+		code: `// lq is a global (compiled) — no import; sync reads return values, no await
+const rows = lq\`
 	from u in \${users}
 	where u.age > minAge
 	orderby u.age descending
@@ -951,8 +979,8 @@ const rows = await lq\`
 	'lq-receiver': {
 		lang: 'ts',
 		code: `// receiver shorthand: select u.{ ... } copies fields from u
-// without repeating the range variable
-const slim = await lq\`
+// without repeating the range variable — lq is a global, no import
+const slim = lq\`
 	from u in \${users}
 	select u.{ id, name: u.name.toLowerCase() }
 \`.toArray()
@@ -960,7 +988,7 @@ const slim = await lq\`
 
 // bare fields copy the receiver; explicit entries keep
 // their scope (joined range variables stay readable)
-const joined = await lq\`
+const joined = lq\`
 	from u in \${users}
 	join d in depts on u.deptId equals d.id
 	select u.{ id, department: d.name }
@@ -968,8 +996,8 @@ const joined = await lq\`
 	},
 	'lq-group': {
 		lang: 'ts',
-		code: `// joins + grouping
-const deptCounts = await lq\`
+		code: `// joins + grouping — lq is a global, no import; sync, no await
+const deptCounts = lq\`
 	from u in \${users}
 	join d in depts on u.deptId equals d.id
 	group u by d.name into g
@@ -978,8 +1006,8 @@ const deptCounts = await lq\`
 	},
 	'lq-expr': {
 		lang: 'ts',
-		code: `// string ops, group aggregates, Math helpers all compile
-const rows = await lq\`
+		code: `// string ops, group aggregates, Math helpers all compile — lq is a global, no import
+const rows = lq\`
 	from u in \${users}
 	where u.name.startsWith('A')
 	select u.name
@@ -1007,12 +1035,12 @@ const rows = await lq\`
 	},
 	'lq-writes-syntax': {
 		lang: 'ts',
-		code: `import lq, { writeOptions } from '@linq.ts/lq'
-import { mem } from '@linq.ts/core'
+		code: `import { from } from '@linq.ts/core'
 
-const users = mem.from(userRows)
+const users = from(userRows)
 
 // update ... where ... select { patch }: one execution, affected count
+// (write targets stay queryable roots; lq is a global, no import)
 const renamed = await lq\`
 	update u in \${users}
 	where u.id === \${id}
@@ -1041,7 +1069,10 @@ await lq\`
 	},
 	'lq-writes-results': {
 		lang: 'ts',
-		code: `// count()/await share one count-mode execution; toArray() selects rows mode
+		code: `import { writeOptions } from '@linq.ts/core'
+
+// count()/await share one count-mode execution; toArray() selects rows mode
+// (writeOptions comes from the core entry; lq is a global, no import)
 const cmd = lq\`
 	update u in \${users}
 	where u.dept === 'HR'
@@ -1067,7 +1098,8 @@ await q // the query object itself — no execution`,
 	'lq-writes-options': {
 		lang: 'ts',
 		code: `// writeOptions configures the pending command in place (no execution)
-import { writeOptions } from '@linq.ts/lq'
+// (writeOptions comes from the core entry; lq is a global, no import)
+import { writeOptions } from '@linq.ts/core'
 
 // whole-table writes need explicit opt-in — a missing where never implies it
 const all = writeOptions(
@@ -1130,8 +1162,8 @@ export default {
 	},
 	'lq-multi-source': {
 		lang: 'ts',
-		code: `// second from over a member keeps the outer in scope
-const lines = await lq\`
+		code: `// second from over a member keeps the outer in scope — lq is a global, no import
+const lines = lq\`
 	from c in \${customers}
 	from o in c.orders
 	select { customer: c.name, total: o.total }
@@ -1140,8 +1172,8 @@ const lines = await lq\`
 	},
 	'lq-continuation-join': {
 		lang: 'ts',
-		code: `// join after a select ... into continuation
-const rows = await lq\`
+		code: `// join after a select ... into continuation — lq is a global, no import
+const rows = lq\`
 	from u in \${users}
 	select { did: u.deptId } into a
 	join d in \${depts} on a.did equals d.id into g
@@ -1332,7 +1364,7 @@ import { createFetchSheetsTransport, requestGoogleAccessToken } from '@linq.ts/g
 import { GoogleSheetsStore } from '@linq.ts/google-sheets'
 
 const token = await requestGoogleAccessToken({
-	clientId: import.meta.env.VITE_GOOGLE_CLIENT_ID, // authorized origin http://localhost:5174
+	clientId: import.meta.env.VITE_GOOGLE_CLIENT_ID, // authorized origin http://localhost:5274
 	// scopes defaults to spreadsheets-only; tokens live in memory only
 })
 const transport = createFetchSheetsTransport(() => token)
@@ -1344,6 +1376,6 @@ const provider = new GoogleSheetsStore({ spreadsheetId, keys: [{ tableName: 'Use
 pnpm --filter @linq.ts/google-sheets pack --pack-destination ../../fixtures/sheets-fe/vendor
 pnpm --filter @linq.ts/core pack --pack-destination ../../fixtures/sheets-fe/vendor
 cd fixtures/sheets-fe && cp .env.example .env && npm install && npm run dev
-# open http://localhost:5174 (Client ID origin) with a disposable spreadsheetId`,
+# open http://localhost:5274 (Client ID origin) with a disposable spreadsheetId`,
 	},
 }

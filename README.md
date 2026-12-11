@@ -3,7 +3,7 @@
 C# LINQ-style queries in TypeScript — one composable API over in-memory rows and SQL.
 
 ```ts
-import { from } from '@linq.ts/core'
+import { from } from '@linq.ts/core/sync'
 import '@linq.ts/core/mem-order'
 
 const users = [
@@ -12,8 +12,8 @@ const users = [
   { name: 'David', age: 40 },
 ]
 
-// in-memory
-const names = await from(users)
+// in-memory (sync: no await)
+const names = from(users)
   .where((u) => u.age > 25)
   .orderBy((u) => u.age)
   .select((u) => u.name)
@@ -44,8 +44,7 @@ try {
 ```
 
 ```ts
-import { lq } from '@linq.ts/lq'
-import { from } from '@linq.ts/core'
+import { from } from '@linq.ts/core/sync'
 import '@linq.ts/core/mem-order'
 
 const users = [
@@ -55,7 +54,8 @@ const users = [
 ]
 
 // comprehension DSL — desugars to the same where/select/orderBy/join/groupBy calls
-const rows = await lq<string>`from u in ${from(users)}
+// (lq is a global — compiled, no import; sync: no await)
+const rows = lq<string>`from u in ${users}
   where u.age > 25
   orderby u.age
   select u.name
@@ -98,12 +98,12 @@ pnpm test
 ```
 
 ```ts
-import { from, range } from '@linq.ts/core'
+import { from, range } from '@linq.ts/core/sync'
 import '@linq.ts/core/mem-order'
 import '@linq.ts/core/mem-aggregate'
 
-// filtering + projection + paging + aggregates
-const page = await from(users)
+// filtering + projection + paging + aggregates (sync: no await)
+const page = from(users)
   .where((u) => u.department === 'IT')
   .orderBy((u) => u.age)
   .skip(10)
@@ -111,7 +111,7 @@ const page = await from(users)
   .select((u) => ({ name: u.name, age: u.age }))
   .toArray()
 
-const n = await range(1, 10).sum() // 55
+const n = range(1, 10).sum() // 55
 ```
 
 Deferred + inspectable on SQL:

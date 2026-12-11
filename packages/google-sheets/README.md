@@ -75,3 +75,40 @@ const provider = new GoogleSheetsStore({ spreadsheetId, keys: [{ tableName: 'Use
 - ID generation and cross-provider date/time policy are external (see provider-core work outside this change).
 - Metadata addressing is not compare-and-swap, isolation, or rollback: transaction/batch/versioned guarantees reject before mutation.
 - Concurrent column reordering between schema read and write remains a documented limitation; application coordination is required.
+
+## Live contract tests (explicit, credential-dependent)
+
+Ordinary tests never touch Google: the live suite reports a visible skip
+unless explicitly opted in, and ambient credential variables alone never
+enable it. The explicit live command validates configuration before any
+mutation and fails nonzero with actionable guidance.
+
+**External setup (operator-owned, once):**
+
+1. Google Cloud project with the Sheets API enabled.
+2. A test service account; share the disposable test spreadsheet with it as
+   **editor**.
+3. Local runs: externally configured Application Default Credentials -
+   `gcloud auth application-default login` with a principal that can
+   impersonate the test service account, or `GOOGLE_APPLICATION_CREDENTIALS`
+   pointing at an impersonation-capable config. CI: Workload Identity
+   Federation + service-account impersonation (see `.github/workflows/sheets-live.yml`).
+4. No JSON key blob, login popup, or long-lived CI service-account key.
+
+**Variables and commands:**
+
+- `LINQ_SHEETS_LIVE=1` - explicit opt-in (required; credentials alone never enable live).
+- `GOOGLE_SHEETS_TEST_SPREADSHEET_ID` - disposable spreadsheet ID (required).
+
+```sh
+node scripts/sheets/check-live-preflight.mjs  # local preflight, touches nothing
+pnpm test:sheets:live       # explicit live run (preflight + scenarios + teardown)
+pnpm test:sheets:cleanup    # expired-leftover cleanup (24h+, recognized names only)
+```
+
+Live runs create uniquely named worksheets + typed native tables inside the
+designated spreadsheet, verify against independent raw API observations, and
+attempt teardown on success and failure. Exit 0 lists every scenario as
+`passed (live)`; failures name the stage and resource IDs with bearer/key
+material redacted. `google-auth-library` is a dev-only dependency of the
+test path - it never enters runtime dependencies or browser bundles.
