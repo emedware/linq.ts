@@ -2,7 +2,6 @@
 
 ## Whenever
 
-- question: toArray<type> or from<type> & lq<type> ?
 - extensions: other editors than vscode?
 - cachedProvider
 - graphql provider? other providers?

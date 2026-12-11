@@ -26,30 +26,50 @@ jobs:
           run_install: false
       - name: Install workspace deps (frozen lockfile)
         run: pnpm install --frozen-lockfile
+      - name: Build core (live tests import package dist exports)
+        id: build
+        run: pnpm --filter @linq.ts/core build
       - name: Authenticate to Google Cloud (WIF impersonation, no keys)
         id: auth
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@v3
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_TEST_SERVICE_ACCOUNT }}
       - name: Live preflight (fails on missing spreadsheet config)
+        id: preflight
         run: node scripts/sheets/check-live-preflight.mjs
         env:
           LINQ_SHEETS_LIVE: '1'
           GOOGLE_SHEETS_TEST_SPREADSHEET_ID: ${{ vars.GOOGLE_SHEETS_TEST_SPREADSHEET_ID }}
       - name: Expired-leftover cleanup (24h+, recognized names only)
+        id: cleanup
         run: node scripts/sheets/run-cleanup.mjs
         env:
           LINQ_SHEETS_LIVE: '1'
           GOOGLE_SHEETS_TEST_SPREADSHEET_ID: ${{ vars.GOOGLE_SHEETS_TEST_SPREADSHEET_ID }}
       - name: Explicit live contract run
+        id: contract
         run: pnpm test:sheets:live
         env:
           LINQ_SHEETS_LIVE: '1'
           GOOGLE_SHEETS_TEST_SPREADSHEET_ID: ${{ vars.GOOGLE_SHEETS_TEST_SPREADSHEET_ID }}
+      - name: Write failure summary (step outcomes only)
+        if: failure()
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          AUTH_OUTCOME: ${{ steps.auth.outcome }}
+          PREFLIGHT_OUTCOME: ${{ steps.preflight.outcome }}
+          CLEANUP_OUTCOME: ${{ steps.cleanup.outcome }}
+          CONTRACT_OUTCOME: ${{ steps.contract.outcome }}
+        run: |
+          printf 'build=%s\nauth=%s\npreflight=%s\ncleanup=%s\ncontract=%s\n' \
+            "$BUILD_OUTCOME" "$AUTH_OUTCOME" "$PREFLIGHT_OUTCOME" "$CLEANUP_OUTCOME" "$CONTRACT_OUTCOME" \
+            > .sheets-live-summary.txt
       - name: Upload redacted failure summary (no auth material)
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: sheets-live-redacted-summary
-          path: .sheets-live-* # runner writes redacted stage/request summaries only
+          path: .sheets-live-summary.txt
+          include-hidden-files: true
+          if-no-files-found: error

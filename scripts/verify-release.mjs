@@ -5,7 +5,11 @@
 import { execFileSync } from 'node:child_process'
 
 const stages = [
-  ['build', ['pnpm', ['build']]],
+  // Release gates cover libraries and editor artifacts. The docs-site build
+  // needs a native V binary; its content checks run in existing-checks.
+  ['build', ['pnpm', ['--filter', './packages/*', '-r', 'build']]],
+  ['build-editors', ['pnpm', ['--filter', '@linq.ts/lq-editors', 'build']]],
+  ['emit-vscode', ['pnpm', ['--filter', '@linq.ts/lq-editors', 'emit:vscode']]],
   ['typecheck', ['pnpm', ['typecheck']]],
   ['tests', ['pnpm', ['test']]],
   ['biome-check', ['npx', ['biome', 'check', '.']]],
