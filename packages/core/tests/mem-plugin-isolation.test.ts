@@ -1,5 +1,10 @@
 import { execFileSync } from 'node:child_process'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { expect } from 'chai'
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+
 import { isMemFeatureInstalled, registeredMemSlots } from '../src/mem-features'
 import '../src/mem-order'
 
@@ -14,7 +19,7 @@ function runIsolated(code: string): { ok: boolean; output: string } {
 		const output = execFileSync(
 			process.execPath,
 			['--import', 'tsx', '--input-type=module', '-e', code],
-			{ encoding: 'utf8', cwd: process.cwd() }
+			{ encoding: 'utf8', cwd: REPO_ROOT }
 		)
 		return { ok: true, output }
 	} catch (e) {

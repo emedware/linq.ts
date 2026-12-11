@@ -1,5 +1,10 @@
 import { execFileSync } from 'node:child_process'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { expect } from 'chai'
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+
 import '../src/mem-delete'
 import '../src/mem-insert'
 import '../src/mem-merge'
@@ -147,115 +152,118 @@ describe('mem mergeFrom', () => {
 			expect(String((e as Error).message)).to.contain('multiple source rows')
 		}
 		expect(rows.map((r) => r.gifts)).to.deep.equal([1, 2])
+	})
 
-		describe('mem mergeFrom atomicity + sets + transactions', () => {
-			it('throwing actions leave backing collections unchanged', async () => {
-				for (const backing of ['array', 'set'] as const) {
-					const cud = MemStore.instance
-					const base: Row[] = [
-						{ id: 1, name: 'a', gifts: 1 },
-						{ id: 2, name: 'b', gifts: 2 },
-					]
-					const rows = backing === 'set' ? new Set<Row>(base) : [...base]
-					const t = cud.from(rows)
-					try {
-						await cud.execute(t, {
-							kind: 'mergeFrom',
-							source: cud.from([
-								{ id: 1, total: 10 },
-								{ id: 2, total: 20 },
-							]),
-							match: (target, source) => target.id === source.id,
-							whenMatched: (_target, source) => {
-								if (source.id === 2) throw new Error('boom')
-								return { gifts: source.total }
-							},
-						})
-						expect.fail('expected action error')
-					} catch (e) {
-						expect(String((e as Error).message)).to.contain('boom')
-					}
-					expect([...(rows as Iterable<Row>)].map((r) => r.gifts)).to.deep.equal([1, 2])
-				}
-			})
-
-			it('set targets merge with the same semantics', async () => {
+	describe('mem mergeFrom atomicity + sets + transactions', () => {
+		it('throwing actions leave backing collections unchanged', async () => {
+			for (const backing of ['array', 'set'] as const) {
 				const cud = MemStore.instance
-				const rows = new Set<Row>([
-					{ id: 1, name: 'a', gifts: 1 },
-					{ id: 2, name: 'b', gifts: 2 },
-				])
-				const t = cud.from(rows)
-				const out = await cud.executeReturning(t, {
-					kind: 'mergeFrom',
-					source: cud.from([
-						{ id: 2, total: 22 },
-						{ id: 3, total: 33 },
-					]),
-					match: (target, source) => target.id === source.id,
-					whenMatched: (_target, source) => ({ gifts: source.total }),
-					whenNotMatched: (source) => ({ id: source.id, name: 'n', gifts: source.total }),
-				})
-				expect(out).to.have.length(2)
-				expect(out.map((r) => r.gifts)).to.deep.equal([22, 33])
-				expect([...rows].map((r) => r.id)).to.deep.equal([1, 2, 3])
-			})
-
-			it('transactions: stage, commit, rollback, staged sources, self-source', async () => {
-				const cud = MemStore.instance
-				const rows: Row[] = [
+				const base: Row[] = [
 					{ id: 1, name: 'a', gifts: 1 },
 					{ id: 2, name: 'b', gifts: 2 },
 				]
+				const rows = backing === 'set' ? new Set<Row>(base) : [...base]
 				const t = cud.from(rows)
-				const trx = await cud.beginTransaction()
-				await trx.execute(t, {
-					kind: 'mergeFrom',
-					source: cud.from([{ id: 1, total: 10 }]),
-					match: (target, source) => target.id === source.id,
-					whenMatched: () => ({ gifts: 100 }),
-				})
-				expect(rows.map((r) => r.gifts)).to.deep.equal([1, 2])
-				expect(await trx.query(t).count()).to.equal(2)
-				await trx.commit()
-				expect(rows.map((r) => r.gifts)).to.deep.equal([100, 2])
-
-				const trx2 = await cud.beginTransaction()
-				await trx2.execute(t, {
-					kind: 'mergeFrom',
-					source: cud.from([{ id: 9, total: 9 }]),
-					match: (target, source) => target.id === source.id,
-					whenNotMatched: (source) => ({ id: source.id, name: 'n', gifts: source.total }),
-				})
-				expect(await trx2.query(t).count()).to.equal(3)
-				await trx2.rollback()
-				expect(rows.map((r) => r.id)).to.deep.equal([1, 2])
-
-				const trx3 = await cud.beginTransaction()
-				await trx3.execute(t, { kind: 'insert', rows: [{ id: 5, name: 'e', gifts: 5 }] })
-				const n = await trx3.execute(t, {
-					kind: 'mergeFrom',
-					source: trx3.query(t).where((r) => r.id === 5),
-					match: (target, source) => target.id === source.id,
-					whenMatched: () => ({ gifts: 55 }),
-				})
-				expect(n).to.equal(1)
-				await trx3.commit()
-				expect(rows.find((r) => r.id === 5)!.gifts).to.equal(55)
-
-				const rows4: Row[] = [{ id: 1, name: 'a', gifts: 1 }]
-				const t4 = cud.from(rows4)
-				const before = await cud.execute(t4, {
-					kind: 'mergeFrom',
-					source: t4.where((r) => r.id === 1),
-					match: (target, source) => target.id === source.id,
-					whenMatched: (_target, source) => ({ gifts: source.gifts + 10 }),
-				})
-				expect(before).to.equal(1)
-				expect(rows4[0].gifts).to.equal(11)
-			})
+				try {
+					await cud.execute(t, {
+						kind: 'mergeFrom',
+						source: cud.from([
+							{ id: 1, total: 10 },
+							{ id: 2, total: 20 },
+						]),
+						match: (target, source) => target.id === source.id,
+						whenMatched: (_target, source) => {
+							if (source.id === 2) throw new Error('boom')
+							return { gifts: source.total }
+						},
+					})
+					expect.fail('expected action error')
+				} catch (e) {
+					expect(String((e as Error).message)).to.contain('boom')
+				}
+				expect([...(rows as Iterable<Row>)].map((r) => r.gifts)).to.deep.equal([1, 2])
+			}
 		})
 
+		it('set targets merge with the same semantics', async () => {
+			const cud = MemStore.instance
+			const rows = new Set<Row>([
+				{ id: 1, name: 'a', gifts: 1 },
+				{ id: 2, name: 'b', gifts: 2 },
+			])
+			const t = cud.from(rows)
+			const out = await cud.executeReturning(t, {
+				kind: 'mergeFrom',
+				source: cud.from([
+					{ id: 2, total: 22 },
+					{ id: 3, total: 33 },
+				]),
+				match: (target, source) => target.id === source.id,
+				whenMatched: (_target, source) => ({ gifts: source.total }),
+				whenNotMatched: (source) => ({ id: source.id, name: 'n', gifts: source.total }),
+			})
+			expect(out).to.have.length(2)
+			expect(out.map((r) => r.gifts)).to.deep.equal([22, 33])
+			expect([...rows].map((r) => r.id)).to.deep.equal([1, 2, 3])
+		})
+
+		it('transactions: stage, commit, rollback, staged sources, self-source', async () => {
+			const cud = MemStore.instance
+			const rows: Row[] = [
+				{ id: 1, name: 'a', gifts: 1 },
+				{ id: 2, name: 'b', gifts: 2 },
+			]
+			const t = cud.from(rows)
+			const trx = await cud.beginTransaction()
+			await trx.execute(t, {
+				kind: 'mergeFrom',
+				source: cud.from([{ id: 1, total: 10 }]),
+				match: (target, source) => target.id === source.id,
+				whenMatched: () => ({ gifts: 100 }),
+			})
+			expect(rows.map((r) => r.gifts)).to.deep.equal([1, 2])
+			expect(await trx.query(t).count()).to.equal(2)
+			await trx.commit()
+			expect(rows.map((r) => r.gifts)).to.deep.equal([100, 2])
+
+			const trx2 = await cud.beginTransaction()
+			await trx2.execute(t, {
+				kind: 'mergeFrom',
+				source: cud.from([{ id: 9, total: 9 }]),
+				match: (target, source) => target.id === source.id,
+				whenNotMatched: (source) => ({ id: source.id, name: 'n', gifts: source.total }),
+			})
+			expect(await trx2.query(t).count()).to.equal(3)
+			await trx2.rollback()
+			expect(rows.map((r) => r.id)).to.deep.equal([1, 2])
+
+			const trx3 = await cud.beginTransaction()
+			await trx3.execute(t, { kind: 'insert', rows: [{ id: 5, name: 'e', gifts: 5 }] })
+			const n = await trx3.execute(t, {
+				kind: 'mergeFrom',
+				source: trx3.query(t).where((r) => r.id === 5),
+				match: (target, source) => target.id === source.id,
+				whenMatched: () => ({ gifts: 55 }),
+			})
+			expect(n).to.equal(1)
+			await trx3.commit()
+			expect(rows.find((r) => r.id === 5)!.gifts).to.equal(55)
+
+			const rows4: Row[] = [{ id: 1, name: 'a', gifts: 1 }]
+			const t4 = cud.from(rows4)
+			const before = await cud.execute(t4, {
+				kind: 'mergeFrom',
+				source: t4.where((r) => r.id === 1),
+				match: (target, source) => target.id === source.id,
+				whenMatched: (_target, source) => ({ gifts: source.gifts + 10 }),
+			})
+			expect(before).to.equal(1)
+			expect(rows4[0].gifts).to.equal(11)
+		})
+	})
+
+	it('duplicate targets reject without changing the target', async () => {
+		const { cud } = setup()
 		const rows2: Row[] = [
 			{ id: 1, name: 'a', gifts: 1 },
 			{ id: 1, name: 'a2', gifts: 2 },
@@ -310,7 +318,7 @@ function runChild(code: string): string {
 	try {
 		return execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code], {
 			encoding: 'utf8',
-			cwd: process.cwd(),
+			cwd: REPO_ROOT,
 		})
 	} catch (e) {
 		const err = e as { stdout?: string; stderr?: string; message?: string }

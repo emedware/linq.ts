@@ -261,28 +261,61 @@ server.listen(port, '127.0.0.1', () => console.log('serving ' + dir + ' on ' + p
 			{ stdio: ['ignore', 'pipe', 'pipe'] }
 		)
 		let ready = false
+		let settled = false
+		const done = (fn) => {
+			if (settled) return
+			settled = true
+			fn()
+		}
 		server.stdout.on('data', (d) => {
 			const s = d.toString()
 			if (s.includes('serving ' + dir)) {
 				ready = true
-				resolve({
-					close() {
-						return new Promise((res2) => {
-							server.on('close', () => res2())
-							server.kill('SIGKILL')
-							setTimeout(() => res2(), 2000).unref?.()
-						})
-					},
-				})
+				done(() =>
+					resolve({
+						close() {
+							return new Promise((res2) => {
+								server.on('close', () => res2())
+								server.kill('SIGKILL')
+								setTimeout(() => res2(), 2000).unref?.()
+							})
+						},
+					})
+				)
 			}
-			if (s.includes('static server error') && !ready) reject(new Error(s.trim()))
 		})
+		// The child reports listen failures via console.error (stderr), not
+		// stdout — e.g. EADDRINUSE when a stale server holds the port. Only
+		// reject on an actual server error (or early exit), not on benign
+		// Node runtime warnings that may also land on stderr.
+		let errBuf = ''
 		server.stderr.on('data', (d) => {
-			if (!ready) reject(new Error(d.toString().trim()))
+			errBuf += d.toString()
+			if (!ready && /static server error|EADDRINUSE|EACCES/.test(errBuf)) {
+				done(() => reject(new Error(errBuf.trim())))
+			}
 		})
-		server.on('error', reject)
+		server.on('close', (code) => {
+			if (!ready) {
+				done(
+					() =>
+						reject(
+							new Error(
+								'static server exited before ready (code ' +
+									code +
+									') for ' +
+									dir +
+									' on ' +
+									port +
+									(errBuf ? ': ' + errBuf.trim() : '')
+							)
+						)
+				)
+			}
+		})
+		server.on('error', (e) => done(() => reject(e)))
 		setTimeout(() => {
-			if (!ready) reject(new Error('static server did not start for ' + dir + ' on ' + port))
+			if (!ready) done(() => reject(new Error('static server did not start for ' + dir + ' on ' + port)))
 		}, 10000).unref?.()
 	})
 }

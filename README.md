@@ -127,5 +127,6 @@ pnpm test             # mocha (packages/**/tests + apps/**/tests)
 pnpm check            # check:imports + check:publish + check:grammars + check:docs
 pnpm check:docs       # executable snippets, expected outputs, route/search links, skill resources
 pnpm verify:release   # packed-consumer release checks (when that change lands)
+pnpm test:browser      # rebuild idb-browser fixture from tarballs + native Chromium checks
 pnpm biome            # formatter + linter
 ```

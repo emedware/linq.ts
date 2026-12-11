@@ -1,5 +1,9 @@
 import { execFileSync } from 'node:child_process'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { expect } from 'chai'
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 
 function runChild(code: string): { ok: boolean; output: string } {
 	try {
@@ -8,7 +12,7 @@ function runChild(code: string): { ok: boolean; output: string } {
 			['--import', 'tsx', '--input-type=module', '-e', code],
 			{
 				encoding: 'utf8',
-				cwd: process.cwd(),
+				cwd: REPO_ROOT,
 			}
 		)
 		return { ok: true, output }

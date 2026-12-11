@@ -16,6 +16,10 @@
 		"@linq.ts/core": "file:./vendor/linq.ts-core-0.1.0.tgz",
 		"@linq.ts/google-sheets": "file:./vendor/linq.ts-google-sheets-0.1.0.tgz"
 	},
+	"overrides": {
+		"@linq.ts/core": "$@linq.ts/core",
+		"@linq.ts/google-sheets": "$@linq.ts/google-sheets"
+	},
 	"devDependencies": {
 		"typescript": "^5.9.3",
 		"vite": "^6.0.0"

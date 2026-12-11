@@ -1,0 +1,27 @@
+{
+	"name": "idb-browser-fixture",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"description": "Workspace-excluded Vite/TypeScript dogfood fixture for the native IndexedDB provider (packed tarball install).",
+	"scripts": {
+		"dev": "vite",
+		"build": "tsc --noEmit -p tsconfig.json && vite build",
+		"preview": "vite preview --port 5313",
+		"typecheck": "tsc --noEmit -p tsconfig.json",
+		"refresh": "sh ./refresh.sh",
+		"test:browser": "node ./scripts/check.mjs"
+	},
+	"dependencies": {
+		"@linq.ts/core": "file:./vendor/linq.ts-core-0.1.0.tgz",
+		"@linq.ts/idb": "file:./vendor/linq.ts-idb-0.1.0.tgz"
+	},
+	"overrides": {
+		"@linq.ts/core": "$@linq.ts/core",
+		"@linq.ts/idb": "$@linq.ts/idb"
+	},
+	"devDependencies": {
+		"typescript": "^5.9.3",
+		"vite": "^6.0.0"
+	}
+}
