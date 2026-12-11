@@ -64,6 +64,7 @@ export {
 	mergeInsertSourceFrom,
 	mergeWriteSourceFrom,
 	parseLqBody,
+	projectionOutputKey,
 	sourcePlaceholderIndex,
 	splitFromFragment,
 	splitInsertHeadFragment,

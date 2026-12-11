@@ -98,8 +98,8 @@ async function insertItem(): Promise<void> {
 	}
 	try {
 		await provider.execute(items, { kind: 'insert', rows: [{ id, name, category, quantity }] })
-		setStatus(`inserted #${id}`)
 		await refresh()
+		setStatus(`inserted #${id}`)
 	} catch (e) {
 		setError(`insert failed: ${(e as Error).message}`)
 	}
@@ -118,8 +118,8 @@ async function updateQty(): Promise<void> {
 			setError(`update failed: no item with id ${id}`)
 			return
 		}
-		setStatus(`updated #${id} → qty ${quantity}`)
 		await refresh()
+		setStatus(`updated #${id} → qty ${quantity}`)
 	} catch (e) {
 		setError(`update failed: ${(e as Error).message}`)
 	}
@@ -137,8 +137,8 @@ async function deleteItem(): Promise<void> {
 			setError(`delete failed: no item with id ${id}`)
 			return
 		}
-		setStatus(`deleted #${id}`)
 		await refresh()
+		setStatus(`deleted #${id}`)
 	} catch (e) {
 		setError(`delete failed: ${(e as Error).message}`)
 	}
