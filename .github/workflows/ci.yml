@@ -1,0 +1,51 @@
+name: ci (general gates)
+
+on:
+  pull_request:
+  push:
+    branches: [master, main]
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.7.1
+          run_install: false
+      - name: Install workspace deps (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Static checks (imports, fences, grammars, docs)
+        run: pnpm check
+        env:
+          CI: 'true'
+      - name: Unit tests (credential-free; live Sheets suite skips)
+        run: pnpm test
+        env:
+          CI: 'true'
+      - name: Install Chromium (for fixture browser checks)
+        run: npx --yes playwright@1.49.1 install --only-shell chromium
+      - name: IDB packed browser check (no Google credentials)
+        run: |
+          export CHROME_PATH="$HOME/.cache/ms-playwright/chromium-1181/chrome-linux/chrome"
+          if [ ! -x "$CHROME_PATH" ]; then echo "resolving CHROME_PATH via harness candidates"; unset CHROME_PATH; fi
+          pnpm test:browser
+        env:
+          CI: 'true'
+      - name: Build packages
+        run: pnpm build
+      - name: LQ sync fixture (packed tarballs + bundles + sizes + tests)
+        run: sh fixtures/lq-sync/refresh.sh
+        env:
+          CI: 'true'
+      - name: Release verification (credential-free)
+        run: pnpm verify:release
+        env:
+          CI: 'true'

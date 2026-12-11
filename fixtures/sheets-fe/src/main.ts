@@ -229,7 +229,11 @@ async function deleteRow() {
 }
 
 async function login() {
-	const clientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim()
+	const gisStub = (window as any).__gisStub as { token?: string } | undefined
+	const clientId =
+		gisStub?.token != null
+			? 'mocked-harness-client-id'
+			: ((import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() ?? '')
 	if (!clientId) {
 		log('missing VITE_GOOGLE_CLIENT_ID (see .env.example)')
 		return
