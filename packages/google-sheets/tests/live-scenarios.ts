@@ -10,9 +10,14 @@
 // verification logic without network; this registry drives the live pass.
 import { createFetchSheetsTransport } from '../src/auth-browser'
 import { GoogleSheetsStore } from '../src/provider'
-import { acquireLiveTokenSupplier } from './live-auth'
 import { createRawClient, findSheet } from './live-raw'
-import { LIVE_TEARDOWN_TIMEOUT_MS, waitForTablesReady, withDeadline } from './live-resources'
+import {
+	LIVE_MARKER_KEY,
+	LIVE_TEARDOWN_TIMEOUT_MS,
+	runMarkerValue,
+	waitForTablesReady,
+	withDeadline,
+} from './live-resources'
 
 export interface LiveScenarioDef {
 	/** Stable stage name used in diagnostics + summary lines. */
@@ -67,6 +72,9 @@ export async function createLiveCtx(
 	runId: string,
 	tableName: string
 ): Promise<LiveScenarioCtx> {
+	// Collection imports this registry even when live tests are disabled.
+	// Load credentials only when an opted-in scenario creates its context.
+	const { acquireLiveTokenSupplier } = await import('./live-auth')
 	const supplier = await acquireLiveTokenSupplier()
 	const diagnostics = diag()
 	const transport = createFetchSheetsTransport(supplier, { backoffBaseMs: 150 })
@@ -105,6 +113,18 @@ export async function setupLiveTable(
 	const sheetId = sh?.properties?.sheetId
 	if (typeof sheetId !== 'number')
 		throw new Error(`setup: worksheet '${worksheetTitle}' not found after addSheet`)
+	await ctx.raw.batchUpdate(ctx.spreadsheetId, [
+		{
+			createDeveloperMetadata: {
+				developerMetadata: {
+					metadataKey: LIVE_MARKER_KEY,
+					metadataValue: runMarkerValue(ctx.runId, Date.now()),
+					location: { sheetId },
+					visibility: 'DOCUMENT',
+				},
+			},
+		},
+	])
 	const rows = [['id', 'name', 'total'], ...seed]
 	await ctx.raw.valuesUpdate(ctx.spreadsheetId, `${worksheetTitle}!A1:C${rows.length}`, rows)
 	await ctx.raw.batchUpdate(ctx.spreadsheetId, [

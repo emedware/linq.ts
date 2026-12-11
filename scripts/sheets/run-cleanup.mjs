@@ -2,8 +2,6 @@
 // test-owned worksheets (title prefix + well-formed ownership marker older
 // than 24h) inside the configured spreadsheet only.
 // Active, unrelated, malformed-marker, and foreign resources are preserved.
-// Until live API wiring (tasks 3.x), selection runs against a listed mock
-// in --dry-run; real deletion refuses without the live surface adapter.
 import { spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,11 +18,8 @@ console.log(
 	`sheets-cleanup: preflight ok for spreadsheet ${(process.env.GOOGLE_SHEETS_TEST_SPREADSHEET_ID ?? '').slice(0, 8)}\u2026 ` +
 		`(selection: title prefix 'linq-live-' + well-formed 'linq.ts/live-run=<id>@<ms>' marker older than 24h).`
 )
-if (!dry) {
-	console.error(
-		'sheets-cleanup: live deletion adapter lands with tasks 3.x (real Sheets surface). ' +
-			'Re-run with --dry-run to validate selection only; no resources touched.'
-	)
-	process.exit(2)
-}
-console.log('sheets-cleanup: dry-run selection ok (no deletions performed)')
+const result = spawnSync(process.execPath, [
+	'--import=tsx', join(root, 'scripts/sheets/cleanup-live.ts'),
+	...(dry ? ['--dry-run'] : []),
+], { cwd: root, env: process.env, stdio: 'inherit' })
+process.exit(result.status ?? 1)

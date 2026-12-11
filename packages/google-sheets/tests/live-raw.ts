@@ -44,6 +44,7 @@ export interface LiveSheetTable {
 }
 
 export interface LiveSheetMeta {
+	developerMetadata?: { metadataKey?: string; metadataValue?: string }[]
 	properties?: { sheetId?: number; title?: string }
 	tables?: LiveSheetTable[]
 }
@@ -120,7 +121,7 @@ export function createRawClient(getToken: () => Promise<string>): RawClient {
 		},
 		getSpreadsheet: (id) =>
 			authed(
-				`${API_BASE}/${encodeURIComponent(id)}?includeGridData=false&fields=sheets.properties,sheets.tables`,
+				`${API_BASE}/${encodeURIComponent(id)}?includeGridData=false&fields=sheets.properties,sheets.tables,sheets.developerMetadata`,
 				{ method: 'GET' },
 				'raw:spreadsheets.get'
 			) as Promise<LiveSpreadsheetMeta>,
