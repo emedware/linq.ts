@@ -33,7 +33,12 @@ for (const f of [
 }
 // The extension host bundle is emitted alongside the grammars (esbuild via
 // emit:vscode); a missing bundle means emit did not run to completion.
-for (const f of ['dist/extension.js', 'dist/extension.js.map']) {
+for (const f of [
+	'dist/extension.js',
+	'dist/extension.js.map',
+	'node_modules/lq-editors/package.json',
+	'node_modules/lq-editors/index.js',
+]) {
 	if (!existsSync(join(outDir, f))) {
 		fail(`stale editor vscode-lq artifact (missing ${f}) — run emit:vscode in apps/editors`)
 	}

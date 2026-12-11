@@ -147,10 +147,9 @@ export function offsetToPosition(source: string, offset: number): { line: number
 
 function readSourceText(info: LqTsServerPluginInfo, fileName: string): string | undefined {
 	try {
-		const direct = info.languageServiceHost.readFile?.(fileName)
-		if (typeof direct === 'string') return direct
 		const snap = info.languageServiceHost.getScriptSnapshot?.(fileName)
 		if (snap) return snap.getText(0, snap.getLength())
+		return info.languageServiceHost.readFile?.(fileName)
 	} catch {
 		return undefined
 	}
@@ -223,8 +222,8 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 		}
 		if (ranges.length === 0) return prev
 		const mapped = ranges.map((r) => ({
-			file: fileName,
-			start: offsetToPosition(source, r.start),
+			file: info.project?.getLanguageService?.()?.getProgram?.()?.getSourceFile?.(fileName),
+			start: r.start,
 			length: Math.max(1, r.end - r.start),
 			category: 1,
 			code: 60100,

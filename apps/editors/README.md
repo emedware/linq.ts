@@ -32,7 +32,8 @@ in one VSIX. Distributed via editor channels only.
 - `scripts/emit-vscode.ts` — single writer for `generated/vscode-lq/`:
   `package.json` manifest, `lq.tmLanguage.json`, `lq.injection.tmLanguage.json`
   (`injectTo: source.ts/tsx/js`, default tag), `language-configuration.json`,
-  plus the esbuild-bundled `dist/extension.js`. All stamped with `LQ_VERSION`.
+  plus the esbuild-bundled `dist/extension.js` and self-contained CommonJS
+  TS Server plugin at `node_modules/lq-editors/index.js`. All stamped with `LQ_VERSION`.
 - `scripts/check-grammars.ts` — CI freshness gate (`pnpm check:grammars`):
   diffs the standalone grammar + manifest + injection grammar + language
   config + extension bundle.
@@ -56,3 +57,10 @@ code --install-extension apps/editors/dist/linq-ts.vsix
 # expect: no missing-main/languages/grammar-path errors; Marketplace page
 # renders as linq-ts.lq with colouring + diagnostics live.
 ```
+
+The diagnostics service runs inside VSCode's built-in TypeScript Server; there
+is no separate language-server process. After reinstalling a VSIX, run
+**Developer: Reload Window**, then **TypeScript: Restart TS Server**. With
+`typescript.tsserver.log` set to `verbose`, **TypeScript: Open TS Server Log**
+should show `lq-editors` loading. The TypeScript output channel alone does not
+show plugin activation.

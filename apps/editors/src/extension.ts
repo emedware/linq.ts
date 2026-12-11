@@ -14,11 +14,6 @@ import { GRAMMAR_DEF, operatorAlternation } from '@linq.ts/lq/grammars'
 import { findLqTemplates } from '@linq.ts/lq/plugin'
 import type * as vscodeTypes from 'vscode'
 
-// `vscode` is host-provided at runtime (external in the bundle); the value
-// import is only for types here so `tsc --noEmit` (which runs without the
-// host module) still checks the provider shape.
-declare const vscode: typeof vscodeTypes
-
 /** Shared legend: clause/contextual keywords stay `keyword` + `variable` so
 existing themes keep working; expression positions add sibling types. */
 export const LQ_TOKEN_TYPES = [
@@ -308,6 +303,8 @@ export function computeSemanticTokens(
 }
 
 export function activate(context: vscodeTypes.ExtensionContext): void {
+	// Load the host API here so token helpers also run outside VSCode.
+	const vscode: typeof vscodeTypes = require('vscode')
 	const selector: vscodeTypes.DocumentSelector = [
 		{ language: 'typescript' },
 		{ language: 'typescriptreact' },

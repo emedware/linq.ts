@@ -147,6 +147,7 @@ writeFileSync(
 			repository: { type: 'git', url: 'https://github.com/eddow/linq.ts.git' },
 			engines: { vscode: '^1.85.0' },
 			main: './dist/extension.js',
+			dependencies: { 'lq-editors': LQ_VERSION },
 			activationEvents: [
 				'onLanguage:typescript',
 				'onLanguage:typescriptreact',
@@ -230,6 +231,36 @@ execFileSync(
 		'--external:vscode',
 		'--outfile=generated/vscode-lq/dist/extension.js',
 		'--sourcemap',
+		'--log-level=warning',
+	],
+	{ cwd: root, stdio: 'inherit' }
+)
+
+// TS Server resolves contributed plugins from the extension's node_modules.
+const pluginDir = join(outDir, 'node_modules', 'lq-editors')
+mkdirSync(pluginDir, { recursive: true })
+writeFileSync(
+	join(pluginDir, 'package.json'),
+	JSON.stringify(
+		{
+			name: 'lq-editors',
+			version: LQ_VERSION,
+			main: './index.js',
+		},
+		null,
+		2
+	)
+)
+execFileSync(
+	process.execPath,
+	[
+		join(root, '../../node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild/bin/esbuild'),
+		'src/tsserver.ts',
+		'--bundle',
+		'--platform=node',
+		'--format=cjs',
+		'--footer:js=module.exports = module.exports.default;',
+		`--outfile=${join(pluginDir, 'index.js')}`,
 		'--log-level=warning',
 	],
 	{ cwd: root, stdio: 'inherit' }
