@@ -18,6 +18,8 @@
 		"check:publish": "node scripts/check-publish-fence.mjs",
 		"pack:fixture": "sh fixtures/sheets-fe/refresh.sh",
 		"pack:idb-fixture": "sh fixtures/idb-browser/refresh.sh",
+		"test:parity": "mocha --grep parity",
+		"pack:sqlite-fixture": "sh fixtures/sqlite-cli/refresh.sh",
 		"test:browser": "node scripts/browser/check-idb-fixture.mjs",
 		"check:browser": "node scripts/browser/check-idb-fixture.mjs",
 		"check:grammars": "pnpm --filter @linq.ts/lq-editors check:grammars",

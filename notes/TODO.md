@@ -2,11 +2,10 @@
 
 ## Before publish
 
-- add-query-execution-parity
-- google sheet dogfood finish & smooth
 
 ## Whenever
 
+- google sheet dogfood finish & smooth
 - extensions: other editors than vscode?
 - cachedProvider
 - graphql provider? other providers?
@@ -38,25 +37,3 @@ in follow-up changes using the shared writable-root/CUD contracts.
   behavior, and explicit session/transaction capabilities for supported deployments.
   See [read-provider proposal](../openspec/changes/add-mongodb-provider/proposal.md)
   and [MongoDB write operations](https://www.mongodb.com/docs/drivers/node/current/reference/quick-reference/).
-
-## Questions
-
-### js -> sql
-
-Does knex manage `aSet.has` as well as `anArray.includes` and have them written as ` IN ` in sql?
-
----
-
-There is no `aSet.has(...)` / `anArray.includes(...)` -> `IN` lowering. What exists:
-
-- `contains(str, search)` in `core/src/operations.ts:61` is __string__ `str.includes(search)` — lowered in `knex/src/engine.ts:334-351` to `INSTR(col,?)>0` / `LIKE ?` (`contains/startsWith/endsWith`). Receiver is a string column, not an array/Set.
-- `contains(value)` on the terminal side (`knex/src/index.ts:480`, `core/src/mem-linq.ts:323`) is a __whole-row probe__ — on knex it materializes and compares client-side (`stableKey`), not `WHERE ... IN`.
-- The only `WHERE ... IN` emission is internal set-op plumbing: `knex/src/index.ts:662,717` — `intersectBy/exceptBy` over *another KnexQueryable's projected key subquery* (`whereIn(col, subquery)` / `whereNotIn`). No value-list form, no `DbOperator('in',...)` in `lx-types.ts:196-200` / `engine.ts:156-373`.
-
-So e.g. `.where(u => ids.includes(u.id))` fails at composition: `nodes.ts:415-422` parses `ids.includes(...)` as `DbOperator('includes', DbVariable('ids'), ...)` — then `engine.ts:370` throws `Unsupported expression for Knex: 'includes'`. Same for `.has` — there is no `has` member in the expression grammar (`mem-impl-common.ts:42-49` `HasProbe.has` is a mem set-combinator fast path only — `intersect/except/union` consult it, `where` never does).
-
-How is `IN` expressed in the CB (`where` predicate language)? It isn't — no `in` operator, no value-list `whereIn`, no collection-membership callee. Options today:
-
-1. `||`-chain: `.where(u => u.id===1 || u.id===2 || ...)` — works, bound params, single statement.
-2. subquery membership: `intersectBy(otherKnexQueryable, key)` / `exceptBy(...)` — the one true `WHERE key IN (SELECT ...)` / `NOT IN` path.
-3. materialize the list side: `toArray()` the ids (or hold a local array) and filter client-side / `fromRowsClient`.

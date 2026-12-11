@@ -47,6 +47,19 @@
 </p>
 
 <Code snippet={codeHtml['lq-multi-source']} />
+
+<h2 class="text-2xl font-bold mt-6">Execution parity</h2>
+<p class="py-4 opacity-80">
+	The same template runs three ways — fluent calls, the runtime <code>lq</code> tag, and
+	build-plugin compiled output — on memory and Knex/SQLite. The shared matrix
+	(<code>pnpm test:parity</code>) pins fixed rows for filter/project, ordered paging,
+	explicit binding with quoted SQL-like text, select-into joins, group aggregate
+	filters, writes and transaction rollback; SQL cells assert bound <code>?</code>
+	parameters and one statement per terminal. Dialect-specific null/collation
+	behavior stays outside the shared matrix. The runnable
+	<code>sh fixtures/sqlite-cli/refresh.sh</code> example shows the parameterized
+	report plus committed and rolled-back writes with no credentials.
+</p>
 <DocsNav
 	next={{ href: '/lq/join-group', label: 'Joins & grouping' }}
 	related={[{ href: '/lq/expressions', label: 'Expression language' }]}

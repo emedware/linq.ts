@@ -12,6 +12,8 @@ const stages = [
   ['existing-checks', ['pnpm', ['check']]],
   ['consumer-smoke', ['sh', ['fixtures/consumer-smoke/refresh.sh']]],
   ['sheets-fixture-build', ['sh', ['fixtures/sheets-fe/refresh.sh']]],
+  ['parity', ['pnpm', ['test:parity']]],
+  ['sqlite-cli', ['sh', ['fixtures/sqlite-cli/refresh.sh']]],
 ]
 
 let failed = null

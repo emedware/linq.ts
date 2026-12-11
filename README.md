@@ -127,6 +127,7 @@ pnpm test             # mocha (packages/**/tests + apps/**/tests)
 pnpm check            # check:imports + check:publish + check:grammars + check:docs
 pnpm check:docs       # executable snippets, expected outputs, route/search links, skill resources
 pnpm verify:release   # credential-free release gate (see below)
+pnpm test:parity      # shared execution-parity matrix (no credentials)
 pnpm test:browser      # rebuild idb-browser fixture from tarballs + native Chromium checks
 pnpm biome            # formatter + linter
 ```
@@ -156,6 +157,17 @@ and exits nonzero naming the first failing stage:
    with 3% headroom — see fixtures/lq-sync/README.md).
 7. `sheets-fixture-build` — `sh fixtures/sheets-fe/refresh.sh`
    (build only; live OAuth execution stays manual).
+8. `parity` — `pnpm test:parity`: deterministic shared read/write scenarios
+   for fluent, runtime lq and build-plugin compiled lq on memory and
+   Knex/SQLite (S1 filter/project, S2 ordered paging, S3 explicit bind with
+   quoted SQL-like text, S4 select-into join, S5 group aggregate filter,
+   writes, transactions, plugin controls). Failure names the scenario,
+   provider and execution mode.
+9. `sqlite-cli` — `sh fixtures/sqlite-cli/refresh.sh`: rebuild + repack
+   core/lq, clean tarball install, then the credential-free SQLite
+   report/write example (parameterized report, committed write, sentinel
+   rollback) with deterministic output and nonzero failure status.
+   Knex stays fixture-private (never packed or published).
 
 Tool prerequisites: Node 20+, `npm` (fixture installs), the repo's pnpm
 toolchain, and for the plugin stages `esbuild` + `unplugin` +
@@ -166,7 +178,6 @@ Live Sheets checklist (separate, manual): run the Sheets fixture's live
 OAuth flow against a test sheet and confirm read/write round-trips; this
 is never part of `verify:release` output.
 
-Parity/browser stages are pending: `add-query-execution-parity` and the
-browser dogfood work have not registered required `verify:release`
-commands yet, so they are not claimed as covered. Until they do, no
+Browser dogfood work has not registered a required `verify:release`
+command yet, so it is not claimed as covered. Until it does, no
 stage is silently skipped — every listed stage runs or the command fails.
