@@ -1,4 +1,11 @@
-import { DbAtom, DbOperator, type DbValue, DbVariable, stableKey } from '@linq.ts/core/provide'
+import {
+	DbAtom,
+	DbCollection,
+	DbOperator,
+	type DbValue,
+	DbVariable,
+	stableKey,
+} from '@linq.ts/core/provide'
 import { idbKeyRange } from './idb'
 
 /** Count every `&&`-flattened leaf across the composed where predicates. */
@@ -69,6 +76,12 @@ function leafOf(node: DbValue): DbLeaf | null {
 		v instanceof DbVariable && !v.name.startsWith('__') ? v.name : null
 	const atom = (v: DbValue): { ok: boolean; value: unknown } =>
 		v instanceof DbAtom ? { ok: true, value: v.value } : { ok: false, value: undefined }
+	// Membership over a bound collection never drives a key range: the value
+	// list is not a single equality bound. Return null so extraction falls
+	// back to full scan + residual `evalDbValue` filtering (parity path).
+	if (node instanceof DbOperator && node.operator === 'includes') return null
+	if (node instanceof DbCollection) return null
+	if (!(node instanceof DbOperator)) return null
 	const lc = col(l)
 	const rc = col(r)
 	const la = atom(l)

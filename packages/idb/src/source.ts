@@ -1,6 +1,7 @@
 import {
 	assertReadableQueryable,
 	type Bindings,
+	type BindValue,
 	buildDictionary,
 	buildHashSet,
 	buildLookup,
@@ -102,7 +103,7 @@ export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 		)
 	}
 	/** Explicit bind: snapshot + last-wins merge; run closures freeze at composition. */
-	bind(values: Record<string, number | string | boolean | null | undefined>): Queryable<Entry> {
+	bind(values: Record<string, BindValue>): Queryable<Entry> {
 		const next = toBindings(values as Record<string, unknown>)
 		return new IndexedDbQueryable<Entry>(
 			this.config,

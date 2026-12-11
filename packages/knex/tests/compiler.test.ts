@@ -1,6 +1,6 @@
-import { DbAtom, DbOperator, DbVariable } from '@linq.ts/core/provide'
+import { DbAtom, DbCollection, DbOperator, DbVariable } from '@linq.ts/core/provide'
 import { expect } from 'chai'
-import { toKnexExpr } from '../src/engine'
+import { toKnexExpr, toKnexSelect } from '../src/engine'
 import { clearQueries, executedQueries, provider, type User } from './provider'
 
 const age = new DbVariable('age', {})
@@ -70,6 +70,93 @@ describe('toKnexExpr exact SQL + bindings', () => {
 		expect(() => toKnexExpr(new DbOperator('bogusOp', age))).to.throw(
 			"Unsupported expression for Knex: 'bogusOp'"
 		)
+	})
+
+	it('compiles array membership to value-list IN with bound params', () => {
+		const compiled = toKnexExpr(
+			new DbOperator('includes', new DbCollection('array', [1, 2]), age),
+			true
+		)
+		expect(compiled.text).to.equal('(?? IS NOT NULL AND ?? IN (?, ?))')
+		expect(compiled.bindings).to.deep.equal(['age', 'age', 1, 2])
+	})
+
+	it('compiles Set membership identically to array membership', () => {
+		const fromArray = toKnexExpr(
+			new DbOperator('includes', new DbCollection('array', ['a']), name),
+			true
+		)
+		const fromSet = toKnexExpr(
+			new DbOperator('includes', new DbCollection('set', ['a']), name),
+			true
+		)
+		expect(fromSet).to.deep.equal(fromArray)
+	})
+
+	it('compiles injection-shaped strings as bound params, never interpolation', () => {
+		const evil = `x' OR '1'='1`
+		const compiled = toKnexExpr(
+			new DbOperator('includes', new DbCollection('array', [evil]), name),
+			true
+		)
+		expect(compiled.text).to.not.contain(evil)
+		expect(compiled.bindings).to.include(evil)
+	})
+
+	it('compiles empty lists to constant false and all-null to IS NULL', () => {
+		const empty = toKnexExpr(new DbOperator('includes', new DbCollection('array', []), age), true)
+		expect(empty.text).to.contain('1 = 0')
+		expect(empty.bindings).to.deep.equal([])
+		const nulls = toKnexExpr(
+			new DbOperator('includes', new DbCollection('array', [null]), age),
+			true
+		)
+		expect(nulls.text).to.contain('IS NULL')
+		expect(nulls.text).to.not.contain('IN')
+		expect(nulls.bindings).to.deep.equal(['age'])
+		expect(
+			toKnexExpr(new DbOperator('includes', new DbCollection('array', []), age))
+		).to.deep.equal(empty)
+	})
+
+	it('compiles mixed-null lists to IN plus IS NULL branches', () => {
+		const compiled = toKnexExpr(
+			new DbOperator('includes', new DbCollection('array', [1, null]), age),
+			true
+		)
+		expect(compiled.text).to.contain('IN (?)')
+		expect(compiled.text).to.contain('OR')
+		expect(compiled.text).to.contain('IS NULL')
+		expect(compiled.bindings).to.deep.equal(['age', 'age', 1, 'age'])
+	})
+
+	it('compiles nested scalar expressions (projection wraps via marker CASE)', () => {
+		const needle = new DbOperator('+', age, new DbAtom(1))
+		const compiled = toKnexExpr(
+			new DbOperator('includes', new DbCollection('array', [2]), needle),
+			true
+		)
+		expect(compiled.text).to.contain('IN (?)')
+		expect(compiled.bindings).to.deep.equal(['age', 1, 'age', 1, 2])
+		// Projection wraps the boolean membership in the marker CASE via
+		// `toKnexSelect` (see `booleanCase`); the bare `includes` lowering
+		// itself stays a total boolean condition.
+		const projected = toKnexSelect(
+			new DbOperator('includes', new DbCollection('array', [2]), needle)
+		)
+		expect(typeof projected).to.equal('function')
+	})
+
+	it('preserves join-qualified columns inside membership', () => {
+		const outer = new DbVariable('__outer.age', {})
+		const compiled = toKnexExpr(
+			new DbOperator('includes', new DbCollection('array', [1]), outer),
+			true,
+			{ outerAlias: 'o', innerAlias: 'i' }
+		)
+		expect(compiled.text).to.contain('IN (?)')
+		expect(compiled.text).to.not.contain('__outer')
+		expect(compiled.bindings).to.deep.equal(['o', 'age', 'o', 'age', 1])
 	})
 })
 

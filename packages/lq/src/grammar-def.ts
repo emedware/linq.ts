@@ -95,6 +95,8 @@ export const EXPRESSION_DEF: ExpressionDef = {
 		'startsWith',
 		'endsWith',
 		'contains',
+		'includes',
+		'has',
 		'concat',
 		'replace',
 		'substring',

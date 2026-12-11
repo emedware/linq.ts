@@ -1,5 +1,5 @@
 // Deferred cross-source join `Queryable` (transparent-join-across 3.2).
-import { type Bindings, freezeLambda, mergeBindings, toBindings } from './bindings'
+import { type Bindings, type BindValue, freezeLambda, mergeBindings, toBindings } from './bindings'
 import {
 	bindMethod,
 	castMethods,
@@ -91,9 +91,7 @@ export class DeferredCrossJoin<Entry> {
 		child.ops = [...this.ops, op]
 		return next
 	}
-	bind(
-		values: Record<string, number | string | boolean | null | undefined>
-	): DeferredCrossJoin<Entry> {
+	bind(values: Record<string, BindValue>): DeferredCrossJoin<Entry> {
 		const next = toBindings(values as Record<string, unknown>)
 		const out = new DeferredCrossJoin<Entry>(() => this.dispatch() as unknown as Promise<Entry[]>)
 		const child = out as unknown as { ops: CrossJoinOp[]; bindings: Bindings }

@@ -1,5 +1,6 @@
 import type { Expression, Identifier, PrivateIdentifier } from 'acorn'
-import { DbAtom, DbObject, DbOperator, type DbValue, DbVariable } from './lx-types'
+import { collectionSnapshotOf, toBindings } from './bindings'
+import { DbAtom, DbCollection, DbObject, DbOperator, type DbValue, DbVariable } from './lx-types'
 
 type BinaryOperator = string
 type UnaryOperator = '!' | '-' | '+'
@@ -25,6 +26,12 @@ type TernaryNode = {
 	alternate: PredicateNode
 }
 type CallNode = { type: 'call'; name: string; args: PredicateNode[] }
+/** Bound collection membership receiver (`ids` in `ids.includes(u.id)`). */
+export type CollectionNode = {
+	type: 'collection'
+	receiver: 'array' | 'set'
+	values: (number | string | boolean | null)[]
+}
 /** Grouped-entries aggregation (`entries.count()`, `entries.where(..).sum(..)`). */
 type AggNode = { type: 'agg'; agg: AggIr }
 type ObjectNode = { type: 'object'; properties: { key: string; value: PredicateNode }[] }
@@ -35,6 +42,7 @@ type PredicateNode =
 	| UnaryNode
 	| TernaryNode
 	| CallNode
+	| CollectionNode
 	| AggNode
 	| ObjectNode
 	| TemplateNode
@@ -68,8 +76,43 @@ export function toDbValue(node: PredicateNode, variableMap: Record<string, DbVal
 			return new DbOperator(node.operator, condition, consequent, alternate)
 		}
 		case 'call': {
-			const args = node.args.map((arg) => toDbValue(arg, variableMap))
+			const args = node.args.map((arg, index) => {
+				if (node.name === 'includes' && index === 0 && arg.type === 'collection') {
+					return new DbCollection(arg.receiver, arg.values)
+				}
+				return toDbValue(arg, variableMap)
+			})
+			if (node.name === 'includes') {
+				// Normalized membership: `DbCollection` receiver + one scalar
+				// expression. String `.includes(column, search)` keeps its own
+				// path (`DbVariable` receiver, literal search); only the
+				// collection-receiver shape normalizes here.
+				if (!(args[0] instanceof DbCollection)) {
+					return new DbOperator(node.name, ...(args as DbValue[]))
+				}
+				const needle = args[1]
+				if (needle instanceof DbCollection || needle instanceof DbObject) {
+					throw new Error(
+						'Collection membership takes a scalar value expression; nested collections and object shapes are not supported.'
+					)
+				}
+				if (needle instanceof DbOperator && needle.operator.startsWith('__')) {
+					throw new Error(
+						`Collection membership takes a scalar value expression; group aggregate '${needle.operator}' is not supported here.`
+					)
+				}
+				return new DbOperator('includes', args[0], needle as DbValue)
+			}
 			return new DbOperator(node.name, ...args)
+		}
+		case 'collection': {
+			// Collection nodes only appear as membership receivers (`ids` in
+			// `ids.includes(u.id)`); any other use is a composition error, not
+			// a column reference. Membership calls consume this node in
+			// `parseExpression` — reaching `toDbValue` means scalar context.
+			throw new Error(
+				'Collection bindings can only be used as a membership receiver (`ids.includes(x)` for arrays, `ids.has(x)` for Sets); projecting or comparing a collection directly is not supported.'
+			)
 		}
 		case 'agg': {
 			const parts: (DbValue | DbObject<any>)[] = node.agg.arg
@@ -202,6 +245,24 @@ export function parseExpression(
 	if ((expr as any).type === 'ChainExpression') {
 		return parseExpression((expr as any).expression as Expression, variableMap)
 	}
+	if (expr.type === 'ArrayExpression') {
+		const values = expr.elements.map((element) => {
+			if (element === null || element.type === 'SpreadElement') {
+				throw new Error('Collection literals must be dense scalar arrays without spreads.')
+			}
+			const value = toDbValue(parseExpression(element, variableMap), variableMap)
+			if (!(value instanceof DbAtom)) {
+				throw new Error(
+					'Collection literals require scalar constants; row expressions are not supported.'
+				)
+			}
+			return value.value
+		})
+		// Reuse collection validation so literals and explicit bindings have
+		// identical element and null semantics. No binding is needed by callers.
+		const snapshot = collectionSnapshotOf(toBindings({ literal: values }).literal)!
+		return { type: 'collection', receiver: 'array', values: snapshot.elements }
+	}
 	if (expr.type === 'Identifier') {
 		const name = expr.name
 		if (name in variableMap) {
@@ -209,6 +270,11 @@ export function parseExpression(
 			// Bound identifiers (`DbAtom`) lower exactly like inlined literals:
 			// return the literal node so `toDbValue` emits `?` with the value.
 			if (mapped instanceof DbAtom) return { type: 'literal', value: mapped.value }
+			// Bound collections (`DbCollection`) travel as collection nodes so
+			// membership receivers keep their array/Set identity; scalar
+			// contexts reject them explicitly in `toDbValue` (never a column).
+			if (mapped instanceof DbCollection)
+				return { type: 'collection', receiver: mapped.receiver, values: mapped.snapshot() }
 			const vname = (mapped as DbVariable).name
 			// Sentinels (`__key`, `__items`) travel in `object` so member
 			// handling can tell `key.<col>` from a plain column; the old
@@ -410,6 +476,34 @@ export function parseExpression(
 					type: 'call',
 					name: property,
 					args: expr.arguments.map((arg) => parseExpression(arg as Expression, variableMap)),
+				}
+			}
+			// Bound-array `.includes(value)` / bound-Set `.has(value)`: one
+			// boolean membership operation with exactly one scalar-expression
+			// argument. Receiver identity comes from the scope construction
+			// (`withBindingsScope` maps collections to `DbCollection`, not
+			// `DbAtom`); the method name alone never implies membership —
+			// string `.includes` (column receiver) still parses as a string
+			// predicate below, and row-valued custom receivers reject.
+			if (property === 'includes' || property === 'has') {
+				const receiverNode = applied
+				if (receiverNode.type === 'collection') {
+					const expected = receiverNode.receiver === 'array' ? 'includes' : 'has'
+					if (property !== expected) {
+						throw new Error(
+							`Unsupported collection call '${property}': bound ${receiverNode.receiver === 'array' ? 'arrays' : 'Sets'} use '${expected}(value)' with exactly one argument.`
+						)
+					}
+					if (expr.arguments.length !== 1) {
+						throw new Error(
+							`Collection membership '${property}' takes exactly one argument, got ${expr.arguments.length}.`
+						)
+					}
+					const arg = parseExpression(expr.arguments[0] as Expression, variableMap)
+					// The argument must be a scalar expression (no nested
+					// collections, no row aggregates); toDbValue rejects
+					// collection contexts and unsupported shapes explicitly.
+					return { type: 'call', name: 'includes', args: [receiverNode, arg] }
 				}
 			}
 			return {

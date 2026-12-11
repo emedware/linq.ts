@@ -18,6 +18,12 @@ import { codeHtml } from '#lib/snippets.gen.js'
 </p>
 
 <Code snippet={codeHtml['lq-expr']} />
+
+<h2 class="text-2xl font-bold mt-8">Collection membership (<code>includes</code> / <code>has</code>)</h2>
+<p class="py-2 opacity-80 text-sm">
+	Use <code>where [1, 2, 3].includes(u.id)</code> directly in an <code>lq</code> template, or <code>where(u =&gt; [1, 2, 3].includes(u.id))</code> in a callback. Inline scalar arrays translate to membership without bindings. Collection placeholders also work: <code>where &#36;&#123;ids&#125;.includes(u.id)</code> for arrays and <code>where &#36;&#123;tags&#125;.has(u.tag)</code> for Sets. These placeholders compile through the usual emitted <code>.bind()</code> path. Membership takes exactly one scalar-expression argument; empty collections yield false, null matches explicit null, and negation complements membership. Inline arrays reject holes, spreads, nested collections, and row-dependent elements.
+</p>
+<Code snippet={codeHtml['core-filter-membership']} />
 <DocsNav
 	next={{ href: '/lq/plugin', label: 'Build plugin' }}
 	related={[{ href: '/lq/plugin', label: 'Build plugin' }]}

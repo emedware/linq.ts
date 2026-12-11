@@ -25,6 +25,13 @@ import { codeHtml } from '#lib/snippets.gen.js'
 </p>
 
 <Code snippet={codeHtml['core-filter-sql']} />
+<h2 class="text-2xl font-bold mt-8">Collection membership</h2>
+<p>Inline membership such as <code>where(u =&gt; [25, 30].includes(u.age))</code> translates directly to a parameterized <code>IN</code> list without <code>.bind()</code>.</p>
+<p class="py-2 opacity-80 text-sm">
+	Bound arrays (<code>ids.includes(value)</code>) and Sets (<code>ids.has(value)</code>) compile to one parameterized statement: non-null values lower to a bound value-list <code>IN</code> (each element a <code>?</code> binding — strings with SQL punctuation travel as bindings, never interpolation), null adds an explicit <code>IS NULL</code> branch, null-only lists emit <code>IS NULL</code>, and empty lists emit constant false (<code>1 = 0</code>, no invalid empty <code>IN</code>). All forms are total booleans (never SQL unknown), so <code>!</code> negation and projected flags (marker <code>CASE</code> decoding to booleans) complement membership exactly, matching memory. Scoped columns (joins) and nested scalar expressions preserve their bindings each time the expression repeats. Very large lists exceed driver parameter caps — the driver error propagates (no silent batching); split the list or materialize first.
+</p>
+
+<Code snippet={codeHtml['knex-membership']} />
 <h2 class="text-2xl font-bold mt-8">Filtering groups with HAVING</h2>
 <p class="py-2 opacity-80 text-sm">
 	<code>groupBy(keySelector, resultSelector, having)</code> accepts an optional

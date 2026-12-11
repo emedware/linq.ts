@@ -1,9 +1,11 @@
 import {
 	DbAtom,
+	DbCollection,
 	DbObject,
 	DbOperator,
 	type DbValue,
 	DbVariable,
+	evalIncludesMembership,
 	stableKey,
 } from '@linq.ts/core/provide'
 import { compareValues, fieldValue } from './keyrange'
@@ -57,6 +59,15 @@ const dbOperatorImpls: Record<string, (vals: unknown[]) => unknown> = {
 		const p = String(vals[1]).replace(/%/g, '.*').replace(/_/g, '.')
 		return new RegExp(`^${p}$`).test(String(vals[0]))
 	},
+	includes: (vals) => {
+		if (!Array.isArray(vals[0])) {
+			throw new Error(`Unsupported expression for IndexedDB: 'includes'`)
+		}
+		if (vals.length !== 2) {
+			throw new Error(`Operator 'includes' requires exactly 2 operands`)
+		}
+		return evalIncludesMembership(vals[0] as unknown[], vals[1])
+	},
 }
 
 export function evalDbValue(node: DbValue | DbObject<unknown>, row: unknown): unknown {
@@ -68,6 +79,7 @@ export function evalDbValue(node: DbValue | DbObject<unknown>, row: unknown): un
 		return fieldValue(row, node.name)
 	}
 	if (node instanceof DbAtom) return node.value
+	if (node instanceof DbCollection) return node.snapshot()
 	if (node instanceof DbObject) {
 		const out: Record<string, unknown> = {}
 		for (const [k, v] of Object.entries(node.properties)) out[k] = evalDbValue(v as DbValue, row)

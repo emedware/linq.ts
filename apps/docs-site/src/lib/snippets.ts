@@ -316,7 +316,7 @@ await q.toArray() // executes exactly one statement`,
 	'datastore-unsupported': {
 		lang: 'ts',
 		code: `// unsupported expressions reject explicitly at composition — never partial rows
-store.from<User>('users').where((u) => u.tags.includes('x')) // throws: unsupported
+store.from<User>('users').where((u) => /^A/i.test(u.name)) // throws: unsupported RegExp
 // provider rule of thumb: key/column comparisons lower to SQL;
 // method calls and non-indexed shapes filter client-side or reject —
 // check the provider guide before assuming pushdown`,
@@ -480,6 +480,40 @@ const ex = { department: 'HR' }
 const q = users.where(ex)
 ex.department = 'IT'
 await q.toArray() // still HR rows`,
+	},
+	'core-filter-bind': {
+		lang: 'ts',
+		code: `// bind maps names to snapshotted scalars or scalar collections
+const k = 5
+const adults = await users.bind({ k }).where((u) => u.age >= k).toArray()
+
+// arrays and Sets snapshot too: later mutation is ignored
+let ids: unknown = [1, 2]
+const q = users.bind({ ids: ids as number[] })
+;(ids as number[]).push(3)
+await q.where((u) => (ids as unknown as number[]).includes(u.id)).toArray() // still [1, 2]
+
+// collections accept one non-null type plus null; sparse arrays,
+// undefined elements, non-finite numbers, and nested values throw at bind
+users.bind({ ids: [1, 'a'] }) // throws: mixed scalar types`,
+	},
+	'core-filter-membership': {
+		lang: 'ts',
+		code: `// Inline membership translates directly to SQL IN; no binding needed.
+await users.where((u) => [1, 2, 3].includes(u.id)).toArray()
+await users.select((u) => ({ id: u.id, hit: [1, 2, 3].includes(u.id) })).toArray()
+await users.where((u) => ![1, 2, 3].includes(u.id)).toArray()
+
+// Bind only when referencing an external collection by name.
+const ids = [1, 2]
+const tags = new Set(['a'])
+const q = users.bind({ ids, tags })
+await q.where((u) => ids.includes(u.id)).toArray()
+await q.where((u) => tags.has(u.tag)).toArray()
+
+// Empty membership is false; null matches only explicit null.
+await users.where((u) => ([] as number[]).includes(u.id)).toArray() // []
+await users.where((u) => [1, null].includes(u.managerId)).toArray()`,
 	},
 	'core-filter-sync': {
 		lang: 'ts',
@@ -874,6 +908,28 @@ const rows = await store
 	.orderBy((u) => u.age)
 	.select((u) => ({ name: u.name, age: u.age }))
 	.toArray()`,
+	},
+	'knex-membership': {
+		lang: 'ts',
+		code: `// Inline membership: one parameterized statement, no explicit bind.
+const selected = await store
+	.from<User>('users')
+	.where((u) => [25, 30].includes(u.age))
+	.toArray()
+// -> where (\`age\` IS NOT NULL AND \`age\` IN (?, ?)) with bindings [25, 30]
+
+// Null/negation semantics match JavaScript membership.
+await store.from<Staff>('staff')
+	.where((u) => ![1, null].includes(u.managerId))
+	.toArray()
+
+// Projected flags decode to JavaScript booleans.
+await store.from<User>('users')
+	.select((u) => ({ name: u.name, hit: [25, 30].includes(u.age) }))
+	.toArray()
+
+// [] -> constant false; [null] -> IS NULL.
+// Large lists remain subject to the driver's parameter limit.`,
 	},
 	'knex-sql': {
 		lang: 'ts',

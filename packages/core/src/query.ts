@@ -1,3 +1,4 @@
+import type { BindValue } from './bindings'
 import type { LxValue } from './lx-types'
 import { DbAtom, DbOperator, type DbValue, DbVariable } from './lx-types'
 import { selectManyMethod, syncOnlyMethods } from './method-names'
@@ -334,8 +335,10 @@ interface QueryableShape<Entry, Async extends boolean, Self> {
 	 * (`.bind({ v: k })`) binds identically under its written key — the runtime
 	 * object carries no spelling of how it was written. Typos fail at parse
 	 * time with the free-identifier hint naming the missing key.
+	 * Collections (`readonly (number|string|boolean|null)[]`, `ReadonlySet`)
+	 * bind alongside scalars for membership receivers.
 	 */
-	bind(values: Record<string, number | string | boolean | null | undefined>): Self
+	bind(values: Record<string, BindValue>): Self
 	where(predicate: Predicate<Entry>): Self
 	select<Output>(selector: (entry: Entry) => Output): SameFlavor<Async, Output>
 	toArray(): Await<Async, Entry[]>

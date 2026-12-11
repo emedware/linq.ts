@@ -43,7 +43,7 @@
       "name": "variable.other.placeholder.lq"
     },
     "call": {
-      "match": "\\.(count|sum|avg|min|max|where|toUpperCase|toLowerCase|startsWith|endsWith|contains|concat|replace|substring|indexOf|length|trim|DefaultIfEmpty|isEmpty|isNullOrEmpty|isNull|isNotNull|like|floor|ceil|round|abs)\\b(?=\\s*\\()",
+      "match": "\\.(count|sum|avg|min|max|where|toUpperCase|toLowerCase|startsWith|endsWith|contains|includes|has|concat|replace|substring|indexOf|length|trim|DefaultIfEmpty|isEmpty|isNullOrEmpty|isNull|isNotNull|like|floor|ceil|round|abs)\\b(?=\\s*\\()",
       "name": "entity.name.function.lq"
     },
     "clause": {

@@ -30,6 +30,16 @@ describe('lq knex parity', () => {
 			String(min - 1) === '' ? 'IMPOSSIBLE' : `'${min}'`
 		)
 	})
+	it('inline membership translates to one parameterized IN query', async () => {
+		const users = provider.from<User>('users')
+		const remote =
+			await lq<string>`from u in ${users} where [25, 30].includes(u.age) select u.name`.toArray()
+		const expected = arrayUsers.filter((u) => [25, 30].includes(u.age)).map((u) => u.name)
+		expect(remote.sort()).to.deep.equal(expected.sort())
+		expect(executedQueries).to.have.length(1)
+		expect(executedQueries[0].sql).to.match(/IN \(\?, \?\)/i)
+		expect(executedQueries[0].bindings).to.deep.equal([25, 30])
+	})
 	it('inner join matches Array pairs', async () => {
 		const users = provider.from<User>('users')
 		const departments = provider.from<Department>('departments')

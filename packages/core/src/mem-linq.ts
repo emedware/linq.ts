@@ -1,4 +1,4 @@
-import { type Bindings, freezeLambda, mergeBindings, toBindings } from './bindings'
+import { type Bindings, type BindValue, freezeLambda, mergeBindings, toBindings } from './bindings'
 import { resolveCrossSourceJoin } from './join-seam'
 import { normalizeJoinMode } from './join-spec'
 import type { LxValue } from './lx-types'
@@ -174,7 +174,7 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry>, MemQueryCon
 		return new DirectQueryable<Entry>(this.root, [...this.ops, op], this.owner, this.bindings)
 	}
 	/** Explicit bind: snapshot + last-wins merge; operators freeze run closures at composition. */
-	bind(values: Record<string, number | string | boolean | null | undefined>): SyncQueryable<Entry> {
+	bind(values: Record<string, BindValue>): SyncQueryable<Entry> {
 		const next = toBindings(values as Record<string, unknown>)
 		return new DirectQueryable<Entry>(
 			this.root,
@@ -592,7 +592,7 @@ export class MemQueryable<Entry> implements Queryable<Entry> {
 	get syncQueryable(): SyncQueryable<Entry> {
 		return this.directSource
 	}
-	bind(values: Record<string, number | string | boolean | null | undefined>): Queryable<Entry> {
+	bind(values: Record<string, BindValue>): Queryable<Entry> {
 		return new MemQueryable(this.directSource.bind(values))
 	}
 	where(p: Predicate<Entry>): Queryable<Entry> {

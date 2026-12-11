@@ -25,6 +25,7 @@ export type {
 	resolvePatch,
 } from './mem-mutate-common'
 export * from './mem-sync'
+export * from './operations'
 export * from './parse'
 export * from './pipeline'
 export * from './query'

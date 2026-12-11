@@ -5,6 +5,7 @@ import {
 	assertReadableQueryable,
 	assertWriteAllowed,
 	type Bindings,
+	type BindValue,
 	buildDictionary,
 	buildHashSet,
 	buildLookup,
@@ -297,7 +298,7 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		}
 		return postProcessKnexQuery(this.state.query.clone()) as Promise<Entry[]>
 	}
-	bind(values: Record<string, number | string | boolean | null | undefined>): Queryable<Entry> {
+	bind(values: Record<string, BindValue>): Queryable<Entry> {
 		const next = toBindings(values as Record<string, unknown>) as Bindings
 		const merged: Bindings = { ...this.state.bindings, ...next }
 		return new KnexQueryable<Entry>(

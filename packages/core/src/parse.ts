@@ -1,6 +1,14 @@
 import { type Expression, type Literal, parse } from 'acorn'
-import type { Bindings } from './bindings'
-import { type AnalyzedObject, DbAtom, DbObject, type DbValue, DbVariable } from './lx-types'
+import type { Bindings, BindValue } from './bindings'
+import { collectionSnapshotOf } from './bindings'
+import {
+	type AnalyzedObject,
+	DbAtom,
+	DbCollection,
+	DbObject,
+	type DbValue,
+	DbVariable,
+} from './lx-types'
 import { parseExpression, toDbValue } from './nodes'
 import type { SyncQueryable } from './query'
 
@@ -116,8 +124,9 @@ function scopeSentinel(scope: ParseScope): DbVariable {
 /**
  * Merge a bindings snapshot into a parser variable map. Lambda params and
  * sentinels already in `base` win (params shadow bind keys); every bound name
- * becomes a `DbAtom` literal so bound identifiers lower exactly like inlined
- * values on every engine.
+ * becomes a `DbAtom` literal or `DbCollection` snapshot so bound identifiers
+ * lower exactly like inlined literals (scalars) or membership receivers
+ * (collections) on every engine.
  */
 export function withBindingsScope(
 	base: Record<string, DbValue>,
@@ -125,7 +134,19 @@ export function withBindingsScope(
 ): Record<string, DbValue> {
 	const out: Record<string, DbValue> = { ...base }
 	for (const [name, value] of Object.entries(bindings)) {
-		if (!(name in out)) out[name] = new DbAtom(value as never)
+		if (name in out) continue
+		if (value !== null && typeof value === 'object') {
+			const snap = collectionSnapshotOf(value as BindValue)
+			if (snap !== null) {
+				out[name] = new DbCollection(snap.receiver, snap.elements)
+				continue
+			}
+			// Unreachable: toBindings rejects non-scalar non-collection values.
+			throw new Error(
+				`bind value for '${name}' must be a scalar or a validated array/Set snapshot.`
+			)
+		}
+		out[name] = new DbAtom(value as never)
 	}
 	return out
 }

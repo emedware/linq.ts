@@ -1,5 +1,6 @@
 import {
 	DbAtom,
+	DbCollection,
 	DbObject,
 	DbOperator,
 	type DbValue,
@@ -362,9 +363,13 @@ export function toKnexExpr(
 							}
 						: {
 								text: `${inner.text} LIKE ?`,
-								bindings: [...inner.bindings, (operands[1] as DbAtom<any>).value],
+								bindings: [...inner.bindings, (operands[1] as DbAtom<never>).value],
 							}
 			return whereMode ? cond : booleanCase(cond)
+		}
+
+		if (op === 'includes') {
+			return toKnexIncludes(operands as DbValue[], whereMode, scope)
 		}
 
 		throw new Error(`Unsupported expression for Knex: '${op}'`)
@@ -384,6 +389,61 @@ function likePattern(op: string, search: unknown): string {
 		return `%${search}`
 	}
 	return `%${search}%`
+}
+
+/**
+ * Lower bound collection membership to parameterized SQL with total boolean
+ * semantics (never SQL unknown): for scalar SQL `x` and non-null values `V`,
+ * `(x IS NOT NULL AND x IN (?, ...))`, ORed with `x IS NULL` when null is
+ * present; `x IS NULL` for null-only lists; constant false for empty lists.
+ * Each `x` occurrence preserves its expression bindings (joins, nested
+ * scalars); `!`/projection reuse the boolean marker path.
+ */
+function toKnexIncludes(operands: DbValue[], whereMode: boolean, scope?: KnexScope): SqlExpr {
+	if (operands.length !== 2 || !(operands[0] instanceof DbCollection)) {
+		throw new Error(
+			`Collection membership 'includes' requires a bound array/Set snapshot and exactly one scalar value expression.`
+		)
+	}
+	const needle = operands[1]
+	if (needle instanceof DbCollection || needle instanceof DbObject) {
+		throw new Error(
+			'Collection membership takes a scalar value expression; nested collections and object shapes are not supported.'
+		)
+	}
+	if (needle instanceof DbOperator && needle.operator.startsWith('__')) {
+		throw new Error(
+			`Collection membership takes a scalar value expression; group aggregate '${needle.operator}' is not supported here.`
+		)
+	}
+	const values = (operands[0] as DbCollection).snapshot()
+	const nonNull = values.filter((v) => v !== null)
+	const hasNull = values.length !== nonNull.length
+	// Empty membership is always false (no empty IN syntax).
+	if (values.length === 0) {
+		return { text: '(1 = 0)', bindings: [] }
+	}
+	const x = toKnexExpr(needle, whereMode, scope)
+	// Repeat `x` per branch: preserve its bindings each time it occurs.
+	const inList =
+		nonNull.length === 0
+			? null
+			: {
+					text: `(${x.text} IS NOT NULL AND ${x.text} IN (${nonNull.map(() => '?').join(', ')}))`,
+					bindings: [...x.bindings, ...x.bindings, ...nonNull],
+				}
+	const nullBranch = hasNull ? { text: `(${x.text} IS NULL)`, bindings: [...x.bindings] } : null
+	const cond: SqlExpr =
+		inList && nullBranch
+			? {
+					text: `(${inList.text} OR ${nullBranch.text})`,
+					bindings: [...inList.bindings, ...nullBranch.bindings],
+				}
+			: ((inList ?? nullBranch) as SqlExpr)
+	// `includes` SQL is already total: return the bare condition in both modes.
+	// `where` uses it directly; `select`/`orderBy` wrap once via `booleanCase`
+	// (see `toKnexSelect`), avoiding the double-CASE that collapses to false.
+	return cond
 }
 
 /** `select` of a boolean flag wraps it in the marker CASE so the value

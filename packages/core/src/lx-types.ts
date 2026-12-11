@@ -1,3 +1,7 @@
+// lx-types is type-only over `./bindings` for the binding value types.
+// Runtime snapshot helpers live in `./bindings` (parser-free entry); this
+// file must not import it at runtime.
+import type { CollectionElement, CollectionReceiverKind } from './bindings'
 import { mapObject } from './utils'
 
 /** A leaf literal in the expression IR (`number`, `string`, `boolean`, `null`). */
@@ -80,6 +84,34 @@ export class DbAtom<Entry extends LxAtom> extends DbValue {
 	}
 }
 
+/**
+ * A bound collection snapshot in the expression IR: a validated array or Set
+ * binding (`ids.includes(u.id)` / `ids.has(u.id)` receiver). Never a scalar
+ * `DbAtom`: membership receivers keep their array/Set identity through scope
+ * construction so composition can validate receiver, method, and arity.
+ */
+export class DbCollection extends DbValue {
+	/** Detached membership values (snapshot copy, never the caller's collection). */
+	readonly values: CollectionElement[]
+	constructor(
+		public readonly receiver: CollectionReceiverKind,
+		values: readonly CollectionElement[]
+	) {
+		super()
+		this.values = [...values] as CollectionElement[]
+	}
+	get type(): DbType {
+		// Collections only appear as membership receivers; the membership
+		// operation itself carries the boolean type. `null` marks the
+		// non-scalar position (never a scalar type, never an object shape).
+		return { kind: 'null' }
+	}
+	/** Fresh detached copy of the snapshot values (safe for evaluation/lowering). */
+	snapshot(): CollectionElement[] {
+		return [...this.values]
+	}
+}
+
 /** A column reference: `u.age` compiles to `DbVariable('age')` (scoped: `__outer.age`). */
 export class DbVariable extends DbValue {
 	public readonly type: DbType
@@ -143,6 +175,7 @@ export class DbOperator<Op extends string> extends DbValue {
 			case 'isNull':
 			case 'like':
 			case 'isNotNull':
+			case 'includes':
 				return {
 					kind: 'boolean',
 				}

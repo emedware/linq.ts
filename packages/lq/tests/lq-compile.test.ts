@@ -581,6 +581,42 @@ describe('lq-compile parity (emitted calls === runtime tag rows)', () => {
 			expect(compileSource(lqFile(body), 'f.ts'), body).to.deep.equal([])
 		}
 	})
+
+	it('inline collection literals compile and execute without bindings', async () => {
+		const users = [{ id: 1 }, { id: 2 }, { id: 3 }]
+		const body = 'from u in ${users} where [1, 3].includes(u.id) select u.id'
+		const code = compileBody(body)
+		expect(code).to.be.a('string')
+		expect(code).not.to.contain('.bind(')
+		const execute = new Function('__emit', 'users', `return (${code}).toArray()`)
+		expect(await execute({ ...lqEmitRead, from }, users)).to.deep.equal([1, 3])
+		expect(
+			await lq<number>`from u in ${users} where [1, 3].includes(u.id) select u.id`.toArray()
+		).to.deep.equal([1, 3])
+	})
+
+	it('collection placeholders compile and execute membership bind chains', async () => {
+		const users = [
+			{ id: 1, name: 'a' },
+			{ id: 2, name: 'b' },
+			{ id: 3, name: 'c' },
+		]
+		for (const [body, key, values, expected] of [
+			['from u in ${users} where ${ids}.includes(u.id) select u.name', 'ids', [1, 3], ['a', 'c']],
+			[
+				'from u in ${users} where ${tags}.has(u.name) select u.id',
+				'tags',
+				new Set(['a', 'c']),
+				[1, 3],
+			],
+		] as const) {
+			const code = compileBody(body)
+			expect(code).to.be.a('string')
+			expect(code).to.contain(`.bind({ ${key} })`)
+			const execute = new Function('__emit', 'users', key, `return (${code}).toArray()`)
+			expect(await execute({ ...lqEmitRead, from }, users, values)).to.deep.equal(expected)
+		}
+	})
 })
 
 describe('lq-build-plugin feature metadata (5.1)', () => {

@@ -2,7 +2,7 @@
 
 ## Before publish
 
-- add-idb-browser-dogfood - add-packed-consumer-release-checks - add-query-execution-parity - add-dual-path-consumer-guides
+- add-idb-browser-dogfood - add-packed-consumer-release-checks - add-query-execution-parity
 - google sheet dogfood finish & smooth
 
 ## Whenever
@@ -13,6 +13,7 @@
 - review EFlight
 - find a way to give whole predicates in placeholders ?
 - dates standardization
+- docs-site -> /data-stores/execution `## Unsupported expressions` is a roadmap generator
 
 ## Provider write support (RW follow-up)
 

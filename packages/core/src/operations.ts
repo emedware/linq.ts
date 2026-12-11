@@ -5,12 +5,28 @@
  * boolean (`&&`, `||`, `!`), arithmetic, string, math, and null/conditional
  * (`??`, `?:`, `isNull`, `like`, …).
  *
+ * Shared `includes` membership evaluation lives alongside (`DbOperator('includes',
+ * DbCollection, needle)`): null matches only an explicit null element, other
+ * values use `SameValueZero` (`Array.prototype.includes`) semantics.
+ *
  * @example
  * ```ts
  * DbOperation['startsWith']('Alice', 'Al') // true
  * DbOperation['+'](1, 2)                   // 3
  * ```
  */
+export function evalIncludesMembership(values: readonly unknown[], needle: unknown): boolean {
+	if (needle === null) return (values as unknown[]).includes(null)
+	if (needle === undefined) {
+		throw new Error('Collection membership takes a scalar value expression; got undefined.')
+	}
+	if (needle !== null && typeof needle === 'object') {
+		throw new Error(
+			'Collection membership takes a scalar value expression; nested collections and object shapes are not supported.'
+		)
+	}
+	return (values as unknown[]).includes(needle)
+}
 export const DbOperation = {
 	'='<Entry extends number | string | boolean>(...ops: Entry[]): boolean {
 		return ops.every((op, i) => i === 0 || op === ops[0])

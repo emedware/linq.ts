@@ -1,3 +1,4 @@
+import type { BindValue } from './bindings'
 import type {
 	AExecutor,
 	BaseWriteTarget,
@@ -205,10 +206,10 @@ export abstract class AQueryTable<Entry, Handle, Async extends boolean = true> e
 	 * returns a bound queryable view (reads only — write targets stay tables).
 	 */
 	bind(
-		values: Record<string, number | string | boolean | null | undefined>
+		values: Record<string, BindValue>
 	): Async extends true ? Queryable<Entry> : SyncQueryable<Entry> {
 		const q = this.queryable() as unknown as {
-			bind(v: Record<string, number | string | boolean | null | undefined>): unknown
+			bind(v: Record<string, BindValue>): unknown
 		}
 		return q.bind(values) as Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
 	}
