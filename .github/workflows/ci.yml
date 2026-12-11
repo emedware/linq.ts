@@ -13,13 +13,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
       - uses: pnpm/action-setup@v4
         with:
           version: 10.7.1
           run_install: false
       - name: Install workspace deps (frozen lockfile)
         run: pnpm install --frozen-lockfile
+      - name: Build packages (before checks that import dist)
+        run: pnpm build
       - name: Typecheck
         run: pnpm typecheck
       - name: Static checks (imports, fences, grammars, docs)
@@ -34,13 +36,11 @@ jobs:
         run: npx --yes playwright@1.49.1 install --only-shell chromium
       - name: IDB packed browser check (no Google credentials)
         run: |
-          export CHROME_PATH="$HOME/.cache/ms-playwright/chromium-1181/chrome-linux/chrome"
+          export CHROME_PATH="$HOME/.cache/ms-playwright/chromium-1243/chrome-linux64/chrome"
           if [ ! -x "$CHROME_PATH" ]; then echo "resolving CHROME_PATH via harness candidates"; unset CHROME_PATH; fi
           pnpm test:browser
         env:
           CI: 'true'
-      - name: Build packages
-        run: pnpm build
       - name: LQ sync fixture (packed tarballs + bundles + sizes + tests)
         run: sh fixtures/lq-sync/refresh.sh
         env:

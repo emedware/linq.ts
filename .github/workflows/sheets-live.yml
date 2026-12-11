@@ -19,7 +19,7 @@ jobs:
           ref: main # trusted ref only: never a PR-provided ref
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
       - uses: pnpm/action-setup@v4
         with:
           version: 10.7.1
