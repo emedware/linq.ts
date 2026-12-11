@@ -229,9 +229,11 @@ async function deleteRow() {
 }
 
 async function login() {
-	const gisStub = (window as any).__gisStub as { token?: string } | undefined
+	const gisStub = (window as any).__gisStub as
+		| { accounts?: { oauth2?: { initTokenClient?: unknown } } }
+		| undefined
 	const clientId =
-		gisStub?.token != null
+		typeof gisStub?.accounts?.oauth2?.initTokenClient === 'function'
 			? 'mocked-harness-client-id'
 			: ((import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() ?? '')
 	if (!clientId) {
