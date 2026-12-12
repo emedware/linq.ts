@@ -182,3 +182,23 @@ describe('packaged plugin precise ranges, hover, completion, delegation', () => 
 		})
 	})
 })
+
+describe('packaged plugin configuration', () => {
+	it('receives VS Code configuration at the module hook for an existing service', () => {
+		const factory = require(join(extensionDir, 'node_modules/lq-editors'))
+		const plugin = factory({ typescript: ts })
+		const fileName = '/query.ts'
+		const source = 'const q = linq`from u in ${users} where missing > 0 select u`'
+		const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest)
+		const service = plugin.create({
+			languageService: { getSemanticDiagnostics: () => [] },
+			languageServiceHost: { getScriptSnapshot: () => ts.ScriptSnapshot.fromString(source) },
+			project: { getLanguageService: () => ({ getProgram: () => ({ getSourceFile: () => sf }) }) },
+		})
+		expect(service.getSemanticDiagnostics(fileName)).to.have.length(0)
+		plugin.onConfigurationChanged({ tagName: 'linq' })
+		expect(service.getSemanticDiagnostics(fileName)).to.have.length(1)
+		plugin.onConfigurationChanged({ tagName: 'lq' })
+		expect(service.getSemanticDiagnostics(fileName)).to.have.length(0)
+	})
+})

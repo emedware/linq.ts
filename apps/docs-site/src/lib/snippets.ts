@@ -1217,15 +1217,16 @@ lq\`insert in \${targets} from e in \${source} where e.n % 2 === 0 select { n: e
 	},
 	'editors-vscode': {
 		lang: 'bash',
-		code: `# regenerate + verify the packed extension dir
-pnpm --filter @linq.ts/lq-editors emit:vscode
-pnpm check:grammars`,
+		code: `code --install-extension linq-ts.vscode-lq
+
+# in your project
+npm install @linq.ts/lq`,
 	},
 	'editors-tsplugin': {
 		lang: 'json',
 		code: `{
 	"compilerOptions": {
-		"plugins": [{ "name": "@linq.ts/lq-editors", "tagName": "lq" }]
+		"plugins": [{ "name": "lq-editors", "tagName": "lq" }]
 	}
 }`,
 	},

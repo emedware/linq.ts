@@ -25,6 +25,21 @@
 
 <Code snippet={codeHtml['lq-syntax']} />
 
+<h2 class="text-2xl font-bold mt-6">Edit LQ in VS Code</h2>
+<p class="py-4 opacity-80">
+	Install <a class="link" href="https://marketplace.visualstudio.com/items?itemName=linq-ts.vscode-lq">linq.ts — LQ DSL</a>
+	(<code>linq-ts.vscode-lq</code>) for highlighting, member completion, type hover, and
+	diagnostics inside TypeScript, TSX, and JavaScript templates. Completion follows nested
+	paths and clause-local bindings across joins, grouping, and continuations. Misspelled
+	members and definite comparison type mismatches are reported while you edit.
+</p>
+<p class="pb-4 opacity-80">
+	No separate language server or tsconfig plugin entry is needed for the default
+	<code>lq</code> tag. For another tag name, set <code>lq.tagName</code> in VS Code.
+	See <a class="link" href="/editors/vscode">editor setup and troubleshooting</a> for
+	installation steps, requirements, and supported features.
+</p>
+
 <h2 class="text-2xl font-bold mt-6">Receiver shorthand</h2>
 <p class="py-4 opacity-80">
 	<code>select u.&#123; ... &#125;</code> copies fields from one entity without repeating the range

@@ -142,7 +142,8 @@ writeFileSync(
 			displayName: 'linq.ts — LQ DSL',
 			description:
 				'Syntax highlighting, diagnostics, hover, and completion for linq.ts LQ queries in TypeScript and JavaScript.',
-			publisher: 'linq-ts',
+			publisher: 'emedware',
+			icon: 'images/icon.png',
 			version: LQ_VERSION,
 			private: true,
 			license: 'MIT',
@@ -186,6 +187,11 @@ writeFileSync(
 		2
 	)
 )
+// Listing content and artwork have source files outside the generated directory.
+for (const name of ['README.md', 'CHANGELOG.md', 'images/icon.png']) {
+	mkdirSync(dirname(join(outDir, name)), { recursive: true })
+	copyFileSync(join(root, 'vscode', name), join(outDir, name))
+}
 // MIT text lives at the repo root; the packed VSIX needs its own copy.
 copyFileSync(join(root, '..', '..', 'LICENSE.md'), join(outDir, 'LICENSE.md'))
 // biome-ignore lint/suspicious/noConsole: CLI script — stdout progress for the emitter.

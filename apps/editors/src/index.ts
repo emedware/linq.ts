@@ -279,7 +279,10 @@ function readScriptVersion(info: LqTsServerPluginInfo, fileName: string): string
 	}
 }
 
-export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['languageService'] {
+export function create(
+	info: LqTsServerPluginInfo,
+	getConfiguration?: () => LqTsServerPluginOptions | undefined
+): LqTsServerPluginInfo['languageService'] {
 	const caches = new LqEditorCaches()
 	let configuredTag: string | undefined = info.config?.tagName
 	const tsconfigTag = readTsconfigTag(info.project)
@@ -304,7 +307,7 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 		if (typeof source !== 'string' || source.length === 0) return prev
 		const version = readScriptVersion(info, fileName)
 		const freshTsconfig = readTsconfigTag(info.project) ?? tsconfigTag
-		const tag = resolveTag(freshTsconfig, configuredTag)
+		const tag = resolveTag(freshTsconfig, getConfiguration?.()?.tagName ?? configuredTag)
 		// Syntax LRU (optimise-lq-langserv 3.1): reuse completed discovery +
 		// syntax diagnostics for unchanged text/tag; per-template failures are
 		// isolated so one malformed neighbor never poisons the entry.
@@ -523,7 +526,7 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 				const source = readSourceText(info, fileName)
 				if (typeof source === 'string' && source.length > 0) {
 					const freshTsconfig = readTsconfigTag(info.project) ?? tsconfigTag
-					const tag = resolveTag(freshTsconfig, configuredTag)
+					const tag = resolveTag(freshTsconfig, getConfiguration?.()?.tagName ?? configuredTag)
 					const tpl = templateAt(source, position, tag)
 					if (tpl && !inQuotedAbs(source, position)) {
 						const bodyRel = position - tpl.bodyStart
@@ -607,7 +610,7 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 				const source = readSourceText(info, fileName)
 				if (typeof source === 'string' && source.length > 0) {
 					const freshTsconfig = readTsconfigTag(info.project) ?? tsconfigTag
-					const tag = resolveTag(freshTsconfig, configuredTag)
+					const tag = resolveTag(freshTsconfig, getConfiguration?.()?.tagName ?? configuredTag)
 					const tpl = templateAt(source, position, tag)
 					if (tpl && !inQuotedAbs(source, position)) {
 						const bodyRel = position - tpl.bodyStart
@@ -689,7 +692,7 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 				const source = readSourceText(info, fileName)
 				if (typeof source === 'string' && source.length > 0) {
 					const freshTsconfig = readTsconfigTag(info.project) ?? tsconfigTag
-					const tag = resolveTag(freshTsconfig, configuredTag)
+					const tag = resolveTag(freshTsconfig, getConfiguration?.()?.tagName ?? configuredTag)
 					const tpl = templateAt(source, position, tag)
 					if (tpl && !inQuotedAbs(source, position)) {
 						const bodyRel = position - tpl.bodyStart
@@ -757,7 +760,7 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 		const source = readSourceText(info, fileName)
 		if (typeof source !== 'string' || source.length === 0) return null
 		const freshTsconfig = readTsconfigTag(info.project) ?? tsconfigTag
-		const tag = resolveTag(freshTsconfig, configuredTag)
+		const tag = resolveTag(freshTsconfig, getConfiguration?.()?.tagName ?? configuredTag)
 		const tpl = templateAt(source, position, tag)
 		if (!tpl || inQuotedAbs(source, position)) return null
 		const bodyRel = position - tpl.bodyStart
@@ -907,7 +910,7 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 			const source = readSourceText(info, fileName)
 			if (typeof source !== 'string' || source.length === 0) return native
 			const freshTsconfig = readTsconfigTag(info.project) ?? tsconfigTag
-			const tag = resolveTag(freshTsconfig, configuredTag)
+			const tag = resolveTag(freshTsconfig, getConfiguration?.()?.tagName ?? configuredTag)
 			const tpl = templateAt(source, start, tag)
 			if (!tpl || inQuotedAbs(source, start)) return native
 			const program = info.project?.getLanguageService?.()?.getProgram?.()
@@ -966,7 +969,7 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 		const source = readSourceText(info, fileName)
 		if (typeof source !== 'string' || source.length === 0) return null
 		const freshTsconfig = readTsconfigTag(info.project) ?? tsconfigTag
-		const tag = resolveTag(freshTsconfig, configuredTag)
+		const tag = resolveTag(freshTsconfig, getConfiguration?.()?.tagName ?? configuredTag)
 		const tpl = templateAt(source, position, tag)
 		if (!tpl || inQuotedAbs(source, position)) return null
 		const bodyRel = position - tpl.bodyStart
@@ -1218,7 +1221,7 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 			const checker = program?.getTypeChecker?.()
 			if (!program || !checker) return null
 			const freshTsconfig = readTsconfigTag(info.project) ?? tsconfigTag
-			const tag = resolveTag(freshTsconfig, configuredTag)
+			const tag = resolveTag(freshTsconfig, getConfiguration?.()?.tagName ?? configuredTag)
 			return { program, checker, tag }
 		} catch {
 			return null
@@ -1673,8 +1676,21 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 	return proxy
 }
 
-function init(): { create: typeof create } {
-	return { create }
+function init(): {
+	create: typeof create
+	onConfigurationChanged(config: LqTsServerPluginOptions): void
+} {
+	// TS Server calls this module hook for configurePlugin requests. Read the
+	// latest value per request so existing and future projects both receive it.
+	let configuration: LqTsServerPluginOptions | undefined
+	return {
+		create: (info) => create(info, () => configuration),
+		onConfigurationChanged(config) {
+			configuration = {
+				tagName: typeof config?.tagName === 'string' ? config.tagName : DEFAULT_LQ_TAG,
+			}
+		},
+	}
 }
 
 /** Minimal structural view of a TS AST node (no `typescript` import needed). */

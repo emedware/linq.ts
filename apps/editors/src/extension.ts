@@ -302,7 +302,7 @@ export function computeSemanticTokens(
 	return { data }
 }
 
-export function activate(context: vscodeTypes.ExtensionContext): void {
+export async function activate(context: vscodeTypes.ExtensionContext): Promise<void> {
 	// Load the host API here so token helpers also run outside VSCode.
 	const vscode: typeof vscodeTypes = require('vscode')
 	const selector: vscodeTypes.DocumentSelector = [
@@ -311,7 +311,15 @@ export function activate(context: vscodeTypes.ExtensionContext): void {
 		{ language: 'javascript' },
 	]
 	const legend = new vscode.SemanticTokensLegend([...LQ_TOKEN_TYPES], [...LQ_TOKEN_MODIFIERS])
+	const changed = new vscode.EventEmitter<void>()
+	context.subscriptions.push(
+		changed,
+		vscode.workspace.onDidChangeConfiguration((event) => {
+			if (event.affectsConfiguration('lq.tagName')) changed.fire()
+		})
+	)
 	const provider: vscodeTypes.DocumentSemanticTokensProvider = {
+		onDidChangeSemanticTokens: changed.event,
 		provideDocumentSemanticTokens(
 			document: vscodeTypes.TextDocument
 		): vscodeTypes.ProviderResult<vscodeTypes.SemanticTokens> {
@@ -330,6 +338,30 @@ export function activate(context: vscodeTypes.ExtensionContext): void {
 	context.subscriptions.push(
 		vscode.languages.registerDocumentSemanticTokensProvider(selector, provider, legend)
 	)
+	await configureTypeScriptPlugin(vscode, context)
+}
+
+/** Forward startup and live settings through VS Code's supported TS plugin API. */
+export async function configureTypeScriptPlugin(
+	host: Pick<typeof vscodeTypes, 'extensions' | 'workspace'>,
+	context: Pick<vscodeTypes.ExtensionContext, 'subscriptions'>
+): Promise<void> {
+	const extension = host.extensions.getExtension('vscode.typescript-language-features')
+	if (!extension) return
+	const exports = await extension.activate()
+	const api = exports?.getAPI?.(0)
+	if (typeof api?.configurePlugin !== 'function') return
+	const configure = (): void => {
+		api.configurePlugin('lq-editors', {
+			tagName: getConfiguredTag((key) => host.workspace.getConfiguration().get<string>(key)),
+		})
+	}
+	context.subscriptions.push(
+		host.workspace.onDidChangeConfiguration((event) => {
+			if (event.affectsConfiguration('lq.tagName')) configure()
+		})
+	)
+	configure()
 }
 
 export function getConfiguredTag(getConfiguration?: (key: string) => string | undefined): string {

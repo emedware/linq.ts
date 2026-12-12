@@ -68,7 +68,7 @@ for (const [field, expected] of Object.entries({
 	displayName: 'linq.ts — LQ DSL',
 	description:
 		'Syntax highlighting, diagnostics, hover, and completion for linq.ts LQ queries in TypeScript and JavaScript.',
-	publisher: 'linq-ts',
+	publisher: 'emedware',
 })) {
 	if (manifest?.[field] !== expected)
 		fail(`stale editor vscode-lq artifact (${field}) — run emit:vscode in apps/editors`)
@@ -77,6 +77,16 @@ if (manifest?.engines?.vscode !== '^1.85.0')
 	fail('stale editor vscode-lq artifact (engines.vscode) — run emit:vscode in apps/editors')
 if (JSON.stringify(manifest?.categories) !== JSON.stringify(['Programming Languages']))
 	fail('stale editor vscode-lq artifact (categories) — run emit:vscode in apps/editors')
+if (manifest?.icon !== 'images/icon.png')
+	fail('stale editor vscode-lq artifact (icon) — run emit:vscode in apps/editors')
+for (const name of ['README.md', 'CHANGELOG.md', 'images/icon.png']) {
+	if (
+		!existsSync(join(outDir, name)) ||
+		!readFileSync(join(root, 'vscode', name)).equals(readFileSync(join(outDir, name)))
+	) {
+		fail(`stale editor vscode-lq artifact (${name}) — run emit:vscode in apps/editors`)
+	}
+}
 const contributes = manifest?.contributes ?? {}
 if (manifest.languages !== undefined || contributes.languages !== undefined) {
 	fail(

@@ -1,4 +1,14 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/emedware/linq.ts/master/apps/docs-site/assets/favicon.svg" width="96" height="96" alt="linq.ts logo" />
+</p>
+
 # linq.ts
+
+[![npm version](https://img.shields.io/npm/v/@linq.ts/core.svg)](https://www.npmjs.com/package/@linq.ts/core)
+[![npm downloads](https://img.shields.io/npm/dm/@linq.ts/core.svg)](https://www.npmjs.com/package/@linq.ts/core)
+[![Support on Ko-fi](https://img.shields.io/badge/Support-Ko--fi-ff5e5b?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/emedware)
+
+> 📚 [Documentation](https://linq-ts.emedware.dev/)
 
 C# LINQ-style queries in TypeScript — one composable API over in-memory rows and SQL.
 

@@ -68,6 +68,8 @@
 			<h2 class="card-title">LQ comprehension</h2>
 			<p class="opacity-70 text-sm">
 				Sugared comprehension syntax, compiled to the same fluent calls — no second execution path.
+				The <a class="link" href="/editors/vscode">VS Code extension</a> adds highlighting,
+				member completion, type hover, and diagnostics.
 			</p>
 			<div class="card-actions justify-end">
 				<a href="/playground" class="btn btn-sm">LQ</a>
