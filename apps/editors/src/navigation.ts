@@ -108,6 +108,7 @@ function locateBindingDeclaration(
 }
 
 export function collectBindings(analysis: LqTemplateAnalysis): LqBinding[] {
+	void bodyStartOf
 	const out: LqBinding[] = []
 	for (let i = 0; i < analysis.visibleVars.length; i++) {
 		const name = analysis.visibleVars[i]
@@ -189,6 +190,48 @@ export function canonicalPropertyIdentity(
 }
 function bodyStartOf(_analysis: LqTemplateAnalysis, binding: LqBinding): number {
 	return binding.declaration ? binding.declaration.start : -1
+}
+
+/**
+ * Scope-graph-aware reference collection (superset of collectReferences).
+ *
+ * Thin adapter: reuses the legacy collector for token spans/roles, then
+ * rekeys var-use `bindingId`s through declaration-span identity so reused
+ * names across `into` continuations resolve to the active declaration.
+ * Non-var roles keep legacy ids (property rename owns member identity via
+ * canonical keys, not binding ids).
+ */
+export function collectScopedReferences(
+	analysis: LqTemplateAnalysis,
+	graph: { bindings: { name: string; id: string; declStart: number }[] } | null,
+	options?: {
+		bindings?: LqBinding[] | undefined
+		identityFor?: ((rangeVar: string, member: string) => string | null) | undefined
+	}
+): LqReference[] {
+	// Pass the scoped bindings through so token spans keep the scoped ids;
+	// legacy `kind:name` ids would collapse reused names back together.
+	const refs = collectReferences(analysis, options)
+	if (!graph) return refs
+	// For each reused name, the graph holds declarations in clause order;
+	// a var-use belongs to the latest declaration at/before its span.
+	const declsByName = new Map<string, { id: string; declStart: number }[]>()
+	for (const b of graph.bindings) {
+		const list = declsByName.get(b.name) ?? []
+		list.push({ id: b.id, declStart: b.declStart })
+		declsByName.set(b.name, list)
+	}
+	for (const list of declsByName.values()) list.sort((a, b2) => a.declStart - b2.declStart)
+	return refs.map((r) => {
+		if (r.role !== 'var-use' || !r.rangeVar) return r
+		const list = declsByName.get(r.rangeVar)
+		if (!list || list.length < 2) return r
+		let owner = list[0]
+		for (const d of list) {
+			if (d.declStart <= r.start) owner = d
+		}
+		return { ...r, bindingId: owner.id }
+	})
 }
 
 function inSpans(spans: { start: number; end: number }[], offset: number): boolean {

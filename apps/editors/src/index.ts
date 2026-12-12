@@ -21,8 +21,16 @@
  * defaulting to `"lq"`.
  */
 import { findLqTemplates, validateSource, validateSourceWithRanges } from '@linq.ts/lq/plugin'
+import { bindingAtOffset, enrichScopeGraph, scopeGraphBindings } from './analysis/enrich'
+import { buildScopeGraph } from './analysis/scopes'
+import { createTsAdapter } from './analysis/tsAdapter'
 import { countPhase, LqEditorCaches } from './cache'
-import { canonicalPropertyIdentity, collectBindings, collectReferences } from './navigation'
+import {
+	canonicalPropertyIdentity,
+	collectBindings,
+	collectReferences,
+	collectScopedReferences,
+} from './navigation'
 import { buildProjectQueryIndex, collectPropertyRenameEdits } from './projectIndex'
 import {
 	analyzeTemplate,
@@ -33,6 +41,7 @@ import {
 	type ElementResolver,
 	findHoverTarget,
 	findMemberContext,
+	type RichTypeResolver,
 } from './typecheck'
 
 /** Test-injected phase counters (optimise-lq-langserv 1.2): default requests record nothing. */
@@ -358,9 +367,10 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 						const body = source.slice(bodyStart, t.end - 1)
 						const resolve = makeTemplateResolver(program, fileName, body, bodyStart, requestMembers)
 						// Write templates bind their target / insertion-source
-						// variables; read templates use the single-from path.
-						// Dynamic sources stay runtime-authoritative: an unresolvable
-						// placeholder degrades to the syntax-only ranges above.
+						// variables; read templates use the shared structured
+						// analysis with the rich TS adapter (design §Shared
+						// consumers). Legacy flat analysis SHALL NOT run
+						// first for reads.
 						const write = checkWriteTemplate(body, resolve)
 						if (write !== null) {
 							for (const d of write) {
@@ -372,7 +382,14 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 							}
 							continue
 						}
-						for (const d of checkSingleFromTemplate(body, resolve)) {
+						const rich: RichTypeResolver = (i: number) => {
+							try {
+								return createTsAdapter(program as never, fileName, body, bodyStart).elementHandle(i)
+							} catch {
+								return null
+							}
+						}
+						for (const d of checkSingleFromTemplate(body, resolve, rich)) {
 							ranges.push({
 								start: bodyStart + d.start,
 								end: bodyStart + d.end,
@@ -517,7 +534,22 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 								const program = info.project?.getLanguageService?.()?.getProgram?.()
 								if (program) {
 									const resolve = makeTemplateResolver(program, fileName, tpl.body, tpl.bodyStart)
-									const tgt = findHoverTarget(tpl.body, bodyRel, resolve)
+									// Structured-first reads: the shared rich
+									// adapter supplies structured types (nested
+									// paths included). Writes keep legacy.
+									const rich: RichTypeResolver = (i: number) => {
+										try {
+											return createTsAdapter(
+												program as never,
+												fileName,
+												tpl.body,
+												tpl.bodyStart
+											).elementHandle(i)
+										} catch {
+											return null
+										}
+									}
+									const tgt = findHoverTarget(tpl.body, bodyRel, resolve, rich)
 									if (tgt) {
 										const bound = tgt.analysis.resolveVar(tgt.rangeVar)
 										const disp = bound
@@ -527,10 +559,15 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 													tgt.rangeVar
 												)
 											: 'unknown'
-										const label =
+										const fullPath = (tgt as { fullPath?: string[] }).fullPath
+										const pathLabel =
 											tgt.kind === 'member'
-												? `${tgt.rangeVar}.${tgt.member}: ${disp}`
-												: `${tgt.rangeVar}: ${disp}`
+												? fullPath && fullPath.length > 0
+													? `${tgt.rangeVar}.${fullPath.join('.')}`
+													: `${tgt.rangeVar}.${tgt.member}`
+												: tgt.rangeVar
+										const typeText = (tgt as { hoverType?: string }).hoverType ?? disp
+										const label = `${pathLabel}: ${typeText}`
 										return {
 											kind: 'var',
 											kindModifiers: '',
@@ -579,8 +616,36 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 								const program = info.project?.getLanguageService?.()?.getProgram?.()
 								if (program) {
 									const resolve = makeTemplateResolver(program, fileName, tpl.body, tpl.bodyStart)
-									const ctx = findMemberContext(tpl.body, bodyRel, resolve)
+									const rich: RichTypeResolver = (i: number) => {
+										try {
+											return createTsAdapter(
+												program as never,
+												fileName,
+												tpl.body,
+												tpl.bodyStart
+											).elementHandle(i)
+										} catch {
+											return null
+										}
+									}
+									const ctx = findMemberContext(tpl.body, bodyRel, resolve, rich)
 									if (ctx) {
+										const names = (ctx as { structuredNames?: string[] }).structuredNames ?? null
+										if (names) {
+											const entries: LqCompletionEntryLike[] = names
+												.filter((m) => m.startsWith(ctx.partial))
+												.map((m) => ({
+													name: m,
+													kind: 'property',
+													kindModifiers: '',
+													sortText: '0',
+													replacementSpan: {
+														start: tpl.bodyStart + ctx.replacementStart,
+														length: Math.max(0, ctx.replacementEnd - ctx.replacementStart),
+													},
+												}))
+											return { entries }
+										}
 										const bound = ctx.analysis.resolveVar(ctx.rangeVar)
 										if (bound) {
 											const entries: LqCompletionEntryLike[] = [...bound.props.keys()]
@@ -633,7 +698,19 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 								const program = info.project?.getLanguageService?.()?.getProgram?.()
 								if (program) {
 									const resolve = makeTemplateResolver(program, fileName, tpl.body, tpl.bodyStart)
-									const ctx = findMemberContext(tpl.body, bodyRel, resolve)
+									const rich: RichTypeResolver = (i: number) => {
+										try {
+											return createTsAdapter(
+												program as never,
+												fileName,
+												tpl.body,
+												tpl.bodyStart
+											).elementHandle(i)
+										} catch {
+											return null
+										}
+									}
+									const ctx = findMemberContext(tpl.body, bodyRel, resolve, rich)
 									if (ctx) {
 										const bound = ctx.analysis.resolveVar(ctx.rangeVar)
 										const typeText = bound?.props.get(entryName)
@@ -696,9 +773,67 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 				for (const [k, v] of r) out.set(k, v.typeString)
 				return out
 			}
-			const tgt = findHoverTarget(tpl.body, bodyRel, resolve)
+			const rich: RichTypeResolver = (i: number) => {
+				try {
+					return createTsAdapter(program as never, fileName, tpl.body, tpl.bodyStart).elementHandle(
+						i
+					)
+				} catch {
+					return null
+				}
+			}
+			const tgt = findHoverTarget(tpl.body, bodyRel, resolve, rich)
 			if (!tgt) return null
 			if (tgt.kind === 'var') {
+				// Clause-local identity (3.3): reused names across a continuation
+				// reset resolve to the continuation declaration nearest-before the
+				// use, never the earlier binding. The scope graph is the
+				// identity source; the legacy binding list is only a fallback.
+				try {
+					const richFn: (i: number) => import('./analysis/types').LqTypeHandle | null = (
+						i: number
+					) => {
+						try {
+							return createTsAdapter(
+								program as never,
+								fileName,
+								tpl.body,
+								tpl.bodyStart
+							).elementHandle(i)
+						} catch {
+							return null
+						}
+					}
+					const graph = buildScopeGraph(tpl.body, richFn)
+					if (graph) {
+						try {
+							enrichScopeGraph(graph)
+						} catch {
+							/* raw graph stands */
+						}
+						const scoped = bindingAtOffset(graph, bodyRel, tgt.rangeVar)
+						if (scoped) {
+							const start = tpl.bodyStart + scoped.declStart
+							return {
+								definitions: [
+									{
+										fileName,
+										textSpan: {
+											start,
+											length: Math.max(1, scoped.declEnd - scoped.declStart),
+										},
+									},
+								],
+								textSpan: {
+									start: tpl.bodyStart + tgt.start,
+									length: Math.max(1, tgt.end - tgt.start),
+								},
+							}
+						}
+					}
+				} catch {
+					/* legacy fallback below */
+				}
 				const found = collectBindings(tgt.analysis).find((x) => x.name === tgt.rangeVar)
 				const decl = found?.declaration
 				if (!decl) return null
@@ -849,8 +984,51 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 			}
 			const analysis = analyzeTemplate(tpl.body, resolve)
 			if (!analysis) return null
-			const bindings = collectBindings(analysis)
-			const refs = collectReferences(analysis, { bindings })
+			// Clause-local rename (scope-graph identities): the scope graph
+			// carries declaration-span ids, so reused names across `into`
+			// continuations resolve to the declaration active at the cursor.
+			// `collectScopedReferences` rekeys var-use ids through that graph;
+			// the legacy fallback below keeps single-scope behavior.
+			let graph: ReturnType<typeof buildScopeGraph> = null
+			try {
+				const richFn = (i: number) => {
+					try {
+						return createTsAdapter(
+							program as never,
+							fileName,
+							tpl.body,
+							tpl.bodyStart
+						).elementHandle(i)
+					} catch {
+						return null
+					}
+				}
+				graph = buildScopeGraph(tpl.body, richFn)
+				if (graph) {
+					try {
+						enrichScopeGraph(graph)
+					} catch {
+						/* raw graph stands */
+					}
+				}
+			} catch {
+				graph = null
+			}
+			const scopedBindings = graph
+				? scopeGraphBindings(graph).map((b) => ({
+						id: b.id,
+						name: b.name,
+						kind: 'read' as const,
+						declaration: { start: b.declStart, end: b.declEnd, clauseIndex: b.clauseIndex },
+					}))
+				: collectBindings(analysis)
+			const refs = collectScopedReferences(analysis, graph ? { bindings: graph.bindings } : null, {
+				bindings: scopedBindings,
+			})
+			// Resolve the binding active at the cursor: a var-use belongs to
+			// the latest declaration at/before its span; a declaration hit
+			// resolves by position (continuation resets give reused names
+			// distinct declaration spans, so no var-use filtering games).
 			// Find the binding under the cursor. A cursor on a member PROPERTY
 			// token belongs to property rename, not local binding rename:
 			// decline here so the property bridge takes over. (Member BASES
@@ -862,18 +1040,32 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 					(r.role === 'direct-member' || r.role === 'receiver-shorthand')
 			)
 			if (memberHit) return null
-			const atCursor = refs.filter(
-				(r) => bodyRel >= r.start && bodyRel < r.end && r.role === 'var-use'
-			)
-			const hit = atCursor.find((r) => r.role === 'var-use') ?? undefined
-			// Also accept the head declaration itself.
-			const declHit = !hit
-				? bindings.find(
-						(b) => b.declaration && bodyRel >= b.declaration.start && bodyRel < b.declaration.end
-					)
+			const hit = refs.find((r) => bodyRel >= r.start && bodyRel < r.end && r.role === 'var-use')
+			const cursorDecl = !hit
+				? scopedBindings.find((b) => {
+						const d = b as unknown as {
+							declStart?: number
+							declEnd?: number
+							declaration?: { start: number; end: number }
+						}
+						const s = d.declaration?.start ?? d.declStart
+						const e = d.declaration?.end ?? d.declEnd
+						return typeof s === 'number' && typeof e === 'number' && bodyRel >= s && bodyRel < e
+					})
 				: null
-			const binding = hit ? bindings.find((b) => b.id === hit.bindingId) : (declHit ?? null)
+			// Cursor on the declaration token itself reports that binding;
+			// otherwise the var-use hit owns the scope. Legacy
+			// `collectBindings` shapes have no declStart; fall back to the
+			// declaration-span lookup above (null when unavailable).
+			const activeBinding = (() => {
+				if (hit) return scopedBindings.find((b) => b.id === hit.bindingId) ?? null
+				if (cursorDecl) return cursorDecl
+				return null
+			})()
+			const binding = activeBinding
 			if (!binding) return null
+			// Scope isolation: for reused names only refs owned by the active
+			// binding id rename; the other declaration and its uses stay put.
 			// Ambiguous/unsupported: decline with a reason (unsupported scopes
 			// already return null analysis; unknown sources degrade above).
 			const boundRefs = refs.filter(

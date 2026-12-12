@@ -26,10 +26,12 @@ try {
 			expired.map(({ sheetId }) => ({ deleteSheet: { sheetId } }))
 		)
 	}
+	// biome-ignore lint/suspicious/noConsole: cleanup CLI -- stdout summary.
 	console.log(
 		`sheets-cleanup: ${dry ? 'would delete' : 'deleted'} ${expired.length} expired owned worksheet(s)`
 	)
 } catch (error) {
+	// biome-ignore lint/suspicious/noConsole: cleanup CLI -- stderr failure.
 	console.error(liveFailureSummary('cleanup', error))
 	process.exitCode = 1
 }

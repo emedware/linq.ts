@@ -29,8 +29,8 @@ function hostFor(files: Record<string, string>): ts.LanguageServiceHost {
 		fileExists: (f) => files[f] !== undefined || ts.sys.fileExists(f),
 		readFile: (f) => files[f] ?? ts.sys.readFile(f),
 		readDirectory: ts.sys.readDirectory,
-		directoryExists: ts.directoryExists,
-		getDirectories: ts.getDirectories,
+		directoryExists: ts.sys.directoryExists,
+		getDirectories: ts.sys.getDirectories,
 	}
 }
 function serviceFor(src: string) {

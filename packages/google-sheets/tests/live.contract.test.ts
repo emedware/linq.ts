@@ -74,6 +74,7 @@ describe('sheets live contract (opt-in)', () => {
 				else parts.push('teardown ok')
 				expect.fail(parts.join(' | '))
 			}
+			// biome-ignore lint/suspicious/noConsole: live contract -- stdout progress.
 			console.log(
 				`[live:${scenario.stage}] passed (live) run=${runId} sheet=${sheetId} requests=${requests}`
 			)

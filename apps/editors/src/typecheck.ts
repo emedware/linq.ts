@@ -32,6 +32,12 @@ import {
 	splitUpdateDeleteHeadFragment,
 } from '@linq.ts/lq/plugin'
 import { parse } from 'acorn'
+import { OPAQUE_PLACEHOLDER, structuredDiagnostics } from './analysis/diagnostics'
+import { enrichScopeGraph } from './analysis/enrich'
+import { analyzeQuery } from './analysis/index'
+import { buildScopeGraph } from './analysis/scopes'
+import type { LqTypeHandle } from './analysis/types'
+import { collectionType, objectTypeHandles, scalarType } from './analysis/types'
 
 export interface LqTypeDiagnostic {
 	/** Original-body (source-level `${...}`) offsets. */
@@ -297,15 +303,15 @@ function checkFragment(
 		span: FragmentTokenSpan | null
 		comparison: { start: number; end: number } | null
 	}[] = []
-	// Value-position placeholders lower to `0` (opaque + skipped): `!= 0`
-	// keeps the comparison parseable without flagging the placeholder.
+	// Value-position placeholders lower to the opaque identifier (opaque +
+	// skipped): keeps the comparison parseable without inferring `number`.
 	const NUL = String.fromCharCode(0)
 	// Receiver shorthand (`u.{ id, ... }`) is not a JS expression: expand it
 	// to the ordinary object form first so unknown members (`u.nam`) report
 	// exactly as they do for `select { nam: u.nam }`. Malformed bodies stay
 	// unexpanded and fail the parse below silently, as before.
 	const selectFrag = expandReceiverSelect(fragment, rangeVar)
-	const lowered = selectFrag.replace(new RegExp(`${NUL}\\d+${NUL}`, 'g'), '0')
+	const lowered = selectFrag.replace(new RegExp(`${NUL}\\d+${NUL}`, 'g'), OPAQUE_PLACEHOLDER)
 	let ast: unknown
 	try {
 		ast = parse(`(${lowered})`, { ecmaVersion: 2020 })
@@ -324,7 +330,9 @@ function checkFragment(
 	])
 	const failUnknown = (name: string): string =>
 		`lq: clause ${clauseIndex} (${kind}) unknown range variable '${name}' (visible: ${rangeVar}) \u2014 check the spelling (join/group/let/second-from/into introduce new range variables): \`${fragment.trim()}\``
-	const literalKind = (node: { type?: string; value?: unknown }): string | null => {
+	const literalKind = (node: { type?: string; name?: string; value?: unknown }): string | null => {
+		// Opaque placeholders are not literals: skip them so they stay silent.
+		if (node?.type === 'Identifier' && node.name === OPAQUE_PLACEHOLDER) return null
 		if (node?.type !== 'Literal') return null
 		const v = (node as { value?: unknown }).value
 		if (typeof v === 'string') return 'string'
@@ -334,7 +342,15 @@ function checkFragment(
 		return null
 	}
 	const memberType = (node: unknown): string | null => {
-		const n = node as { type?: string; object?: unknown; property?: unknown; computed?: boolean }
+		const n = node as {
+			type?: string
+			name?: string
+			object?: unknown
+			property?: unknown
+			computed?: boolean
+		}
+		// Opaque placeholders never contribute a member type.
+		if (n?.type === 'Identifier' && n.name === OPAQUE_PLACEHOLDER) return null
 		if (n?.type !== 'MemberExpression' || n.computed === true) return null
 		if (memberBase({ object: n.object }) !== rangeVar) return null
 		const prop = memberProp({ property: n.property, computed: n.computed })
@@ -425,7 +441,7 @@ function checkFragmentPair(
 		comparison: { start: number; end: number } | null
 	}[] = []
 	const NUL = String.fromCharCode(0)
-	const lowered = fragment.replace(new RegExp(`${NUL}\\d+${NUL}`, 'g'), '0')
+	const lowered = fragment.replace(new RegExp(`${NUL}\\d+${NUL}`, 'g'), OPAQUE_PLACEHOLDER)
 	let ast: unknown
 	try {
 		ast = parse(`(${lowered})`, { ecmaVersion: 2020 })
@@ -485,6 +501,8 @@ function checkFragmentPair(
 			const name = (n as { name?: unknown }).name
 			if (
 				typeof name === 'string' &&
+				// The opaque placeholder is not a user identifier: never report it.
+				name !== OPAQUE_PLACEHOLDER &&
 				!visible.includes(name) &&
 				!JS_GLOBALS.has(name) &&
 				!(name in Math) &&
@@ -648,14 +666,95 @@ function selectOutputKeys(fragment: string): string[] {
 	return out
 }
 
+/** Rich structured resolver: placeholder index to host-neutral handle. */
+export type RichTypeResolver = (placeholderIndex: number) => LqTypeHandle | null
+
 export function checkSingleFromTemplate(
 	body: string,
-	resolve: ElementResolver
+	resolve: ElementResolver,
+	rich?: RichTypeResolver
 ): LqTypeDiagnostic[] {
-	const plan = analyzeSingleFrom(body)
-	if (!plan) return []
-	const props = resolve(plan.sourceIndex)
-	if (!props) return []
+	// Structured-first for reads (design 3.1): the shared scope/type
+	// analysis is the single source for read feedback. Legacy flat analysis
+	// SHALL NOT run first — a non-null legacy result can be incomplete while
+	// appearing authoritative. Write templates keep the legacy write path
+	// (scope graphs are read-only in this change).
+	const useRich = rich ?? handlesForResolver(resolve)
+	let graph: ReturnType<typeof buildScopeGraph> = null
+	try {
+		graph = buildScopeGraph(body, useRich)
+	} catch {
+		graph = null
+	}
+	// Enrich inferred bindings (let aliases, projections, grouping
+	// keys/elements) BEFORE diagnostics so member checking sees inferred
+	// types. Enrichment never blocks: failures keep the raw graph.
+	if (graph) {
+		try {
+			enrichScopeGraph(graph)
+		} catch {
+			/* raw graph stands */
+		}
+	}
+	if (!graph) {
+		// Legacy contract: unknown-source and out-of-scope shapes return []
+		// (not null) from the read path; write templates never reach here.
+		try {
+			const plan = analyzeSingleFrom(body)
+			if (!plan) return []
+			const props = resolve(plan.sourceIndex)
+			if (!props) return []
+			return checkSingleFromInner(body, plan, props)
+		} catch {
+			return []
+		}
+	}
+	// Unresolvable first source (no known binding) degrades to syntax-only,
+	// preserving the legacy unknown-source contract.
+	if (graph.bindings.length > 0 && graph.bindings.every((b) => b.type.isUnknown())) return []
+	// Flat display-string fixtures only model single-from reads with scalar
+	// displays: multi-clause queries against them cannot resolve member paths
+	// (all unknown). Fall back to the legacy single-source check for that
+	// plan, else stay silent (preserves the old out-of-scope gate).
+	const kinds = graph.clauses.map((c) => c.kind)
+	const multi =
+		kinds.filter((k) => k === 'from').length > 1 ||
+		kinds.includes('join') ||
+		kinds.includes('group')
+	if (multi && !rich) {
+		const plan = analyzeSingleFrom(body)
+		if (!plan) return []
+		const props = resolve(plan.sourceIndex)
+		if (!props) return []
+		return checkSingleFromInner(body, plan, props)
+	}
+	return structuredDiagnostics(body, graph).map((d) => ({
+		start: d.start,
+		end: d.end,
+		message: d.message,
+		clauseIndex: d.clauseIndex,
+		kind: d.kind,
+	}))
+}
+
+function handlesForResolver(resolve: ElementResolver): (i: number) => LqTypeHandle | null {
+	return (i: number) => {
+		const m = resolve(i)
+		if (!m) return null
+		// Display strings are display-only: scalar leaves only — never parse
+		// them to recover nested structure. Nested paths through these
+		// properties resolve to unknown (never reported as missing).
+		const entries = new Map<string, { type: LqTypeHandle }>()
+		for (const [k, v] of m) entries.set(k, { type: scalarType(v) })
+		return collectionType(objectTypeHandles(entries))
+	}
+}
+
+function checkSingleFromInner(
+	body: string,
+	plan: { rangeVar: string; sourceIndex: number; fragments: Fragment[] },
+	props: ElementProps
+): LqTypeDiagnostic[] {
 	const out: LqTypeDiagnostic[] = []
 	const map = mapMarkedToSource(body)
 	let parsed: {
@@ -1013,6 +1112,8 @@ export interface LqHoverTarget {
 	/** Clause the token is in. */
 	clauseIndex: number
 	kind2: string
+	/** Full dotted path for nested members (`address.city`). */
+	fullPath?: string[] | undefined
 }
 
 function isIdentChar(ch: string): boolean {
@@ -1022,13 +1123,22 @@ function isIdentChar(ch: string): boolean {
 /**
  * Recover the cursor-local member context for `u.` / `u.na` (4.1).
  *
- * Does not require a fully parsed expression: scans the marked-body line
- * for the identifier + dot + partial-member shape at `cursorMarked` and
- * validates the surrounding scope structure via the shared analysis.
- * Returns null for unsupported scopes, unresolvable sources, quoted
- * literals, interpolations, or deeper member chains (`u.a.b`).
+ * Structured-first (reads): nested paths and new scopes resolve through the
+ * shared scope/type analysis. Legacy single-from handles writes only (scope
+ * graphs are read-only in this change).
  */
 export function findMemberContext(
+	body: string,
+	cursorBody: number,
+	resolve: ElementResolver,
+	rich?: RichTypeResolver
+): (LqMemberContext & { analysis: LqTemplateAnalysis; structuredNames?: string[] }) | null {
+	const structured = findMemberContextStructured(body, cursorBody, resolve, rich)
+	if (structured) return structured
+	return findMemberContextLegacy(body, cursorBody, resolve)
+}
+
+function findMemberContextLegacy(
 	body: string,
 	cursorBody: number,
 	resolve: ElementResolver
@@ -1102,11 +1212,20 @@ export function findMemberContext(
 /**
  * Find a direct range-var or member hover target at an original-body offset.
  *
- * Returns the token span for `u` (var) or `u.age` (member, span covers the
- * member token `age`). Declines interpolations, quoted literals,
- * unsupported scopes, and deeper chains (`u.a.b` highlights nothing LQ).
+ * Structured-first (reads); legacy handles writes only.
  */
 export function findHoverTarget(
+	body: string,
+	cursorBody: number,
+	resolve: ElementResolver,
+	rich?: RichTypeResolver
+): (LqHoverTarget & { analysis: LqTemplateAnalysis; hoverType?: string }) | null {
+	const structured = findHoverTargetStructured(body, cursorBody, resolve, rich)
+	if (structured) return structured
+	return findHoverTargetLegacy(body, cursorBody, resolve)
+}
+
+function findHoverTargetLegacy(
 	body: string,
 	cursorBody: number,
 	resolve: ElementResolver
@@ -1244,4 +1363,218 @@ function inQuotedLiteral(body: string, offset: number): boolean {
 	if (quote !== null) return true
 	const at = body[offset]
 	return at === '"' || at === "'"
+}
+function structuredAnalysisFor(
+	body: string,
+	resolve: ElementResolver,
+	rich?: RichTypeResolver
+): { q: ReturnType<typeof analyzeQuery>; adapted: LqTemplateAnalysis } | null {
+	try {
+		const useRich = rich ?? handlesForResolver(resolve)
+		let graph: ReturnType<typeof buildScopeGraph> = null
+		try {
+			graph = buildScopeGraph(body, useRich)
+		} catch {
+			graph = null
+		}
+		if (!graph) return null
+		try {
+			enrichScopeGraph(graph)
+		} catch {
+			/* raw graph stands */
+		}
+		const q = analyzeQuery(body, useRich)
+		// analyzeQuery re-enriches internally; prefer its graph when present.
+		const g = q?.graph ?? graph
+		if (!g) return null
+		const clauses = g.clauses.map((c) => {
+			const map = mapMarkedToSource(body)
+			let span: ClauseSpan = { start: 0, end: 0 }
+			let fs = 0
+			let fe = 0
+			try {
+				const p = parseLqBody(map.marked, 64)
+				const hit = p.clauses.find((x) => x.index === c.clauseIndex)
+				if (hit) {
+					span = hit.span ?? span
+					fs = hit.fragmentStart ?? fs
+					fe = hit.fragmentEnd ?? fe
+				}
+			} catch {
+				/* keep */
+			}
+			return { index: c.clauseIndex, kind: c.kind, span, fragmentStart: fs, fragmentEnd: fe }
+		})
+		const visible = new Set<string>()
+		for (const c of g.clauses) for (const b of c.before) visible.add(b.name)
+		for (const c of g.clauses) for (const b of c.after) visible.add(b.name)
+		const adapted: LqTemplateAnalysis = {
+			kind: 'read',
+			visibleVars: [...visible],
+			clauses,
+			interpolations: interpolationSpans(body),
+			resolveVar: (name: string) => {
+				const b = g.bindings.find((x) => x.name === name)
+				if (!b) return null
+				if (b.type.kind === 'object') {
+					// Lazy props (optimise-lq-langserv 2.3): keys() enumerates
+					// names without rendering; get() materializes the single
+					// requested member's display on access.
+					const m = new Map<string, string>()
+					for (const mn of b.type.memberNames()) m.set(mn, 'unknown')
+					const origGet = m.get.bind(m)
+					m.get = (k: string): string | undefined => {
+						if (!m.has(k)) return undefined
+						try {
+							const d = b.type.lookupMember(k)
+							if (d) {
+								const rendered = d.type.display
+								origGet(k) // keep map shape; value refresh below
+								m.set(k, rendered)
+								return rendered
+							}
+						} catch {
+							/* placeholder stands */
+						}
+						return origGet(k)
+					}
+					return { props: m, typeString: b.type.display }
+				}
+				return { props: new Map(), typeString: b.type.display }
+			},
+			marked: g.marked,
+			body,
+		}
+		return { q: q ?? analyzeQuery(body, useRich), adapted }
+	} catch {
+		return null
+	}
+}
+function findMemberContextStructured(
+	body: string,
+	cursorBody: number,
+	resolve: ElementResolver,
+	rich?: RichTypeResolver
+): (LqMemberContext & { analysis: LqTemplateAnalysis; structuredNames?: string[] }) | null {
+	const s = structuredAnalysisFor(body, resolve, rich)
+	if (!s?.q) return null
+	const hits = s.q.completeAt(cursorBody)
+	if (hits.length === 0) return null
+	// The shared analysis already walks the full qualifier chain
+	// (`u.address.ci` -> base `u`, path [`address`], partial `ci`), including
+	// nullable/union unwrapping and grouping keys. Recover the base binding
+	// from the body text: walk back past every `.ident` qualifier to the
+	// leading identifier (outermost wins, so `u.address.ci` yields `u`).
+	let cur = cursorBody
+	while (cur > 0 && /[A-Za-z0-9_]/.test(body[cur - 1] ?? '')) cur--
+	const partial = body.slice(cur, cursorBody)
+	let p = cur
+	let rangeVar: string | null = null
+	while (p > 0 && body[p - 1] === '.') {
+		p--
+		let q2 = p
+		while (q2 > 0 && /[A-Za-z0-9_]/.test(body[q2 - 1] ?? '')) q2--
+		const ident = body.slice(q2, p)
+		if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(ident)) return null
+		rangeVar = ident
+		p = q2
+	}
+	if (rangeVar === null) return null
+	// Clause via parse.
+	let clauseIndex = 1
+	let kind = 'select'
+	try {
+		const map = mapMarkedToSource(body)
+		const parsed = parseLqBody(map.marked, 64)
+		for (const c of parsed.clauses) {
+			const fs = c.fragmentStart ?? 0
+			const fe = c.fragmentEnd ?? map.marked.length
+			const sOff = map.markedToSource(fs)
+			const eOff = map.markedToSource(fe)
+			if (cursorBody >= sOff && cursorBody <= eOff) {
+				clauseIndex = c.index
+				kind = c.kind
+			}
+		}
+	} catch {
+		/* keep */
+	}
+	return {
+		rangeVar,
+		partial,
+		replacementStart: hits[0].replacementStart,
+		replacementEnd: hits[0].replacementEnd,
+		memberStart: hits[0].replacementStart,
+		memberEnd: hits[0].replacementEnd,
+		clauseIndex,
+		kind,
+		analysis: s.adapted,
+		structuredNames: hits.map((m) => m.name),
+	}
+}
+function findHoverTargetStructured(
+	body: string,
+	cursorBody: number,
+	resolve: ElementResolver,
+	rich?: RichTypeResolver
+): (LqHoverTarget & { analysis: LqTemplateAnalysis; hoverType?: string }) | null {
+	const s = structuredAnalysisFor(body, resolve, rich)
+	if (!s?.q) return null
+	const h = s.q.hoverAt(cursorBody)
+	if (!h) return null
+	const isMember = h.label.includes('.')
+	let clauseIndex = 1
+	let kind2 = 'select'
+	try {
+		const map = mapMarkedToSource(body)
+		const parsed = parseLqBody(map.marked, 64)
+		for (const c of parsed.clauses) {
+			const fs = c.fragmentStart ?? 0
+			const fe = c.fragmentEnd ?? map.marked.length
+			const sOff = map.markedToSource(fs)
+			const eOff = map.markedToSource(fe)
+			if (cursorBody >= sOff && cursorBody <= eOff) {
+				clauseIndex = c.index
+				kind2 = c.kind
+			}
+		}
+	} catch {
+		/* keep */
+	}
+	if (isMember) {
+		// Hover labels render the full member path (`u.address.city: string`);
+		// the hovered token is the LAST segment, while the binding is the
+		// leading base. Split on the last dot, not the first.
+		const colon = h.label.indexOf(':')
+		const pathText = colon === -1 ? h.label.trim() : h.label.slice(0, colon).trim()
+		const dot = pathText.lastIndexOf('.')
+		if (dot === -1) return null
+		const rangeVar = pathText.slice(0, dot).split('.')[0]
+		const member = pathText.slice(dot + 1).trim()
+		if (!rangeVar || !member) return null
+		const fullPath = pathText.split('.').slice(1)
+		return {
+			kind: 'member',
+			rangeVar,
+			member,
+			start: h.start,
+			end: h.end,
+			clauseIndex,
+			kind2,
+			analysis: s.adapted,
+			fullPath,
+			hoverType: h.typeDisplay ?? h.label.split(':').slice(1).join(':').trim(),
+		}
+	}
+	const rangeVar = h.label.split(':')[0].trim()
+	return {
+		kind: 'var',
+		rangeVar,
+		member: null,
+		start: h.start,
+		end: h.end,
+		clauseIndex,
+		kind2,
+		analysis: s.adapted,
+	}
 }

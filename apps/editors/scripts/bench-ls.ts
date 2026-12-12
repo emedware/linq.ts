@@ -96,8 +96,8 @@ function hostFor(files: Record<string, string>): ts.LanguageServiceHost {
 		fileExists: (f) => files[f] !== undefined || ts.sys.fileExists(f),
 		readFile: (f) => files[f] ?? ts.sys.readFile(f),
 		readDirectory: ts.sys.readDirectory,
-		directoryExists: ts.directoryExists,
-		getDirectories: ts.getDirectories,
+		directoryExists: ts.sys.directoryExists,
+		getDirectories: ts.sys.getDirectories,
 	}
 }
 function median(xs: number[]): number {
@@ -235,9 +235,11 @@ async function main(): Promise<void> {
 		const path = process.argv[idx + 1]
 		const { writeFileSync } = await import('node:fs')
 		writeFileSync(path, out)
+		// biome-ignore lint/suspicious/noConsole: bench CLI -- stdout report.
 		console.log(`saved ${path}`)
 	}
 	for (const r of rows) {
+		// biome-ignore lint/suspicious/noConsole: bench CLI -- stdout report.
 		console.log(
 			`${r.fixture}/${r.op}: cold p50=${r.coldMs.median.toFixed(2)}ms p95=${r.coldMs.p95.toFixed(2)}ms | warm p50=${r.warmMs.median.toFixed(2)}ms p95=${r.warmMs.p95.toFixed(2)}ms | native p50=${r.nativeMs.median.toFixed(2)}ms | LQ discovery=${r.counters.discovery} parsing=${r.counters.parsing} astLookup=${r.counters.astLookup} memberEnum=${r.counters.memberEnum} validation=${r.counters.validation}`
 		)

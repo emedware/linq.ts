@@ -28,7 +28,7 @@ The system SHALL locate `` lq`…` `` templates, infer the element type of `in $
 
 ### Requirement: Completion scope decided in this change
 
-The system SHALL ship member completion and type hover for single-`from` queries and supported write scopes. Hover SHALL show the inferred row type for a range variable and the property type for a direct member. Completion SHALL offer accessible members after a range-variable dot or partial member name, including incomplete expressions. Diagnostics SHALL retain runtime-compatible messages.
+The system SHALL provide member completion and type hover for clause-visible bindings in supported reads and writes, including joins, grouping, continuations, and statically resolved nested property paths. Completion SHALL handle incomplete member expressions and replace only the partial property name. Diagnostics SHALL retain existing runtime-compatible messages.
 
 #### Scenario: Scope decision is explicit
 - **WHEN** the change is applied
@@ -76,7 +76,7 @@ The system SHALL resolve the tag name in the plugin as `tsconfig` plugin entry f
 
 ### Requirement: Placeholder-aware member checking for single-from queries
 
-The system SHALL resolve each `${src}` in `in` position through the TypeScript program to its element type, bind the range variable to that element type inside `where`/`orderby`/`select` fragments, and report unknown member access reusing the runtime error strings verbatim. Placeholders in value position are opaque spans — never checked, never interpolated. Scope is single-`from` only; group aliases and multi-source/join scoping are out of scope.
+The system SHALL resolve source element types and check members against bindings visible at each expression position across reads and writes. Unknown members of known types SHALL receive runtime-compatible diagnostics. Value-position placeholders SHALL remain opaque and SHALL NOT be evaluated. An unresolved binding SHALL NOT suppress checks for other known bindings.
 
 #### Scenario: Unknown member diagnosed with inferred type
 
@@ -85,7 +85,7 @@ The system SHALL resolve each `${src}` in `in` position through the TypeScript p
 
 ### Requirement: Comparison operand-type checking for single-from queries
 
-The system SHALL compare the TypeScript type of the member side against the literal side of comparison operators and report a mismatch diagnostic naming both types; value-position placeholders are always skipped.
+The system SHALL compare known member types against literal comparison operands across supported scopes and nested property paths, reporting definite mismatches naming both types. It SHALL skip opaque value placeholders and comparisons whose unknown or union types do not establish a definite mismatch.
 
 #### Scenario: Mismatched comparison diagnosed
 
@@ -110,15 +110,35 @@ Editor tooling SHALL recognize CUD range variables and insert-source variables, 
 
 ### Requirement: Shared supported editor scopes
 
-Hover and member completion SHALL use the same bindings and inferred types as diagnostics for single-source reads, update/delete targets, source-driven write source variables, and insert-source variables. They SHALL respect clause visibility. Unsupported read joins, grouping, continuations, deeper member chains, and unresolved types SHALL produce no invented LQ type information.
+Diagnostics, hover, and member completion SHALL share clause-local bindings and structured types for reads and supported writes. Additional sources, joins, let bindings, grouping, and continuations SHALL follow runtime visibility rules. Unresolved expressions SHALL produce no invented types while preserving feedback for independently known bindings.
 
 #### Scenario: Write target and source members
 - **WHEN** requesting member completion or hover for a target or source variable visible in a supported write clause
 - **THEN** feedback uses that variable's own target or source element type.
 
 #### Scenario: Unknown type and unsupported scope
-- **WHEN** a source cannot be resolved or a read query requires unsupported join/group/continuation scoping
-- **THEN** the service adds no LQ hover or member suggestions and continues syntax diagnostics.
+- **WHEN** one source cannot be resolved in an otherwise analyzable query
+- **THEN** the service omits invented information for that source, retains feedback for known bindings, and continues syntax diagnostics.
+
+#### Scenario: Unresolvable first source degrades to syntax-only
+- **WHEN** the initial `from` source itself cannot be resolved (no binding in the query has a known type)
+- **THEN** the shared analysis returns null for that template and diagnostics degrade to the syntax-only path, exactly as the legacy unknown-source fallback; per-binding unknown isolation applies only once at least one binding carries a known type.
+- **Rationale:** with zero known bindings the scope graph cannot attribute any member to a type, so any structured diagnostic would be invented; the syntax layer remains authoritative, preserving the `analyzeTemplate(body, () => null) === null` contract.
+
+#### Scenario: Bare unknown identifiers stay single-sourced
+- **WHEN** a bare unknown identifier (for example `x` in `where x > 0`) is reported
+- **THEN** exactly one diagnostic is produced, owned by the syntax validation layer; the structured type layer SHALL NOT report bare identifiers, only member-path unknowns whose base binding is visible and whose type is known.
+- **Rationale:** the syntax layer (`validateSourceWithRanges`, sharing the runtime `checkIdents` scope rules) already reports unknown identifiers in every scope including join keys; a second structured report for the same token is a duplicate, not added coverage.
+
+#### Scenario: Flat display strings are display-only
+- **WHEN** a legacy flat member map describes a property with a display string (for example `address: "{ city: string; }"`)
+- **THEN** that display string SHALL be rendered as-is and SHALL NOT be parsed to recover nested members; a nested path through such a property resolves to unknown, and unknown SHALL NOT be reported as a missing property.
+- **Rationale:** display strings are lossy renderings, not types; treating them as proof that a nested member is missing produces false positives for valid queries. Nested resolution requires structured handles (TypeScript adapter or schema adapter).
+
+#### Scenario: Rich adapter is the shared plugin source
+- **WHEN** the editor plugin analyzes a read template with a TypeScript program available
+- **THEN** diagnostics, hover, completion, and completion details SHALL all consume one shared per-template structured analysis built from the TypeScript adapter; legacy flat analysis SHALL NOT run first for reads, because a non-null legacy result can be incomplete (nested paths, wrong clause scope) while appearing authoritative.
+- **Rationale:** ordering structured analysis as a fallback after legacy analysis preserves the integration gap the fallback was meant to close: passing legacy results suppress the richer correct results.
 
 ### Requirement: Native TypeScript delegation and editor freshness
 
@@ -138,7 +158,7 @@ Editor features SHALL honor the existing tag configuration precedence, use the c
 
 ### Requirement: Query definition navigation
 
-Definition navigation SHALL resolve a bound query variable to its query declaration and a supported direct member to its TypeScript property declarations, using original source ranges. It SHALL use the supported single-source read and write scopes shared with hover and completion, and return no invented declaration for an unresolved or unsupported target.
+Definition navigation SHALL resolve a bound query variable to its query declaration and a supported direct member to its TypeScript property declarations, using original source ranges. It SHALL use the clause-local scope graph shared with hover and completion, so reused names across continuation boundaries resolve to the continuation declaration nearest-before the use. It SHALL return no invented declaration for an unresolved or unsupported target.
 
 #### Scenario: Variable definition
 - **WHEN** navigating from `u` in `where u.age > 18` in a supported query
@@ -166,11 +186,15 @@ The editor SHALL offer individually selectable spelling corrections for unknown 
 
 ### Requirement: Query-local binding rename
 
-Rename from a supported query variable declaration or reference SHALL return the declaration and all references bound to it within the template. It SHALL preserve unrelated variables, TypeScript interpolation identifiers, literal text, comments, and output field names, expanding shorthand when needed. Unsupported or ambiguous bindings SHALL be declined with an explanation.
+Rename from a supported query variable declaration or reference SHALL return the declaration and all references bound to it within the template. Reused names across continuation boundaries SHALL resolve through clause-local binding identity: only the declaration active at the cursor and its bound uses are included. It SHALL preserve unrelated variables, TypeScript interpolation identifiers, literal text, comments, and output field names, expanding shorthand when needed. Unsupported or ambiguous bindings SHALL be declined with an explanation.
 
 #### Scenario: Rename one local binding
 - **WHEN** renaming `u` in a supported template beside another template also declaring `u`
 - **THEN** only the selected binding's declaration and bound uses are included.
+
+#### Scenario: Continuation rename isolation
+- **WHEN** renaming a reused binding name across a `select ... into` continuation boundary (for example the final `u` in `from u in ${users} select u into u select u`)
+- **THEN** the edit covers only the continuation declaration and its bound uses, never the earlier binding.
 
 #### Scenario: Projection shorthand retains its output name
 - **WHEN** renaming a variable used in a projection shorthand that also supplies an output key

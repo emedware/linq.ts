@@ -48,6 +48,26 @@ Diagnostics, hover, and member completion SHALL share clause-local bindings and 
 - **WHEN** one source cannot be resolved in an otherwise analyzable query
 - **THEN** the service omits invented information for that source, retains feedback for known bindings, and continues syntax diagnostics.
 
+#### Scenario: Unresolvable first source degrades to syntax-only
+- **WHEN** the initial `from` source itself cannot be resolved (no binding in the query has a known type)
+- **THEN** the shared analysis returns null for that template and diagnostics degrade to the syntax-only path, exactly as the legacy unknown-source fallback; per-binding unknown isolation applies only once at least one binding carries a known type.
+- **Rationale:** with zero known bindings the scope graph cannot attribute any member to a type, so any structured diagnostic would be invented; the syntax layer remains authoritative, preserving the `analyzeTemplate(body, () => null) === null` contract.
+
+#### Scenario: Bare unknown identifiers stay single-sourced
+- **WHEN** a bare unknown identifier (for example `x` in `where x > 0`) is reported
+- **THEN** exactly one diagnostic is produced, owned by the syntax validation layer; the structured type layer SHALL NOT report bare identifiers, only member-path unknowns whose base binding is visible and whose type is known.
+- **Rationale:** the syntax layer (`validateSourceWithRanges`, sharing the runtime `checkIdents` scope rules) already reports unknown identifiers in every scope including join keys; a second structured report for the same token is a duplicate, not added coverage.
+
+#### Scenario: Flat display strings are display-only
+- **WHEN** a legacy flat member map describes a property with a display string (for example `address: "{ city: string; }"`)
+- **THEN** that display string SHALL be rendered as-is and SHALL NOT be parsed to recover nested members; a nested path through such a property resolves to unknown, and unknown SHALL NOT be reported as a missing property.
+- **Rationale:** display strings are lossy renderings, not types; treating them as proof that a nested member is missing produces false positives for valid queries. Nested resolution requires structured handles (TypeScript adapter or schema adapter).
+
+#### Scenario: Rich adapter is the shared plugin source
+- **WHEN** the editor plugin analyzes a read template with a TypeScript program available
+- **THEN** diagnostics, hover, completion, and completion details SHALL all consume one shared per-template structured analysis built from the TypeScript adapter; legacy flat analysis SHALL NOT run first for reads, because a non-null legacy result can be incomplete (nested paths, wrong clause scope) while appearing authoritative.
+- **Rationale:** ordering structured analysis as a fallback after legacy analysis preserves the integration gap the fallback was meant to close: passing legacy results suppress the richer correct results.
+
 ## ADDED Requirements
 
 ### Requirement: Clause-local scope transitions

@@ -133,7 +133,7 @@ export class LqEditorCaches {
 		if (!programId) return null
 		if (this.programId !== null && this.programId !== programId) return null
 		const hit = this.semantics.get(this.key(fileName, tag))
-		if (!hit || !hit.complete || hit.programId !== programId) return null
+		if (!hit?.complete || hit.programId !== programId) return null
 		countPhase('semanticHit')
 		return hit
 	}

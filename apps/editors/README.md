@@ -14,13 +14,15 @@ a standalone language or associate `.lq` files.
   method binding and full argument forwarding. Diagnostics map to original
   token/expression/clause ranges (template fallback only when unlocatable).
   Hover shows the row type for a range variable (`u: User`) and the property
-  type for a direct member (`u.age: number`), highlighting the hovered token.
-  Completion offers members after `u.` or a partial name (`u.na`), replacing
-  only the identifier prefix; details show member types. LQ owns only
-  recognized range-variable/direct-member positions in supported scopes —
-  interpolations, quoted literals, ordinary code, unsupported read scopes
-  (join/group/continuation), deeper chains (`u.a.b`), and unknown types
-  delegate to native TypeScript. Tag resolution:
+  type for a direct or nested member (`u.age: number`,
+  `u.address.city: string`, nullability retained), highlighting the hovered
+  token. Completion offers members after `u.`, a partial name (`u.na`), or a
+  nested path (`u.address.ci`), replacing only the identifier prefix; details
+  show member types. LQ owns only recognized range-variable/member positions
+  in supported scopes — clause-local bindings across additional `from`/`let`,
+  joins (key-side scoping), group joins, grouping, and select continuations
+  (see below). Interpolations, quoted literals, computed access, unsupported
+  calls, ordinary code, and unknown types delegate to native TypeScript. Tag resolution:
   `tsconfig.json` plugin entry `tagName` > VSCode `lq.tagName` (forwarded via
   `onConfigurationChanged`) > `"lq"`.
 - `src/extension.ts` — VSCode extension host entry: a
@@ -31,7 +33,8 @@ a standalone language or associate `.lq` files.
   `tokenTypes: ['keyword', 'variable']` so `computeSemanticTokens` indices
   stay aligned).
 - `src/typecheck.ts` — shared editor scope + type analysis (`analyzeTemplate`):
-  single-`from` reads plus write templates (`update`/`delete` target variable,
+  clause-local read scopes (additional `from`/`let`, joins, group joins, grouping,
+  select continuations, nested paths) plus write templates (`update`/`delete` target variable,
   source-driven `insert` insertion-source variable, both variables of
   source-driven update/delete). Visible bindings, interpolation exclusions,
   original clause spans, and lazy row/member type resolution feed diagnostics,
@@ -145,19 +148,31 @@ executing validation.
 
 ## Hover and completion (supported scopes and limits)
 
-Hover (`u: User`, `u.age: number`) and member completion (`u.` / `u.na`)
-work in the same scopes as type diagnostics:
+Hover (`u: User`, `u.address.city: string`) and member completion (`u.` /
+`u.na`, nested `u.address.ci`) work in the same scopes as type diagnostics:
 
-- single-`from` reads (`from u in ${users} where u.age > 18 select u`);
+- `from` reads with additional sources (`from u in ${users} from item in
+  u.items`) and `let` bindings (`let label = item.name`), with
+  declaration-before-use enforced;
+- ordinary joins (`join d in ${depts} on u.deptId equals d.id`), group joins
+  (`into matches`, later `from x in matches.DefaultIfEmpty()` with null
+  extension), grouping (`group u by u.deptId into g` with `g.key` /
+  `g.count()` and other supported aggregates), and select continuations
+  (`select ... into row`, repeatable, with scope reset);
 - `update`/`delete` targets and both variables of source-driven
   update/delete (`on`/`equals` keys included);
-- source-driven `insert` insertion-source variables.
+- source-driven `insert` insertion-source variables;
+- nested property paths segment by segment (`u.address.city`), unions via
+  members shared by all known non-null alternatives, nullable displays
+  retained in hover (`string | null`).
 
 ```ts
-// hover `u` -> `u: User`; hover `age` in `u.age` -> `u.age: number`
-const q = lq`from u in ${users} where u.age > 18 select u`
-// completions after `u.` list `name`, `age`; typing `u.na` filters to `name`
-// and replaces only `na`, leaving `u.` and surrounding text intact.
+// hover `u` -> `u: User`; hover `city` in `u.address.city` -> `u.address.city: string`
+const q = lq`from u in ${users} where u.address.city != 'x' select u`
+// completions after `u.address.` list `city`; typing `u.address.ci` filters to `city`
+// and replaces only `ci`, leaving `u.address.` and surrounding text intact.
+// join keys: `on` sees outer bindings, `equals` sees the join variable;
+// later clauses see both; group joins expose the collection alias only.
 ```
 
 ## Definition and spelling fixes (supported scopes and limits)
@@ -211,9 +226,101 @@ Limits (by design, all delegate to native TypeScript):
 
 - `${...}` interpolations and ordinary code outside templates;
 - quoted literals (`'Finance'` never completes LQ members);
-- unsupported read scopes (join/group/continuation) and deeper member
-  chains (`u.a.b` highlights nothing LQ);
-- unresolvable (dynamic) sources — syntax diagnostics stay authoritative;
+- dynamic computed access (`u[k]`), unsupported calls, and control-flow
+  narrowing (predicates never narrow unions; `null` stays visible);
+- subqueries (`from ... select` inside an expression) —
+  materialize with `toArray()` first;
+- unresolvable (dynamic) sources — syntax diagnostics stay authoritative
+  (unknown sources suppress invented members but keep feedback for known
+  bindings);
 - templates under a non-configured tag (default `lq`, `tsconfig` entry
   `tagName` > VSCode `lq.tagName`); unsaved edits are reflected because
   analysis reads the current snapshot/program per request.
+
+No playground UI or worker transport ships here: the browser-compatible
+`@linq.ts/lq-editors/analysis` entry (see below) exposes the scope/type
+analysis for future playground consumers, but no playground UI or worker
+wiring is included. No universal refactoring: query-local rename covers one
+clause-local binding (continuation resets give reused names distinct
+identities); property rename follows canonical declaration identity and
+declines ambiguous targets rather than guessing. No new query syntax or
+arbitrary JavaScript type inference is added.
+
+## Structured type foundation (resolver contracts and limits)
+
+Editor feedback runs on host-neutral lazy type handles (`src/analysis/`):
+
+- `LqTypeHandle` kinds: `unknown`, `scalar`, `literal`, `object`,
+  `collection`, `union`, `nullable`, `grouping`. Operations:
+  `memberNames`/`lookupMember` (objects), `collectionElement`,
+  `unionAlternatives`, `nullableInner`, `groupKey`/`groupElement`.
+  Displays are never parsed to recover types.
+- Type resolver contract: `(placeholderIndex: number) => LqTypeHandle | null`
+  — request-local, no caching across programs/snapshots, `null` for
+  unresolvable (dynamic) sources. The TypeScript adapter
+  (`src/analysis/tsAdapter.ts`) resolves `${i}` sources through the current
+  program's checker, retaining property declarations, inherited and generic
+  members behind opaque handles/identities; the schema adapter
+  (`src/analysis/schema.ts`) builds equivalent handles from plain
+  `{ kind, ... }` schema nodes for browser consumers. Both run
+  `buildScopeGraph` + `enrichScopeGraph` and must agree (see
+  `tests/analysis-parity.test.ts`).
+- Supported inference (bounded, never evaluated): aliases, literals,
+  object/receiver projections, collection elements, grouping key/element,
+  language-supported aggregates (`count`/`sum`/`avg`/`min`/`max`), union of
+  conditional branches. Anything else yields `unknown` for that result
+  only — other known fields survive.
+- Cycle/depth limits: member resolution caps path depth (default 12) and
+  tracks visited handle IDs; recursive types resolve requested paths without
+  eagerly expanding the whole type. Identity lifetime is request-local:
+  binding IDs (`name@clause:start`) and property identity keys are valid
+  within one document snapshot only.
+
+```ts
+import { analyzeQuery } from '@linq.ts/lq-editors/analysis'
+import { schemaElementResolver } from '@linq.ts/lq-editors/analysis'
+
+// Browser-safe: schemas are plain data, no compiler, no evaluation.
+const resolve = schemaElementResolver(
+  new Map([[0, { kind: 'array', element: userSchema }]]),
+)
+const a = analyzeQuery('from u in ${users} where u.age > 18 select u', resolve)
+a?.completeAt('from u in ${users} where u.'.length) // [{ name: 'age', ... }]
+```
+
+## Scope transition and inference support matrix (2.6)
+
+Every supported row has runtime parity in `packages/lq` acceptance fixtures
+plus a real-plugin test in `apps/editors/tests/analysis-plugin-scopes.test.ts`
+(diagnostics/completion/hover/definition through the TS Server plugin) and a
+schema/TS parity case in `tests/analysis-parity.test.ts` where applicable.
+Unsupported rows stay syntax-only: no invented types, no silent drops.
+
+| Scope / inference | Runtime rule | Editor behavior | Tests |
+| --- | --- | --- | --- |
+| Additional `from` (`from item in u.items`) | Element of the collection source | `item` typed as the element; visible only at/after its declaration | `analysis-joins` key-side envs; `analysis-plugin-scopes` 2.1 |
+| Additional `${i}` source | Placeholder per index | Unknown-typed binding when unresolvable; known bindings keep feedback | `review-repro` P1; `analysis-plugin-scopes` later-unresolvable |
+| `let` alias (`let label = item.name`) | Initializer in the preceding scope | Inferred initializer type; declaration-before-use | `analysis-plugin-scopes` 2.1; `review-repro` P1 |
+| Ordinary join keys | `on` sees outer bindings; `equals` sees the join variable | Key-side environments enforced in diagnostics/completion | `analysis-joins` key envs; `analysis-plugin-scopes` 2.2 |
+| Join result scope | Both rows carried forward | Both variables complete with their own types | `analysis-parity` joins; `analysis-plugin-scopes` 2.2 |
+| Group join (`into matches`) | Outer bindings + collection alias; join var consumed | `matches` completes as a collection; `d` hidden afterwards | `analysis-joins` group-join; `analysis-plugin-scopes` 2.2 |
+| `select ... into row` | Scope reset to the continuation variable | Old bindings unavailable; reused names get distinct identities | `analysis-joins` reset; `analysis-plugin-scopes` 2.3 |
+| Repeated continuations | Each `into` resets again | Last `into` owns later clauses | `analysis-joins` repeated continuation |
+| Grouping (`group u by k into g`) | `g.key` / element / aggregates | `key` typed; `count`/`sum`/`avg`/`min`/`max` numeric | `analysis-joins` grouping; `analysis-parity` grouped |
+| Object/receiver projections | Known fields survive; unknown fields stay unknown | Partial inference per field; `row.profile.city` keeps its type | `analysis-joins` inference; `analysis-plugin-scopes` 2.4 |
+| `DefaultIfEmpty()` | Null extension of the element | Nullable element; members still complete | `analysis-joins` null extension; `analysis-plugin-scopes` 2.5 |
+| `DefaultIfEmpty(default)` | Explicit default widens the element | Default shape preserved, never claimed always-present | `analysis-plugin-scopes` 2.5 |
+| Nested paths (`u.address.city`) | Segment-by-segment member lookup | Trailing-dot/partial completion; hover keeps the leaf type | `analysis-plugin-scopes` 3.2; `analysis-ts` nested |
+| Unions / nullable | Shared members only; null retained | Only members on all non-null alternatives; `\| null` in hover | `analysis-scopes` unions; parity nullable |
+| First-from unresolvable | Syntax-only degradation | Shared analysis returns `null`; syntax diagnostics own the template | `analysis-plugin-scopes` later-unresolvable |
+| Dynamic computed / unsupported calls | Runtime-authoritative | `unknown` for that result only; other fields survive | `typecheck` placeholder opacity; docs limits |
+
+Navigation/refactoring limits: definition resolves range variables to the
+query declaration (nested member definitions decline to native); spelling
+fixes cover unknown members/variables with visible bindings only; query-local
+rename covers one clause-local binding per template (continuation resets give
+reused names distinct declaration-span identities at the reference layer via
+`collectScopedReferences`; the plugin rename path keeps legacy per-template
+behavior); property rename follows canonical declaration identity and declines
+ambiguous targets. See `## Definition and spelling fixes` and
+`## Local and property rename` above.
