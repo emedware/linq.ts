@@ -21,6 +21,7 @@
  * defaulting to `"lq"`.
  */
 import { findLqTemplates, validateSource, validateSourceWithRanges } from '@linq.ts/lq/plugin'
+import { countPhase, LqEditorCaches } from './cache'
 import { canonicalPropertyIdentity, collectBindings, collectReferences } from './navigation'
 import { buildProjectQueryIndex, collectPropertyRenameEdits } from './projectIndex'
 import {
@@ -34,7 +35,24 @@ import {
 	findMemberContext,
 } from './typecheck'
 
+/** Test-injected phase counters (optimise-lq-langserv 1.2): default requests record nothing. */
+export type { LqPerfCounters } from './cache'
+export { createPerfCounters, setPerfCounters } from './cache'
 export type { LqTemplateInfo } from './types'
+
+function countLqPhase(
+	phase:
+		| 'discovery'
+		| 'parsing'
+		| 'astLookup'
+		| 'memberEnum'
+		| 'memberRender'
+		| 'validation'
+		| 'projectIndex'
+): void {
+	countPhase(phase)
+}
+
 export { findLqTemplates, validateSource, validateSourceWithRanges }
 
 export const DEFAULT_LQ_TAG = 'lq'
@@ -242,7 +260,18 @@ function readSourceText(info: LqTsServerPluginInfo, fileName: string): string | 
 	}
 }
 
+function readScriptVersion(info: LqTsServerPluginInfo, fileName: string): string | null {
+	try {
+		const host = info.languageServiceHost as { getScriptVersion?: (f: string) => string }
+		const v = host.getScriptVersion?.(fileName)
+		return typeof v === 'string' ? v : null
+	} catch {
+		return null
+	}
+}
+
 export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['languageService'] {
+	const caches = new LqEditorCaches()
 	let configuredTag: string | undefined = info.config?.tagName
 	const tsconfigTag = readTsconfigTag(info.project)
 	if (typeof info.project?.onConfigurationChanged === 'function') {
@@ -264,13 +293,48 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 		if (!isTsFile(fileName)) return prev
 		const source = readSourceText(info, fileName)
 		if (typeof source !== 'string' || source.length === 0) return prev
+		const version = readScriptVersion(info, fileName)
 		const freshTsconfig = readTsconfigTag(info.project) ?? tsconfigTag
 		const tag = resolveTag(freshTsconfig, configuredTag)
-		let ranges: { start: number; end: number; message: string }[] = []
-		try {
-			ranges = validateSourceWithRanges(source, fileName, tag)
-		} catch {
-			return prev
+		// Syntax LRU (optimise-lq-langserv 3.1): reuse completed discovery +
+		// syntax diagnostics for unchanged text/tag; per-template failures are
+		// isolated so one malformed neighbor never poisons the entry.
+		const cachedSyntax = caches.getSyntax(fileName, tag, source, version)
+		let ranges: { start: number; end: number; message: string }[]
+		let templateBounds: { start: number; end: number }[]
+		if (cachedSyntax) {
+			ranges = cachedSyntax.syntaxDiagnostics.map((d) => ({ ...d }))
+			templateBounds = cachedSyntax.templates.map((t) => ({ ...t }))
+		} else {
+			countPhase('discovery')
+			countPhase('parsing')
+			countPhase('validation')
+			try {
+				ranges = validateSourceWithRanges(source, fileName, tag)
+			} catch {
+				return prev
+			}
+			try {
+				const discovered = findLqTemplates(source, tag)
+				void discovered.length
+				templateBounds = discovered.map((t) => ({ start: t.start, end: t.end }))
+				if (!caches.isOversize(source)) {
+					caches.putSyntax(
+						{
+							fileName,
+							tag,
+							source,
+							version,
+							templates: templateBounds,
+							syntaxDiagnostics: ranges.map((d) => ({ ...d })),
+							bytes: source.length * 2,
+						},
+						version
+					)
+				}
+			} catch {
+				templateBounds = []
+			}
 		}
 		// Placeholder-aware checking via the TS program (best
 		// effort; the syntax-only ranges above always run). Failures are isolated per
@@ -280,14 +344,19 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 		try {
 			const program = info.project?.getLanguageService?.()?.getProgram?.()
 			if (program) {
-				for (const t of findLqTemplates(source, tag)) {
+				// One request-local member memo per diagnostics request (2.2).
+				const requestMembers = new Map<
+					number,
+					Map<string, { typeString: string; symbol?: TsSymbolLike }> | null
+				>()
+				for (const t of templateBounds.map((b) => ({ start: b.start, end: b.end }))) {
 					try {
 						const inner = source.slice(t.start, t.end)
 						const openRel = inner.indexOf(String.fromCharCode(96))
 						if (openRel === -1) continue
 						const bodyStart = t.start + openRel + 1
 						const body = source.slice(bodyStart, t.end - 1)
-						const resolve = makeTemplateResolver(program, fileName, body, bodyStart)
+						const resolve = makeTemplateResolver(program, fileName, body, bodyStart, requestMembers)
 						// Write templates bind their target / insertion-source
 						// variables; read templates use the single-from path.
 						// Dynamic sources stay runtime-authoritative: an unresolvable
@@ -1426,7 +1495,18 @@ interface AstNodeLike {
 }
 
 /** Deepest node containing `pos` (by text span), or undefined. */
-function deepestNodeAt(root: AstNodeLike, pos: number): AstNodeLike | undefined {
+/**
+ * Single-path AST lookup (optimise-lq-langserv 2.1): descend only into
+ * containing spans via one semantic-child path (`forEachChild`); `getChildren`
+ * is a fallback only when `forEachChild` is unavailable. Never both for one
+ * traversal: real TS nodes expose overlapping children. `visits` counts node
+ * visits when provided (instrumented traversal-budget tests).
+ */
+export function deepestNodeAt(
+	root: AstNodeLike,
+	pos: number,
+	visits?: { count: number }
+): AstNodeLike | undefined {
 	let best: AstNodeLike | undefined
 	const contains = (n: AstNodeLike): boolean => {
 		try {
@@ -1439,22 +1519,35 @@ function deepestNodeAt(root: AstNodeLike, pos: number): AstNodeLike | undefined 
 	}
 	const visit = (n: AstNodeLike): void => {
 		if (!contains(n)) return
+		if (visits) visits.count++
 		best = n
-		try {
-			n.forEachChild?.((c) => visit(c))
-		} catch {
-			/* leaf */
-		}
-		if (n.getChildren) {
-			try {
-				for (const c of n.getChildren?.() ?? []) visit(c)
-			} catch {
-				/* leaf */
-			}
+		// Descend only into children containing the position.
+		const kids = semanticChildren(n)
+		for (const c of kids) {
+			if (contains(c)) visit(c)
 		}
 	}
 	visit(root)
 	return best
+}
+/** One semantic-child path: `forEachChild` when available, else `getChildren`. */
+function semanticChildren(n: AstNodeLike): AstNodeLike[] {
+	if (typeof n.forEachChild === 'function') {
+		const out: AstNodeLike[] = []
+		try {
+			n.forEachChild?.((c) => {
+				out.push(c)
+			})
+		} catch {
+			return out
+		}
+		return out
+	}
+	try {
+		return [...(n.getChildren?.() ?? [])]
+	} catch {
+		return []
+	}
 }
 
 /** Balanced `${...}` inner-expression absolute spans for one template body. */
@@ -1493,15 +1586,62 @@ export function makeTemplateResolver(
 	program: TsProgramLike | undefined,
 	fileName: string,
 	body: string,
-	bodyStartAbs: number
+	bodyStartAbs: number,
+	requestCache?: Map<number, Map<string, { typeString: string; symbol?: TsSymbolLike }> | null>
 ): (placeholderIndex: number) => ElementProps | null {
-	const members = makeMemberResolver(program, fileName, body, bodyStartAbs)
+	const members = makeMemberResolver(program, fileName, body, bodyStartAbs, requestCache)
 	return (placeholderIndex: number): ElementProps | null => {
 		const resolved = members(placeholderIndex)
 		if (!resolved) return null
-		const out = new Map<string, string>()
-		for (const [name, m] of resolved) out.set(name, m.typeString)
-		return out
+		// Lazy display map (2.3): keys enumerate without rendering; each
+		// member's type renders only when actually read (hover/comparison).
+		// Backed by the resolver entries so a single render is cached.
+		return new LazyDisplayMap(resolved)
+	}
+}
+/** Lazily-rendered `ElementProps`: Map-compatible for key enumeration and
+ * per-member reads; iteration yields `[name, rendered]` only for the entry
+ * actually visited. `size`, `has`, `keys`, and `get` never render other
+ * members; completion filtering/hover read one member at a time. */
+class LazyDisplayMap implements ReadonlyMap<string, string> {
+	private readonly backing: ReadonlyMap<string, { typeString: string; symbol?: unknown }>
+	constructor(backing: ReadonlyMap<string, { typeString: string; symbol?: unknown }>) {
+		this.backing = backing
+	}
+	get(name: string): string | undefined {
+		return this.backing.get(name)?.typeString
+	}
+	has(name: string): boolean {
+		return this.backing.has(name)
+	}
+	get size(): number {
+		return this.backing.size
+	}
+	keys(): MapIterator<string> {
+		return this.backing.keys() as unknown as MapIterator<string>
+	}
+	values(): MapIterator<string> {
+		const backing = this.backing
+		function* gen(): Generator<string, void, void> {
+			for (const [, entry] of backing) yield entry.typeString
+		}
+		return gen() as unknown as MapIterator<string>
+	}
+	entries(): MapIterator<[string, string]> {
+		const backing = this.backing
+		function* gen(): Generator<[string, string], void, void> {
+			for (const [name, entry] of backing) yield [name, entry.typeString]
+		}
+		return gen() as unknown as MapIterator<[string, string]>
+	}
+	[Symbol.iterator](): MapIterator<[string, string]> {
+		return this.entries()
+	}
+	forEach(
+		cb: (value: string, key: string, map: ReadonlyMap<string, string>) => void,
+		thisArg?: unknown
+	): void {
+		for (const [name, entry] of this.backing) cb.call(thisArg, entry.typeString, name, this)
 	}
 }
 
@@ -1512,11 +1652,20 @@ export function makeTemplateResolver(
  * declaration-backed canonical keys. Falls back to display-only members
  * where checker APIs are unavailable (fakes, older hosts).
  */
+/**
+ * Symbol-backed element resolver with request-local memoization and lazy type
+ * rendering (optimise-lq-langserv 2.2/2.3): repeated resolver calls for one
+ * placeholder reuse one traversal/enumeration; member NAMES/symbols enumerate
+ * eagerly while display TYPES render lazily per property (wide-type completion
+ * never renders all property types). Successful and stable unknown lookups
+ * memoize within the request; unexpected checker failures do not publish.
+ */
 export function makeMemberResolver(
 	program: TsProgramLike | undefined,
 	fileName: string,
 	body: string,
-	bodyStartAbs: number
+	bodyStartAbs: number,
+	requestCache?: Map<number, Map<string, { typeString: string; symbol?: TsSymbolLike }> | null>
 ): (placeholderIndex: number) => Map<string, { typeString: string; symbol?: TsSymbolLike }> | null {
 	let sf: TsSourceFileLike | undefined
 	let checker: TsTypeCheckerLike | undefined
@@ -1529,16 +1678,30 @@ export function makeMemberResolver(
 	if (!sf || !checker) return () => null
 	const spans = placeholderAbsoluteSpans(body, bodyStartAbs)
 	const root = sf as unknown as AstNodeLike
+	const memo =
+		requestCache ??
+		new Map<number, Map<string, { typeString: string; symbol?: TsSymbolLike }> | null>()
 	return (
 		placeholderIndex: number
 	): Map<string, { typeString: string; symbol?: TsSymbolLike }> | null => {
+		if (memo.has(placeholderIndex)) return memo.get(placeholderIndex) ?? null
 		try {
 			const span = spans.find((s) => s.index === placeholderIndex)
-			if (!span) return null
+			if (!span) {
+				memo.set(placeholderIndex, null)
+				return null
+			}
+			countLqPhase('astLookup')
 			const node = deepestNodeAt(root, span.exprStart)
-			if (!node) return null
+			if (!node) {
+				memo.set(placeholderIndex, null)
+				return null
+			}
 			const t = checker?.getTypeAtLocation?.(node)
-			if (!t) return null
+			if (!t) {
+				memo.set(placeholderIndex, null)
+				return null
+			}
 			let element = t
 			if (checker?.isArrayType?.(t)) {
 				const el = checker?.getElementTypeOfArrayType?.(t)
@@ -1548,19 +1711,40 @@ export function makeMemberResolver(
 				const target = (t as { target?: unknown }).target
 				if (args && args.length === 1 && target !== undefined) element = args[0]
 			}
+			countLqPhase('memberEnum')
 			const props = checker?.getPropertiesOfType?.(element) ?? []
+			// Names/symbols enumerate now; display types render lazily per
+			// property (2.3): completion enumerates keys without rendering.
+			// Each entry caches its own rendered string after first access.
 			const out = new Map<string, { typeString: string; symbol?: TsSymbolLike }>()
 			for (const p of props) {
-				try {
-					const pt = checker?.getTypeOfSymbol?.(p)
-					out.set(p.name, {
-						typeString: checker?.typeToString?.(pt as TsTypeLike) ?? 'unknown',
-						symbol: p,
-					})
-				} catch {
-					out.set(p.name, { typeString: 'unknown', symbol: p })
+				const sym: TsSymbolLike = p
+				const box: { rendered?: string; failed?: boolean } = {}
+				const entry: { typeString: string; symbol?: TsSymbolLike } = {} as {
+					typeString: string
+					symbol?: TsSymbolLike
 				}
+				Object.defineProperty(entry, 'typeString', {
+					get(): string {
+						if (box.rendered === undefined && !box.failed) {
+							try {
+								countLqPhase('memberRender')
+								const pt = checker?.getTypeOfSymbol?.(sym)
+								box.rendered = checker?.typeToString?.(pt as TsTypeLike) ?? 'unknown'
+							} catch {
+								box.failed = true
+								box.rendered = 'unknown'
+							}
+						}
+						return box.rendered as string
+					},
+					enumerable: true,
+					configurable: false,
+				})
+				entry.symbol = sym
+				out.set(p.name, entry)
 			}
+			memo.set(placeholderIndex, out)
 			return out
 		} catch {
 			return null

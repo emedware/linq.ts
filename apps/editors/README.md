@@ -93,6 +93,56 @@ workspace source, so packing includes scanner fixes without a separate LQ build.
 `tests/textmate.test.ts` runs the emitted injection with VSCode's TypeScript
 grammar and TextMate/Oniguruma engines. Set `LQ_TEST_EXTENSION_DIR` to an extracted
 VSIX's `extension/` directory to run those checks against the archive itself.
+## Performance (benchmarks and caching)
+
+Warm-request budgets (regression-gated in `tests/optimise.test.ts`):
+
+- Warm unchanged diagnostics perform zero repeat template discovery,
+  parsing, or already-resolved member enumeration (syntax LRU hit).
+- One interpolation-node lookup visits no AST node more than once
+  (single semantic-child path; `forEachChild`, `getChildren` fallback only).
+- Ordinary diagnostics/hover/completion build zero project rename indexes;
+  explicit rename remains the only project-wide operation.
+- Member names/symbols enumerate eagerly; display types render lazily per
+  property (wide-type completion never renders all property types).
+
+Caches (per plugin instance / project):
+
+- Syntax LRU: 64 file/tag entries, 8 MiB retained-source budget (UTF-16
+  bytes); latest version per file/tag; oversize files stay request-local.
+- Semantic entries: scoped to the current program identity; replacing the
+  program drops the previous generation. Hosts without a trustworthy
+  generation identity get request-local semantics only.
+- Only completed stages publish; syntax errors are reusable results while
+  unexpected failures/cancellation never poison the cache.
+- No polling or background work. Request contexts never retain the program.
+
+Benchmark (`scripts/bench-ls.ts`, report in `bench/baseline.json`):
+
+```sh
+pnpm --filter @linq.ts/lq-editors bench:ls
+pnpm --filter @linq.ts/lq-editors bench:ls -- --save bench/after.json
+```
+
+Runs cold/warm diagnostics, hover, and completion over no-query,
+multi-query, deeply nested interpolation, wide source types, writes, and
+malformed-neighbor fixtures against a real TypeScript language service.
+Reports native baseline and LQ overhead separately (median/p95, operation
+counters, cache behavior, environment). Counter budgets are CI gates;
+timings are comparative evidence only (same environment before/after).
+
+## Editor validation boundary (static, non-executing)
+
+Editor/build validation analyzes query syntax and expressions without
+constructing or executing runtime query plans or evaluating user
+interpolation expressions (`validateStaticAnalysis` /
+`validateStaticWriteTemplate` in `packages/lq/src/desugar.ts`). Acceptance
+and diagnostic text match the runtime validator for statically checkable
+cases, including valid-but-uncompilable shapes. Dynamic source kinds stay
+runtime-authoritative. The previous executing path is retained only as a
+parity-test oracle until coverage passes; production never falls back to
+executing validation.
+
 ## Hover and completion (supported scopes and limits)
 
 Hover (`u: User`, `u.age: number`) and member completion (`u.` / `u.na`)

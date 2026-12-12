@@ -4294,3 +4294,501 @@ function wrapParseError(
 		`lq: clause ${clauseIndex} (${kind}) ${msg}: \`${fragment.trim()}\``
 	)
 }
+
+/**
+ * Shared parsed static analysis for the editor without query execution
+ * (optimise-lq-langserv 4.1/4.2): validate clause syntax, identifier scope,
+ * expression grammar, and write structure without constructing runtime
+ * query plans or invoking stores, and without evaluating user interpolation
+ * expressions. Uses the same message constructors (`fail`) and the same
+ * structural splits. Valid-but-uncompilable shapes stay valid.
+ */
+export function validateStaticAnalysis(body: string, valuesLength: number): { clauses: number } {
+	const parsed = parseLqBody(body, valuesLength)
+	const clauses = parsed.clauses
+	if (parsed.maxPlaceholder >= valuesLength) {
+		throw new LqSyntaxError(
+			clauses.length,
+			'select',
+			'',
+			`lq: template references \${${parsed.maxPlaceholder}} but only ${valuesLength} value(s) were supplied`
+		)
+	}
+	const firstKind: string | undefined = clauses[0]?.kind
+	if (firstKind === 'update' || firstKind === 'delete' || firstKind === 'insert') {
+		validateStaticWriteTemplate(body, valuesLength)
+		return { clauses: clauses.length }
+	}
+	desugarStaticProbe(body, valuesLength)
+	return { clauses: clauses.length }
+}
+function makeLambdaStatic(paramNames: string[], bodyText: string): (...args: never[]) => unknown {
+	const masked = bodyText.replace(/\0(\d+)\0/g, (m) => '0'.repeat(m.length))
+	const src = `(${paramNames.join(', ')}) => (${masked})`
+	return new Function(`return (${src});`)() as (...args: never[]) => unknown
+}
+/** Parse-gate mirroring the runtime `parsePredicate` check for where fragments (no execution). */
+function probePredicate(
+	fragment: string,
+	scopeVars: ReadonlySet<string>,
+	clauseIndex: number,
+	kind: string,
+	text: string
+): void {
+	const masked = fragment.replace(/\0(\d+)\0/g, (m) => '0'.repeat(m.length))
+	const scope = [...scopeVars]
+	const params = scope.length > 0 ? [scope[0]] : ['__row']
+	try {
+		parsePredicate(makeLambdaStatic(params, masked) as (entry: never) => boolean)
+		return
+	} catch {
+		/* fall through to scalar */
+	}
+	try {
+		parseScalarLambda(makeLambdaStatic(params, masked) as (entry: never) => unknown)
+	} catch (e) {
+		throw wrapParseErrorStatic(e, clauseIndex, kind, text)
+	}
+}
+function wrapParseErrorStatic(
+	e: unknown,
+	clauseIndex: number,
+	kind: string,
+	fragment: string
+): never {
+	const msg = (e as Error).message ?? String(e)
+	throw new LqSyntaxError(
+		clauseIndex,
+		kind,
+		fragment,
+		`lq: clause ${clauseIndex} (${kind}) ${msg}: \`${fragment.trim()}\``
+	)
+}
+function probeParse(fragment: string): void {
+	const masked = fragment.replace(/\0(\d+)\0/g, (m) => '0'.repeat(m.length))
+	parse(`(function(){ return (${masked}); })`, { ecmaVersion: 2020 })
+}
+export function validateStaticWriteTemplate(body: string, valuesLength: number): void {
+	const parsed = parseLqBody(body, valuesLength)
+	const mergedHead = mergeWriteSourceFrom(parsed.clauses[0].text.trim(), parsed.clauses.slice(1))
+	const headForValidation = { ...parsed.clauses[0], text: mergedHead.headText }
+	const spec = validateWriteHead(headForValidation, valuesLength)
+	const scopeVars = new Set<string>()
+	if (spec.rangeVar) scopeVars.add(spec.rangeVar)
+	if (spec.sourceVar) {
+		if (scopeVars.has(spec.sourceVar))
+			fail(
+				parsed.clauses[0].index,
+				parsed.clauses[0].kind,
+				parsed.clauses[0].text,
+				`source variable '${spec.sourceVar}' shadows the target variable`
+			)
+		scopeVars.add(spec.sourceVar)
+	}
+	const shape = validateWriteClauses(
+		spec.op,
+		parsed.clauses[0].index,
+		parsed.clauses[0].kind,
+		parsed.clauses[0].text,
+		parsed.clauses.slice(1 + mergedHead.consumed),
+		scopeVars
+	)
+	if (spec.targetKey !== null && spec.sourceKey !== null) {
+		for (const [frag, label] of [
+			[spec.targetKey, 'on'],
+			[spec.sourceKey, 'equals'],
+		] as const) {
+			checkIdents(frag, scopeVars, new Map(), new Set(), 1, label)
+			try {
+				probeParse(frag)
+			} catch (e) {
+				fail(1, label, frag, `expression does not parse (${(e as Error).message})`)
+			}
+		}
+	}
+	const lets = new Map<string, string>()
+	for (const frag of shape.wheres) {
+		checkIdents(frag, scopeVars, lets, new Set(), 1, 'where')
+		try {
+			probeParse(applyLets(frag, lets))
+		} catch (e) {
+			fail(1, 'where', frag, `expression does not parse (${(e as Error).message})`)
+		}
+	}
+	if (shape.selectFrag) {
+		checkIdents(shape.selectFrag, scopeVars, lets, new Set(), 1, 'select')
+		const rawFrag = shape.selectFrag.trim()
+		const isScalar =
+			!rawFrag.startsWith('{') &&
+			(spec.op === 'insert'
+				? isScalarSelectable(shape.selectFrag, scopeVars)
+				: isBareRangeRef(rawFrag, scopeVars))
+		if (!rawFrag.startsWith('{') && !isScalar) {
+			fail(
+				1,
+				'select',
+				rawFrag,
+				'the terminal `select` must be an object literal (`select { … }`) describing the record'
+			)
+		}
+	}
+	void spec
+}
+/**
+ * Static probe mirroring `desugar`'s validation path without execution:
+ * clause splits, identifier scope, and expression parse probes over
+ * marker-masked text. Throws the same `LqSyntaxError` diagnostics; returns
+ * silently when the template is language-valid (incl.
+ * valid-but-uncompilable shapes). Never touches providers, never evaluates
+ * placeholder values, never builds query plans.
+ */
+function desugarStaticProbe(body: string, valuesLength: number): void {
+	const parsed = parseLqBody(body, valuesLength)
+	const clauses = parsed.clauses
+	const rangeVars = new Set<string>()
+	const lets = new Map<string, string>()
+	const letRenames = new Map<string, string>()
+	let fromCount = 0
+	let selectSeen = false
+	let chainJoinCount = 0
+	let joinPending = false
+	let groupIntoKey: { elem: string; key: string; scopeVar: string } | null = null
+	const pendingJoins: {
+		rangeVar: string
+		srcIdx: number | null
+		intoVar: string | null
+		outerVar: string
+		outerKey: string
+		innerKey: string
+	}[] = []
+	const scopeOf = (): string[] => [...rangeVars]
+	for (const rawClause of clauses) {
+		const { index, kind } = rawClause
+		const letDef = kind === 'let' ? splitLetFragment(rawClause.text.trim()) : null
+		const text =
+			letDef === null
+				? applyLetRenames(rawClause.text, letRenames)
+				: `${letDef.name} = ${applyLetRenames(letDef.expr, letRenames)}`
+		const frag = text.trim()
+		if (kind === 'from') {
+			fromCount++
+			if (selectSeen) fail(index, kind, text, 'no clause may follow the terminal `select`')
+			const dif = matchDefaultIfEmpty(frag)
+			if (dif) {
+				if (pendingJoins.length === 0)
+					fail(
+						index,
+						kind,
+						text,
+						'`from ... in <g>.DefaultIfEmpty()` needs a preceding `join ... into <g>` for the same group'
+					)
+				const j = pendingJoins[pendingJoins.length - 1]
+				if (dif.groupVar !== j.intoVar)
+					fail(
+						index,
+						kind,
+						text,
+						`'${dif.groupVar}.DefaultIfEmpty()' does not match the pending \`join ... into ${j.intoVar}\``
+					)
+				if (fromCount > 2 || rangeVars.size > 1)
+					fail(
+						index,
+						kind,
+						text,
+						'left-join `from` after `join...into` supports only a single base range variable'
+					)
+				noMarkers(dif.defaultText ?? '', index, kind)
+				if (dif.defaultText) {
+					checkIdents(
+						applyLets(dif.defaultText, lets),
+						rangeVars,
+						lets,
+						new Set([dif.rangeVar]),
+						index,
+						kind
+					)
+					try {
+						probeParse(applyLets(dif.defaultText, lets))
+					} catch (e) {
+						fail(index, kind, text, `expression does not parse (${(e as Error).message})`)
+					}
+				}
+				rangeVars.add(dif.rangeVar)
+				continue
+			}
+			const parts = splitFromFragment(frag)
+			if (!parts)
+				fail(
+					index,
+					kind,
+					text,
+					'expected `from <var> in ${src}` (or `from <var> in <group>.DefaultIfEmpty()`)'
+				)
+			if (fromCount === 1) {
+				const srcIdx = sourcePlaceholderIndex(parts.source)
+				if (srcIdx === null)
+					fail(index, kind, text, 'the first `from` source must be exactly one ${...} placeholder')
+				if (srcIdx >= valuesLength)
+					fail(
+						index,
+						kind,
+						text,
+						`placeholder \${${srcIdx}} is out of range (${valuesLength} value(s) supplied)`
+					)
+				rangeVars.add(parts.rangeVar)
+			} else {
+				const selParts = splitFromFragment(frag)
+				if (!selParts) fail(index, kind, text, 'expected `from <var> in <outer>.<member>`')
+				const srcIdx = sourcePlaceholderIndex(selParts.source)
+				if (srcIdx !== null) fail(index, kind, text, 'only the first `from` takes a ${...} source')
+				const mm = selParts.source
+					.trim()
+					.match(/^([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)$/)
+				if (!mm)
+					fail(
+						index,
+						kind,
+						text,
+						'second `from` must be `from <v> in <outer>.<member>` (selectMany over a member)'
+					)
+				if (!rangeVars.has(mm[1])) fail(index, kind, text, `unknown range variable '${mm[1]}'`)
+				if (selParts.rangeVar === mm[1] || rangeVars.has(selParts.rangeVar))
+					fail(index, kind, text, `from variable '${selParts.rangeVar}' shadows a range variable`)
+				if (lets.size > 0) fail(index, kind, text, '`let` before a second `from` is not supported')
+				if (joinPending)
+					fail(index, kind, text, '`from` after a non-terminal `join` is not supported')
+				if (groupIntoKey !== null)
+					fail(index, kind, text, '`from` after `group ... into` is not supported')
+				rangeVars.add(selParts.rangeVar)
+			}
+			continue
+		}
+		if (kind === 'let') {
+			if (selectSeen) fail(index, kind, text, 'no clause may follow the terminal `select`')
+			const s = splitLetFragment(frag)
+			if (!s) fail(index, kind, text, 'expected `let <name> = <expr>`')
+			const stored = freshLetName(s.name, rangeVars, lets)
+			noMarkers(s.expr, index, kind)
+			const expandedRhs = expandLetsFixpoint(applyLets(s.expr, lets), lets)
+			if (expandedRhs === null)
+				fail(index, kind, text, `let name '${s.name}' has a cyclic definition`)
+			checkIdents(expandedRhs as string, rangeVars, lets, new Set(), index, kind)
+			try {
+				probeParse(expandedRhs as string)
+			} catch (e) {
+				fail(index, kind, text, `expression does not parse (${(e as Error).message})`)
+			}
+			lets.set(stored, `(${expandedRhs as string})`)
+			if (stored !== s.name) letRenames.set(s.name, stored)
+			continue
+		}
+		if (kind === 'where') {
+			if (selectSeen) fail(index, kind, text, 'no clause may follow the terminal `select`')
+			if (/\bfrom\b/.test(maskStrings(frag)))
+				fail(
+					index,
+					kind,
+					text,
+					'subqueries (`from … select` inside an expression) are not supported'
+				)
+			if (groupIntoKey !== null) {
+				const expanded = applyLets(frag, lets)
+				const alias = [...rangeVars][0] ?? groupIntoKey.scopeVar
+				const maskedExpanded = expanded.replace(/\0(\d+)\0/g, (m) => '0'.repeat(m.length))
+				const rewritten = rewriteGroupKeyRef(maskedExpanded, alias, groupIntoKey.key)
+				if (rewritten === null) {
+					const predicate = rewriteGroupFragment(maskedExpanded, alias)
+					checkIdents(predicate, new Set(['key', 'entries']), new Map(), new Set(), index, kind)
+					try {
+						parseGroupPredicate(makeLambdaStatic(['key', 'entries'], predicate) as never)
+					} catch (e) {
+						throw wrapParseErrorStatic(e, index, kind, text)
+					}
+					continue
+				}
+				checkIdents(rewritten, new Set([groupIntoKey.scopeVar]), lets, new Set(), index, kind)
+				try {
+					probeParse(rewritten)
+				} catch (e) {
+					fail(index, kind, text, `expression does not parse (${(e as Error).message})`)
+				}
+				continue
+			}
+			checkIdents(applyLets(frag, lets), rangeVars, lets, new Set(), index, kind)
+			try {
+				probeParse(applyLets(frag, lets))
+			} catch (e) {
+				fail(index, kind, text, `expression does not parse (${(e as Error).message})`)
+			}
+			probePredicate(applyLets(frag, lets), rangeVars, index, kind, text)
+			continue
+		}
+		if (kind === 'orderby') {
+			if (selectSeen) fail(index, kind, text, 'no clause may follow the terminal `select`')
+			if (groupIntoKey !== null)
+				fail(
+					index,
+					kind,
+					text,
+					'`orderby` after `group ... into` is not supported — order before the `into`, or project with `select` then order'
+				)
+			if (joinPending)
+				fail(
+					index,
+					kind,
+					text,
+					'`orderby` between `join` and its `select` is not supported — project with `select` first'
+				)
+			const keys = splitOrderbyKeys(frag)
+			if (keys.length === 0 || keys.some((k) => !k.key))
+				fail(index, kind, text, 'expected `orderby <key> [ascending|descending] (, ...)`')
+			for (const k of keys) {
+				checkIdents(applyLets(k.key, lets), rangeVars, lets, new Set(), index, kind)
+				try {
+					probeParse(applyLets(k.key, lets))
+				} catch (e) {
+					fail(index, kind, text, `expression does not parse (${(e as Error).message})`)
+				}
+			}
+			continue
+		}
+		if (kind === 'join') {
+			if (selectSeen) fail(index, kind, text, 'no clause may follow the terminal `select`')
+			chainJoinCount++
+			if (chainJoinCount > 1) fail(index, kind, text, 'chained `join` is not supported')
+			if (joinPending)
+				fail(index, kind, text, 'chained `join` before the pending `join` selects is not supported')
+			if (groupIntoKey !== null)
+				fail(index, kind, text, '`join` after `group ... into` is not supported')
+			const s = splitJoinFragment(frag)
+			if (!s)
+				fail(index, kind, text, 'expected `join <v> in ${src} on <ok> equals <ik> [into <g>]`')
+			const srcIdx = sourcePlaceholderIndex(s.srcText)
+			if (srcIdx === null)
+				fail(index, kind, text, 'the `join` source must be exactly one ${...} placeholder')
+			if (srcIdx >= valuesLength)
+				fail(index, kind, text, `placeholder \${${srcIdx}} is out of range`)
+			if (isSelectManyTarget(s.srcText))
+				fail(index, kind, text, 'join source must be a placeholder, not a member path')
+			checkIdents(applyLets(s.outerKey, lets), rangeVars, lets, new Set(), index, kind)
+			checkIdents(
+				applyLets(s.innerKey, lets),
+				new Set([...scopeOf(), s.rangeVar]),
+				lets,
+				new Set(),
+				index,
+				kind
+			)
+			try {
+				probeParse(s.outerKey)
+				probeParse(s.innerKey)
+			} catch (e) {
+				fail(index, kind, text, `expression does not parse (${(e as Error).message})`)
+			}
+			if (s.intoVar) {
+				if ([...rangeVars].some((v) => v === s.intoVar))
+					fail(index, kind, text, `join group name '${s.intoVar}' shadows a range variable`)
+				pendingJoins.push({
+					rangeVar: s.rangeVar,
+					srcIdx,
+					intoVar: s.intoVar,
+					outerVar: [...rangeVars][0],
+					outerKey: s.outerKey,
+					innerKey: s.innerKey,
+				})
+			} else {
+				rangeVars.add(s.rangeVar)
+				joinPending = true
+			}
+			continue
+		}
+		if (kind === 'group') {
+			if (selectSeen) fail(index, kind, text, '`select` before `group` is not supported')
+			if (joinPending)
+				fail(index, kind, text, '`group` after a non-terminal `join` is not supported')
+			const s = splitGroupFragment(frag)
+			if (!s) fail(index, kind, text, 'expected `group <elem> by <key> [into <g>]`')
+			if (/\bfrom\b/.test(maskStrings(s.element)) || /\bfrom\b/.test(maskStrings(s.key)))
+				fail(index, kind, text, 'subqueries are not supported')
+			checkIdents(applyLets(s.element, lets), rangeVars, lets, new Set(), index, kind)
+			checkIdents(applyLets(s.key, lets), rangeVars, lets, new Set(), index, kind)
+			try {
+				probeParse(s.element)
+				probeParse(s.key)
+			} catch (e) {
+				fail(index, kind, text, `expression does not parse (${(e as Error).message})`)
+			}
+			if (s.intoVar) {
+				const preScope = [...rangeVars][0] ?? s.intoVar
+				rangeVars.clear()
+				rangeVars.add(s.intoVar)
+				groupIntoKey = { elem: s.element, key: s.key, scopeVar: preScope }
+			} else selectSeen = true
+			continue
+		}
+		if (kind === 'select') {
+			const intoSplit = splitTopLevelIntoSelect(frag)
+			if (intoSplit) {
+				selectSeen = false
+				if (/\bfrom\b/.test(maskStrings(intoSplit[0])))
+					fail(index, kind, text, 'subqueries are not supported')
+				const normalizedExpr = normalizeSelectFragment(
+					intoSplit[0].trim(),
+					visibleSelectVars(
+						rangeVars,
+						pendingJoins.map((j) => ({ outerVar: j.outerVar, intoVar: j.intoVar }))
+					),
+					index,
+					kind,
+					text
+				)
+				assertNoDuplicateOutputKeys(normalizedExpr, index, kind, text)
+				if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(intoSplit[1].trim()))
+					fail(index, kind, text, 'expected `select <expr> into <g>`')
+				checkIdents(applyLets(normalizedExpr, lets), rangeVars, lets, new Set(), index, kind)
+				rangeVars.clear()
+				rangeVars.add(intoSplit[1].trim())
+			} else {
+				if (selectSeen) fail(index, kind, text, 'only one terminal `select` is allowed')
+				selectSeen = true
+				if (joinPending) joinPending = false
+				const normalized = normalizeSelectFragment(
+					frag,
+					visibleSelectVars(
+						rangeVars,
+						pendingJoins.map((j) => ({ outerVar: j.outerVar, intoVar: j.intoVar }))
+					),
+					index,
+					kind,
+					text
+				)
+				assertNoDuplicateOutputKeys(normalized, index, kind, text)
+				checkIdents(
+					applyLets(normalized, lets),
+					visibleSelectVars(
+						rangeVars,
+						pendingJoins.map((j) => ({ outerVar: j.outerVar, intoVar: j.intoVar }))
+					),
+					lets,
+					new Set(),
+					index,
+					kind
+				)
+				try {
+					probeParse(applyLets(normalized, lets))
+				} catch (e) {
+					fail(index, kind, text, `expression does not parse (${(e as Error).message})`)
+				}
+			}
+			continue
+		}
+		fail(index, kind, text, `unsupported clause`)
+	}
+	if (!clauses.some((c) => c.kind === 'select'))
+		fail(
+			clauses[clauses.length - 1].index,
+			clauses[clauses.length - 1].kind,
+			clauses[clauses.length - 1].text,
+			'a query must end with `select`'
+		)
+}

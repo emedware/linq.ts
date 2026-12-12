@@ -18,7 +18,8 @@
     "test:watch": "mocha watch",
     "emit:vscode": "tsx scripts/emit-vscode.ts",
     "check:grammars": "tsx scripts/check-grammars.ts",
-    "pack:vsix": "pnpm build && pnpm emit:vscode && cd generated/vscode-lq && vsce package --out ../../dist/linq-ts.vsix"
+    "pack:vsix": "pnpm build && pnpm emit:vscode && cd generated/vscode-lq && vsce package --out ../../dist/linq-ts.vsix",
+    "bench:ls": "tsx scripts/bench-ls.ts"
   },
   "types": "./dist/index.d.ts",
   "devDependencies": {

@@ -775,6 +775,30 @@ function locateRanged(
  * gates. Returns null for unsupported scopes or unresolvable sources
  * (unknown-source fallback: syntax diagnostics stay authoritative).
  */
+/** Per-request shared parsed-entry memo (optimise-lq-langserv 3.5): one
+ * parsed/mapped template analysis reused by diagnostics, hover, completion,
+ * and navigation instead of each rescanning/reparsing. Keyed by exact body
+ * text; the caller owns the map for exactly one request (never cross-request).
+ * Public result containers stay fresh: callers must not mutate the returned
+ * analysis (identity consumers read through it).
+ */
+export type ParsedEntryCache = Map<string, LqTemplateAnalysis | null>
+export function createParsedEntryCache(): ParsedEntryCache {
+	return new Map()
+}
+export function analyzeTemplateShared(
+	body: string,
+	resolve: ElementResolver,
+	cache?: ParsedEntryCache
+): LqTemplateAnalysis | null {
+	if (cache) {
+		if (cache.has(body)) return cache.get(body) ?? null
+		const a = analyzeTemplate(body, resolve)
+		cache.set(body, a)
+		return a
+	}
+	return analyzeTemplate(body, resolve)
+}
 export function analyzeTemplate(body: string, resolve: ElementResolver): LqTemplateAnalysis | null {
 	const read = analyzeSingleFrom(body)
 	if (read) {

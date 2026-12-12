@@ -21,17 +21,17 @@
  */
 import '@linq.ts/core/mem'
 import type { MemFeatureId } from '@linq.ts/core'
-import { type AExecutor, type AStore, ATable, MemStore } from '@linq.ts/core'
+
 import {
 	type AnalyzeOptions,
 	analyzeStructure,
 	analyzeWriteStructure,
 	collectEmitFeatures,
-	desugar,
 	emitMethodCalls,
 	emitWriteCall,
 	explainReadFallback,
-	validateWriteTemplate,
+	validateStaticAnalysis,
+	validateStaticWriteTemplate,
 } from './desugar'
 import {
 	mapMarkedToSource,
@@ -254,27 +254,10 @@ function validateBody(body: string): void {
 			if (op.type === 'leftJoin') sourceIdx.add(op.innerSrc)
 		}
 	}
-	const stubs: unknown[] = Array.from({ length: count }, (_, i) => (sourceIdx.has(i) ? [] : 0))
-	desugar(marked, stubs).run()
-}
-
-/** Stub table so validation mirrors runtime checks without executing. */
-class StubTable extends ATable<object, unknown> {
-	readonly handle = {}
-	readonly owner: AExecutor<unknown>
-	constructor(private readonly stubStore: unknown) {
-		super()
-		this.owner = stubStore as AExecutor<unknown>
-	}
-	get store(): AStore<unknown> {
-		return this.stubStore as AStore<unknown>
-	}
-	protected queryable(): never {
-		throw new Error('stub')
-	}
-}
-function stubWriteTarget(): unknown {
-	return new StubTable(MemStore.instance)
+	// Static editor/build validation (optimise-lq-langserv 4.1): shared parsed
+	// analysis only. Never constructs query plans or executes placeholder
+	// values; diagnostics stay identical to the runtime path.
+	validateStaticAnalysis(marked, count)
 }
 
 /** Check a write template body end-to-end (shape + expression validation).
@@ -284,9 +267,8 @@ function stubWriteTarget(): unknown {
  * stubs to surface the real clause-level cause.
  */
 function throwWriteDiagnostic(marked: string, count: number): never {
-	const stubs: unknown[] = Array.from({ length: count }, () => 0)
-	validateWriteTemplate(marked, stubs)
-	throw new Error('unreachable: validateWriteTemplate must throw for invalid writes')
+	validateStaticWriteTemplate(marked, count)
+	throw new Error('unreachable: static write validation must throw for invalid writes')
 }
 
 function validateWriteBody(marked: string, count: number): void {
@@ -297,10 +279,9 @@ function validateWriteBody(marked: string, count: number): void {
 		throwWriteDiagnostic(marked, count)
 		return
 	}
-	const stubs: unknown[] = Array.from({ length: count }, () => 0)
-	stubs[analysis.targetIndex] = stubWriteTarget()
-	if (analysis.sourceIndex >= 0) stubs[analysis.sourceIndex] = []
-	validateWriteTemplate(marked, stubs)
+	// Static write validation: no stub stores, no query-plan construction,
+	// no user-interpolation execution. Same diagnostics via shared checks.
+	validateStaticWriteTemplate(marked, count)
 }
 
 export function validateSource(source: string, id: string, tag = 'lq'): string[] {
@@ -390,10 +371,7 @@ export function compileBody(body: string, options: AnalyzeOptions = {}): string 
 	if (writeAnalysis) {
 		try {
 			// Emitted write must construct exactly as the runtime tag does.
-			const stubs: unknown[] = Array.from({ length: exprs.length }, () => 0)
-			stubs[writeAnalysis.targetIndex] = stubWriteTarget()
-			if (writeAnalysis.sourceIndex >= 0) stubs[writeAnalysis.sourceIndex] = []
-			validateWriteTemplate(marked, stubs)
+			validateStaticWriteTemplate(marked, exprs.length)
 		} catch (e) {
 			throw new Error(`lq: cannot compile write template: ${(e as Error).message}`)
 		}

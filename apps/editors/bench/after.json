@@ -1,0 +1,528 @@
+{
+  "tool": "bench:ls",
+  "runtime": {
+    "node": "v26.13.1",
+    "typescript": "5.9.3"
+  },
+  "machine": {
+    "platform": "linux",
+    "arch": "x64",
+    "cpus": 24,
+    "totalmem": 67143471104
+  },
+  "methodology": "warm-up 3 iterations, 11 measured repeats; median/p95 per fixture/op; counters from the first measured repeat; cold = fresh plugin instance, warm = reused instance",
+  "fixtures": [
+    {
+      "name": "no-query",
+      "bytes": 42
+    },
+    {
+      "name": "multi-query",
+      "bytes": 577
+    },
+    {
+      "name": "deep-nesting",
+      "bytes": 295
+    },
+    {
+      "name": "wide-source",
+      "bytes": 1703
+    },
+    {
+      "name": "writes",
+      "bytes": 164
+    },
+    {
+      "name": "malformed-neighbor",
+      "bytes": 216
+    }
+  ],
+  "rows": [
+    {
+      "fixture": "no-query",
+      "op": "diagnostics",
+      "coldMs": {
+        "median": 0.02354600000001028,
+        "p95": 0.06823099999996884
+      },
+      "warmMs": {
+        "median": 0.005718000000001666,
+        "p95": 0.009934000000043852
+      },
+      "nativeMs": {
+        "median": 0.00032900000007884955,
+        "p95": 0.0006400000000894579
+      },
+      "counters": {
+        "discovery": 1,
+        "parsing": 1,
+        "astLookup": 0,
+        "memberEnum": 0,
+        "memberRender": 0,
+        "validation": 1,
+        "projectIndex": 0,
+        "syntaxHit": 1,
+        "semanticHit": 0
+      }
+    },
+    {
+      "fixture": "no-query",
+      "op": "hover",
+      "coldMs": {
+        "median": 0.010398000000009233,
+        "p95": 0.019220000000018445
+      },
+      "warmMs": {
+        "median": 0.018563000000085594,
+        "p95": 0.06257900000002792
+      },
+      "nativeMs": {
+        "median": 0.012355000000070504,
+        "p95": 0.043522000000052685
+      },
+      "counters": {
+        "discovery": 0,
+        "parsing": 0,
+        "astLookup": 0,
+        "memberEnum": 0,
+        "memberRender": 0,
+        "validation": 0,
+        "projectIndex": 0,
+        "syntaxHit": 0,
+        "semanticHit": 0
+      }
+    },
+    {
+      "fixture": "no-query",
+      "op": "completion",
+      "coldMs": {
+        "median": 0.02180800000007821,
+        "p95": 0.032359999999926004
+      },
+      "warmMs": {
+        "median": 2.241076000000021,
+        "p95": 5.377117999999996
+      },
+      "nativeMs": {
+        "median": 2.236368999999968,
+        "p95": 2.4647030000000996
+      },
+      "counters": {
+        "discovery": 0,
+        "parsing": 0,
+        "astLookup": 0,
+        "memberEnum": 0,
+        "memberRender": 0,
+        "validation": 0,
+        "projectIndex": 0,
+        "syntaxHit": 0,
+        "semanticHit": 0
+      }
+    },
+    {
+      "fixture": "multi-query",
+      "op": "diagnostics",
+      "coldMs": {
+        "median": 1.0399730000000318,
+        "p95": 7.495732000000089
+      },
+      "warmMs": {
+        "median": 0.2755059999999503,
+        "p95": 0.4978240000000369
+      },
+      "nativeMs": {
+        "median": 0.00028300000008130155,
+        "p95": 0.0007839999999532665
+      },
+      "counters": {
+        "discovery": 1,
+        "parsing": 1,
+        "astLookup": 2,
+        "memberEnum": 2,
+        "memberRender": 2,
+        "validation": 1,
+        "projectIndex": 0,
+        "syntaxHit": 1,
+        "semanticHit": 0
+      }
+    },
+    {
+      "fixture": "multi-query",
+      "op": "hover",
+      "coldMs": {
+        "median": 0.007590000000050168,
+        "p95": 0.013685000000009495
+      },
+      "warmMs": {
+        "median": 0.011736000000041713,
+        "p95": 0.0156809999999723
+      },
+      "nativeMs": {
+        "median": 0.006355999999982487,
+        "p95": 0.01130200000000059
+      },
+      "counters": {
+        "discovery": 0,
+        "parsing": 0,
+        "astLookup": 0,
+        "memberEnum": 0,
+        "memberRender": 0,
+        "validation": 0,
+        "projectIndex": 0,
+        "syntaxHit": 0,
+        "semanticHit": 0
+      }
+    },
+    {
+      "fixture": "multi-query",
+      "op": "completion",
+      "coldMs": {
+        "median": 0.017726999999922555,
+        "p95": 0.02819800000008854
+      },
+      "warmMs": {
+        "median": 2.3213400000000775,
+        "p95": 4.88741600000003
+      },
+      "nativeMs": {
+        "median": 2.302974000000063,
+        "p95": 2.4323610000000144
+      },
+      "counters": {
+        "discovery": 0,
+        "parsing": 0,
+        "astLookup": 0,
+        "memberEnum": 0,
+        "memberRender": 0,
+        "validation": 0,
+        "projectIndex": 0,
+        "syntaxHit": 0,
+        "semanticHit": 0
+      }
+    },
+    {
+      "fixture": "deep-nesting",
+      "op": "diagnostics",
+      "coldMs": {
+        "median": 0.18053899999995338,
+        "p95": 0.33052500000007967
+      },
+      "warmMs": {
+        "median": 0.052325999999993655,
+        "p95": 0.09603900000001886
+      },
+      "nativeMs": {
+        "median": 0.00018799999998009298,
+        "p95": 0.0003970000000208529
+      },
+      "counters": {
+        "discovery": 1,
+        "parsing": 1,
+        "astLookup": 2,
+        "memberEnum": 2,
+        "memberRender": 2,
+        "validation": 1,
+        "projectIndex": 0,
+        "syntaxHit": 1,
+        "semanticHit": 0
+      }
+    },
+    {
+      "fixture": "deep-nesting",
+      "op": "hover",
+      "coldMs": {
+        "median": 0.007621999999855689,
+        "p95": 0.01182199999993827
+      },
+      "warmMs": {
+        "median": 0.008672999999816966,
+        "p95": 0.015750999999909254
+      },
+      "nativeMs": {
+        "median": 0.005583000000115135,
+        "p95": 0.006114999999908832
+      },
+      "counters": {
+        "discovery": 0,
+        "parsing": 0,
+        "astLookup": 0,
+        "memberEnum": 0,
+        "memberRender": 0,
+        "validation": 0,
+        "projectIndex": 0,
+        "syntaxHit": 0,
+        "semanticHit": 0
+      }
+    },
+    {
+      "fixture": "deep-nesting",
+      "op": "completion",
+      "coldMs": {
+        "median": 0.01812200000017583,
+        "p95": 0.02690200000006371
+      },
+      "warmMs": {
+        "median": 2.2508929999999054,
+        "p95": 2.521983999999975
+      },
+      "nativeMs": {
+        "median": 2.2384779999999864,
+        "p95": 4.45007099999998
+      },
+      "counters": {
+        "discovery": 0,
+        "parsing": 0,
+        "astLookup": 0,
+        "memberEnum": 0,
+        "memberRender": 0,
+        "validation": 0,
+        "projectIndex": 0,
+        "syntaxHit": 0,
+        "semanticHit": 0
+      }
+    },
+    {
+      "fixture": "wide-source",
+      "op": "diagnostics",
+      "coldMs": {
+        "median": 0.2160700000001725,
+        "p95": 0.25987000000009175
+      },
+      "warmMs": {
+        "median": 0.08615600000007362,
+        "p95": 0.09591599999998834
+      },
+      "nativeMs": {
+        "median": 0.00020100000006095797,
+        "p95": 0.0002480000000559812
+      },
+      "counters": {
+        "discovery": 1,
+        "parsing": 1,
+        "astLookup": 2,
+        "memberEnum": 2,
+        "memberRender": 2,
+        "validation": 1,
+        "projectIndex": 0,
+        "syntaxHit": 1,
+        "semanticHit": 0
+      }
+    },
+    {
+      "fixture": "wide-source",
+      "op": "hover",
+      "coldMs": {
+        "median": 0.007577999999966778,
+        "p95": 0.011909000000059677
+      },
+      "warmMs": {
+        "median": 0.010929999999916618,
+        "p95": 0.017323000000033062
+      },
+      "nativeMs": {
+        "median": 0.005310000000008586,
+        "p95": 0.013343999999960943
+      },
+      "counters": {
+        "discovery": 0,
+        "parsing": 0,
+        "astLookup": 0,
+        "memberEnum": 0,
+        "memberRender": 0,
+        "validation": 0,
+        "projectIndex": 0,
+        "syntaxHit": 0,
+        "semanticHit": 0
+      }
+    },
+    {
+      "fixture": "wide-source",
+      "op": "completion",
+      "coldMs": {
+        "median": 0.02041200000007848,
+        "p95": 0.029080000000021755
+      },
+      "warmMs": {
+        "median": 2.3182420000000548,
+        "p95": 2.6309389999998984
+      },
+      "nativeMs": {
+        "median": 2.2961860000000343,
+        "p95": 4.978914000000032
+      },
+      "counters": {
+        "discovery": 0,
+        "parsing": 0,
+        "astLookup": 0,
+        "memberEnum": 0,
+        "memberRender": 0,
+        "validation": 0,
+        "projectIndex": 0,
+        "syntaxHit": 0,
+        "semanticHit": 0
+      }
+    },
+    {
+      "fixture": "writes",
+      "op": "diagnostics",
+      "coldMs": {
+        "median": 0.25436800000011317,
+        "p95": 4.088884999999891
+      },
+      "warmMs": {
+        "median": 0.07436300000017582,
+        "p95": 0.13157700000010664
+      },
+      "nativeMs": {
+        "median": 0.00023099999998521525,
+        "p95": 0.0004220000000714208
+      },
+      "counters": {
+        "discovery": 1,
+        "parsing": 1,
+        "astLookup": 2,
+        "memberEnum": 2,
+        "memberRender": 2,
+        "validation": 1,
+        "projectIndex": 0,
+        "syntaxHit": 1,
+        "semanticHit": 0
+      }
+    },
+    {
+      "fixture": "writes",
+      "op": "hover",
+      "coldMs": {
+        "median": 0.007429000000001906,
+        "p95": 0.01547700000014629
+      },
+      "warmMs": {
+        "median": 0.007848999999851003,
+        "p95": 0.013693000000102984
+      },
+      "nativeMs": {
+        "median": 0.0055230000000392465,
+        "p95": 0.013033999999834123
+      },
+      "counters": {
+        "discovery": 0,
+        "parsing": 0,
+        "astLookup": 0,
+        "memberEnum": 0,
+        "memberRender": 0,
+        "validation": 0,
+        "projectIndex": 0,
+        "syntaxHit": 0,
+        "semanticHit": 0
+      }
+    },
+    {
+      "fixture": "writes",
+      "op": "completion",
+      "coldMs": {
+        "median": 0.019700000000057116,
+        "p95": 0.028943000000026586
+      },
+      "warmMs": {
+        "median": 2.3915739999999914,
+        "p95": 4.702103999999963
+      },
+      "nativeMs": {
+        "median": 2.356674000000112,
+        "p95": 2.6520000000000437
+      },
+      "counters": {
+        "discovery": 0,
+        "parsing": 0,
+        "astLookup": 0,
+        "memberEnum": 0,
+        "memberRender": 0,
+        "validation": 0,
+        "projectIndex": 0,
+        "syntaxHit": 0,
+        "semanticHit": 0
+      }
+    },
+    {
+      "fixture": "malformed-neighbor",
+      "op": "diagnostics",
+      "coldMs": {
+        "median": 0.4026080000001002,
+        "p95": 0.5478380000001835
+      },
+      "warmMs": {
+        "median": 0.10551800000007461,
+        "p95": 3.9830769999998665
+      },
+      "nativeMs": {
+        "median": 0.00023799999985385512,
+        "p95": 0.0005899999998746353
+      },
+      "counters": {
+        "discovery": 1,
+        "parsing": 1,
+        "astLookup": 2,
+        "memberEnum": 2,
+        "memberRender": 2,
+        "validation": 1,
+        "projectIndex": 0,
+        "syntaxHit": 1,
+        "semanticHit": 0
+      }
+    },
+    {
+      "fixture": "malformed-neighbor",
+      "op": "hover",
+      "coldMs": {
+        "median": 0.00818699999990713,
+        "p95": 0.013592000000016924
+      },
+      "warmMs": {
+        "median": 0.007992000000058397,
+        "p95": 0.010192999999844687
+      },
+      "nativeMs": {
+        "median": 0.005327000000079352,
+        "p95": 0.011650000000145155
+      },
+      "counters": {
+        "discovery": 0,
+        "parsing": 0,
+        "astLookup": 0,
+        "memberEnum": 0,
+        "memberRender": 0,
+        "validation": 0,
+        "projectIndex": 0,
+        "syntaxHit": 0,
+        "semanticHit": 0
+      }
+    },
+    {
+      "fixture": "malformed-neighbor",
+      "op": "completion",
+      "coldMs": {
+        "median": 0.01840700000002471,
+        "p95": 0.02746700000011515
+      },
+      "warmMs": {
+        "median": 2.3444070000000465,
+        "p95": 2.7051880000001347
+      },
+      "nativeMs": {
+        "median": 2.3222370000000865,
+        "p95": 4.526300999999876
+      },
+      "counters": {
+        "discovery": 0,
+        "parsing": 0,
+        "astLookup": 0,
+        "memberEnum": 0,
+        "memberRender": 0,
+        "validation": 0,
+        "projectIndex": 0,
+        "syntaxHit": 0,
+        "semanticHit": 0
+      }
+    }
+  ]
+}
