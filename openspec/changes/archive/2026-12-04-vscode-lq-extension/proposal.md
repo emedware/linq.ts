@@ -6,7 +6,7 @@
 
 ## What Changes
 
-- Ship one VSCode extension (`Marketplace id linq-ts.lq`) from `apps/editors` that provides both:
+- Ship one VSCode extension (`Marketplace id emedware.vscode-lq`) from `apps/editors` that provides both:
   - TextMate colouring for `.lq` files + injected `<tag>...` templates inside TS/TSX/JS, generated from `grammar-def.ts` via `emit:vscode`.
   - TS Server diagnostics via `contributes.typescriptServerPlugins` (no separate LSP process), proxying `getSemanticDiagnostics` and mapping `validateSource()` errors to template ranges.
 - Tag name is configurable per user/workspace (VSCode setting `lq.tagName`, default `"lq"`), honoured by colouring **and** diagnostics; `tsconfig.json` plugin entry (`compilerOptions.plugins`) overrides for per-project pinning.

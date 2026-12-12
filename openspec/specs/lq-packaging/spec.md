@@ -15,7 +15,7 @@ npm, and SHALL NOT publish editor surplus on npm: `packages/lq-ls` moves to
 `apps/editors` as `@linq.ts/lq-editors` (`"private": true`: TS Server plugin + LSP
 wrapper + grammar emit + generated VSCode artifact, moved out of
 `packages/lq/generated`) and distributes via VS Marketplace / OpenVSX / direct
-download (Marketplace id `linq-ts.lq`). `core` and `lq` SHALL NOT depend on the
+download (Marketplace id `emedware.vscode-lq`). `core` and `lq` SHALL NOT depend on the
 editor package.
 
 #### Scenario: Library install pulls no editor code

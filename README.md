@@ -94,7 +94,7 @@ Consumer agent skills ship in the published core tarball (`skills/collection-rec
 | `packages/idb` | `@linq.ts/idb` | IndexedDB provider for the browser. |
 | `packages/google-sheets` | `@linq.ts/google-sheets` | Native-table Google Sheets provider (spreadsheet as database). |
 | `packages/lq` | `@linq.ts/lq` | `lq` tagged-template DSL (`.` runtime, `./plugin` build plugin, `./grammars` editor grammars). |
-| `apps/editors` | private, never on npm | TS Server plugin + VSCode extension (`linq-ts.lq`): diagnostics + semantic tokens for `lq` templates. See its [README](./apps/editors/README.md). |
+| `apps/editors` | private, never on npm | TS Server plugin + VSCode extension (`emedware.vscode-lq`): diagnostics + semantic tokens for `lq` templates. See its [README](./apps/editors/README.md). |
 
 Related entry points: `@linq.ts/core/provide` (parsers + `MemCrudProvider` + engine pieces re-exported for providers),
 `@linq.ts/lq/plugin` (build plugin, node-only), `@linq.ts/lq/grammars` (pure grammar builders).

@@ -3,7 +3,7 @@
  *
  * TypeScript Server plugin first, LSP wrapper second. Distributed via editor
  * channels (VS Marketplace / OpenVSX / direct download, Marketplace id
- * `linq-ts.lq`), never installed by `npm install` of the library.
+ * `emedware.vscode-lq`), never installed by `npm install` of the library.
  *
  * Scope (decided in `lq-parity-finishing`, task 5.1): diagnostics parity.
  * The service locates `` lq`...` `` templates and reports diagnostics reusing

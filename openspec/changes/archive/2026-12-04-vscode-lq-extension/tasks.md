@@ -15,5 +15,5 @@
 ## 3. Launch, pack, parity
 
 - [x] 3.1 Add Extension Host launch config to `.vscode/launch.json` (`type: extensionHost`, `extensionDevelopmentPath: generated/vscode-lq`) and verify `F5` opens the host with colouring + diagnostics live, including a workspace that sets `lq.tagName: "linq"`.
-- [x] 3.2 Add `vsce package` dry-run docs/command and verify `code --install-extension` of the packed `.vsix` shows no missing-manifest errors and Marketplace metadata (`linq-ts.lq`) renders.
+- [x] 3.2 Add `vsce package` dry-run docs/command and verify `code --install-extension` of the packed `.vsix` shows no missing-manifest errors and Marketplace metadata (`emedware.vscode-lq`) renders.
 - [x] 3.3 Add grammar/parity fixture test (`where u.where > 0` colours only the clause; `parser.ts` splits the same boundary; custom-tag fixture colours/diagnoses identically) and verify `pnpm check:grammars && pnpm test` green.

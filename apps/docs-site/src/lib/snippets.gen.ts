@@ -96,7 +96,7 @@ export const codeHtml: Record<string, CodeSnippet> = {
 		lang: 'json',
 	},
 	'editors-vscode': {
-		html: '<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">code</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --install-extension</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> linq-ts.vscode-lq</span></span>\n<span class="line"></span>\n<span class="line"><span style="--shiki-light:#6A737D;--shiki-dark:#6A737D"># in your project</span></span>\n<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">npm</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> install</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> @linq.ts/lq</span></span>',
+		html: '<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">code</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF"> --install-extension</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> emedware.vscode-lq</span></span>\n<span class="line"></span>\n<span class="line"><span style="--shiki-light:#6A737D;--shiki-dark:#6A737D"># in your project</span></span>\n<span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0">npm</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> install</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF"> @linq.ts/lq</span></span>',
 		lang: 'bash',
 	},
 	'home-dev': {

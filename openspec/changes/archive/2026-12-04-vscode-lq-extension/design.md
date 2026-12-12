@@ -8,7 +8,7 @@ See proposal.md - Why. Current state: `apps/editors/src/index.ts` exports a plai
 
 **Goals:**
 
-- One `linq-ts.lq` VSIX from `apps/editors` giving colouring + tsserver diagnostics, `F5`-testable and `vsce`-packable.
+- One `emedware.vscode-lq` VSIX from `apps/editors` giving colouring + tsserver diagnostics, `F5`-testable and `vsce`-packable.
 - Tag name configurable (default `"lq"`), honoured identically by colouring and diagnostics.
 - Zero change to runtime/provider/build-plugin behaviour; zero editor code in `@linq.ts/lq` npm output.
 
@@ -37,7 +37,7 @@ See proposal.md - Why. Current state: `apps/editors/src/index.ts` exports a plai
 ## Migration Plan
 
 - Land behind no flag; `generated/` diff is additive; default tag `"lq"` keeps every existing template working with no config. Rollback: revert `apps/editors` + `generated/vscode-lq` to prior commit; `@linq.ts/lq` consumers unaffected.
-- Publish: `vsce package` -> upload to Marketplace + OpenVSX as `linq-ts.lq`; no npm publish of `apps/editors`.
+- Publish: `vsce package` -> upload to Marketplace + OpenVSX as `emedware.vscode-lq`; no npm publish of `apps/editors`.
 
 ## Open Questions
 

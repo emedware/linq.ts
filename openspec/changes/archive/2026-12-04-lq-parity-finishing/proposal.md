@@ -28,7 +28,7 @@ can claim versioned C# parity with a clean install story.
   npm. Move `@linq.ts/lq-ls` to `apps/editors` as `@linq.ts/lq-editors` (TS Server
   plugin + LSP wrapper + grammar emit + generated VSCode artifact, `"private":
   true`), distributed via editor channels (VS Marketplace / OpenVSX / direct
-  download, Marketplace id `linq-ts.lq`) and never installed by `npm install` of
+  download, Marketplace id `emedware.vscode-lq`) and never installed by `npm install` of
   the library. `core` and `lq` never depend on it (dependency arrows point inward
   only).
 - Adopt the top-level layout rule: folder = distribution channel. Workspace globs

@@ -27,8 +27,8 @@
 
 <h2 class="text-2xl font-bold mt-6">Edit LQ in VS Code</h2>
 <p class="py-4 opacity-80">
-	Install <a class="link" href="https://marketplace.visualstudio.com/items?itemName=linq-ts.vscode-lq">linq.ts — LQ DSL</a>
-	(<code>linq-ts.vscode-lq</code>) for highlighting, member completion, type hover, and
+	Install <a class="link" href="https://marketplace.visualstudio.com/items?itemName=emedware.vscode-lq">linq.ts — LQ DSL</a>
+	(<code>emedware.vscode-lq</code>) for highlighting, member completion, type hover, and
 	diagnostics inside TypeScript, TSX, and JavaScript templates. Completion follows nested
 	paths and clause-local bindings across joins, grouping, and continuations. Misspelled
 	members and definite comparison type mismatches are reported while you edit.

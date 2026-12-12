@@ -32,7 +32,7 @@
 ## 4. Packaging split (lq-packaging)
 
 - [x] 4.1 Move `packages/lq-ls` to `apps/editors` as private `@linq.ts/lq-editors`
-  (Marketplace id `linq-ts.lq`): move LS sources + grammar emit +
+  (Marketplace id `emedware.vscode-lq`): move LS sources + grammar emit +
   `generated/vscode-lq` out of `packages/lq`, keep builders in `lq`, and verify
   `pnpm build` + `check:grammars` pass with no `core`/`lq` dependency on the
   editor package.

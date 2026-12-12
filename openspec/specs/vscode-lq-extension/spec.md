@@ -8,10 +8,10 @@ Defines the single-VSIX product that lets users test lq colouring and diagnostic
 
 ### Requirement: Single extension ships colouring and diagnostics
 
-The system SHALL ship one VSCode extension (Marketplace id `linq-ts.lq`) from `apps/editors` that contributes TextMate colouring and TS Server diagnostics together, with no separate LSP process required for VSCode.
+The system SHALL ship one VSCode extension (Marketplace id `emedware.vscode-lq`) from `apps/editors` that contributes TextMate colouring and TS Server diagnostics together, with no separate LSP process required for VSCode.
 
 #### Scenario: Install one VSIX and get both
-- **WHEN** the user installs the `linq-ts.lq` VSIX in VSCode
+- **WHEN** the user installs the `emedware.vscode-lq` VSIX in VSCode
 - **THEN** `.lq` files are coloured, tag templates inside TS files are coloured, and template errors appear as diagnostics.
 
 ### Requirement: Configurable template tag name

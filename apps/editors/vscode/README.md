@@ -6,7 +6,7 @@ Read the [linq.ts documentation](https://linq-ts.emedware.dev) for [LQ syntax](h
 
 ## Get started
 
-Install **linq.ts — LQ DSL** in VS Code (extension ID `linq-ts.vscode-lq`). In your project, install the query library:
+Install [**linq.ts — LQ DSL**](https://marketplace.visualstudio.com/items?itemName=emedware.vscode-lq) in VS Code (extension ID `emedware.vscode-lq`). In your project, install the query library:
 
 ```sh
 npm install @linq.ts/lq

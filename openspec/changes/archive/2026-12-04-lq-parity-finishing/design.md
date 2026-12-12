@@ -50,7 +50,7 @@ error, not silent mis-compile); Tree-sitter beyond scaffolding.
    imports; `node:fs` boundary test keeps a static `node:fs` import (bundler-safe
    in tests; never shipped). CI grep gate on `packages/*/src`.
 7. **Move, don't fork (`packages/lq-ls` → `apps/editors`).** New identity
-   `@linq.ts/lq-editors`, `"private": true`, Marketplace id `linq-ts.lq`: move LS
+   `@linq.ts/lq-editors`, `"private": true`, Marketplace id `emedware.vscode-lq`: move LS
    sources, grammar emit script, and `generated/vscode-lq` there; `packages/lq`
    keeps `grammars.ts` builders (still the single source) but no generated
    artifacts. `core`/`lq` never depend on it; it depends on `lq/parser` only.

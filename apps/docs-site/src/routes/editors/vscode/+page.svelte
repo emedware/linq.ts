@@ -14,8 +14,8 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <h1 class="text-4xl font-bold mt-2">VSCode extension</h1>
 <p class="py-4 opacity-80">
-	Install <a class="link" href="https://marketplace.visualstudio.com/items?itemName=linq-ts.vscode-lq">linq.ts — LQ DSL</a>
-	(<code>linq-ts.vscode-lq</code>) from the Visual Studio Marketplace, or use the command below.
+	Install <a class="link" href="https://marketplace.visualstudio.com/items?itemName=emedware.vscode-lq">linq.ts — LQ DSL</a>
+	(<code>emedware.vscode-lq</code>) from the Visual Studio Marketplace, or use the command below.
 	Requires VS Code 1.85 or newer with the built-in TypeScript and JavaScript Language Features
 	extension enabled. The query library is installed separately in your project.
 </p>

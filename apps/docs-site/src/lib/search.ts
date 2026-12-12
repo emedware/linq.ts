@@ -250,7 +250,7 @@ export const searchIndex: SearchEntry[] = [
 		label: 'VSCode extension',
 		group: 'Editors',
 		keywords:
-			'vscode extension vsix semantic tokens textmate injection linq-ts.vscode-lq install completion hover diagnostics marketplace',
+			'vscode extension vsix semantic tokens textmate injection emedware.vscode-lq install completion hover diagnostics marketplace',
 	},
 	{
 		href: '/editors/ts-plugin',

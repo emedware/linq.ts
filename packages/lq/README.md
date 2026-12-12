@@ -144,7 +144,7 @@ language errors in both modes.
 ## Editors
 
 Highlighting + diagnostics come from the same `grammar-def.ts` + parser: see
-[`apps/editors`](../../apps/editors/README.md) (`linq-ts.lq`, TextMate + semantic tokens
+[`apps/editors`](../../apps/editors/README.md) (`emedware.vscode-lq`, TextMate + semantic tokens
 + TS Server diagnostics via `validateSourceWithRanges`).
 
 ### Editor range contract (`validateSourceWithRanges`)

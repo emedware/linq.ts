@@ -1217,7 +1217,7 @@ lq\`insert in \${targets} from e in \${source} where e.n % 2 === 0 select { n: e
 	},
 	'editors-vscode': {
 		lang: 'bash',
-		code: `code --install-extension linq-ts.vscode-lq
+		code: `code --install-extension emedware.vscode-lq
 
 # in your project
 npm install @linq.ts/lq`,
