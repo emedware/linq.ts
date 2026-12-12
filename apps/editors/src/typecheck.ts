@@ -858,6 +858,85 @@ export function analyzeTemplate(body: string, resolve: ElementResolver): LqTempl
 	return null
 }
 
+/** Per-variable binding with symbol-backed members (additive; existing analysis untouched). */
+export interface LqVarBinding {
+	name: string
+	placeholderIndex: number
+	role: 'read' | 'target' | 'source'
+	members: ReadonlyMap<string, { typeString: string; symbol?: unknown }>
+	typeString: string
+}
+
+/** Symbol-aware template analysis: bindings + placeholder indexes per variable. */
+export interface LqMemberAnalysis {
+	kind: 'read' | 'update' | 'delete' | 'insert'
+	bindings: LqVarBinding[]
+	analysis: LqTemplateAnalysis
+}
+
+/**
+ * Symbol-aware analysis over a member resolver: exposes per-variable member
+ * symbols and placeholder indexes so property identity can resolve through
+ * aliases, instantiations, and inherited declarations. Returns null where
+ * `analyzeTemplate` would (unsupported scopes, unresolvable sources).
+ */
+export function analyzeTemplateWithMembers(
+	body: string,
+	resolve: (
+		placeholderIndex: number
+	) => ReadonlyMap<string, { typeString: string; symbol?: unknown }> | null
+): LqMemberAnalysis | null {
+	const read = analyzeSingleFrom(body)
+	if (read) {
+		const members = resolve(read.sourceIndex)
+		if (!members) return null
+		const base = analyzeTemplate(body, (i) =>
+			i === read.sourceIndex ? new Map([...members].map(([k, v]) => [k, v.typeString])) : null
+		)
+		if (!base) return null
+		return {
+			kind: 'read',
+			bindings: [
+				{
+					name: read.rangeVar,
+					placeholderIndex: read.sourceIndex,
+					role: 'read',
+					members,
+					typeString: `element[${[...members.keys()].join(', ') || 'unknown'}]`,
+				},
+			],
+			analysis: base,
+		}
+	}
+	const write = analyzeWriteTemplate(body)
+	if (write) {
+		const bindings: LqVarBinding[] = []
+		for (const v of write.vars) {
+			if (v.name.startsWith('on:') || v.name.startsWith('equals:')) continue
+			if (v.placeholderIndex < 0) continue
+			const members = resolve(v.placeholderIndex)
+			if (!members) return null
+			bindings.push({
+				name: v.name,
+				placeholderIndex: v.placeholderIndex,
+				role: v.role,
+				members,
+				typeString: `element[${[...members.keys()].join(', ') || 'unknown'}]`,
+			})
+		}
+		if (bindings.length === 0) return null
+		const display = (i: number): ElementProps | null => {
+			const b = bindings.find((x) => x.placeholderIndex === i)
+			if (!b) return null
+			return new Map([...b.members].map(([k, v]) => [k, v.typeString]))
+		}
+		const base = analyzeTemplate(body, display)
+		if (!base) return null
+		return { kind: write.op, bindings, analysis: base }
+	}
+	return null
+}
+
 /** Original-body spans of each `${...}` interpolation (balanced scan). */
 export function interpolationSpans(body: string): { start: number; end: number }[] {
 	const out: { start: number; end: number }[] = []

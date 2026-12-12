@@ -48,6 +48,55 @@ describe('packaged TS Server plugin', () => {
 	})
 })
 
+describe('packaged plugin navigation surface (definition, fixes, rename)', () => {
+	const BT = String.fromCharCode(96)
+	it('exposes definition, code-fix, and rename entry points', () => {
+		const init = require(join(extensionDir, 'node_modules/lq-editors'))
+		const source = `const q = lq${BT}from u in \${x} select u${BT}\nconst y = 1`
+		const sf = ts.createSourceFile('/query.ts', source, ts.ScriptTarget.Latest)
+		const service = init({ typescript: ts }).create({
+			languageService: {
+				getSemanticDiagnostics: () => [],
+				getDefinitionAtPosition: () => [
+					{ fileName: '/query.ts', textSpan: { start: 0, length: 1 } },
+				],
+				getDefinitionAndBoundSpan: () => ({
+					definitions: [{ fileName: '/query.ts', textSpan: { start: 0, length: 1 } }],
+					textSpan: { start: 0, length: 1 },
+				}),
+				getCodeFixesAtPosition: () => [
+					{ fixName: 'nativeFix', description: 'native', changes: [] },
+				],
+				getRenameInfo: () => ({ canRename: false, localizedErrorMessage: 'native' }),
+				findRenameLocations: () => [],
+			},
+			languageServiceHost: {
+				readFile: () => source,
+				getScriptSnapshot: () => ts.ScriptSnapshot.fromString(source),
+			},
+			project: {
+				getLanguageService: () => ({ getProgram: () => ({ getSourceFile: () => sf }) }),
+			},
+		})
+		// No program type info: LQ navigation declines, native results pass through.
+		expect(service.getDefinitionAtPosition('/query.ts', source.length - 1)).to.deep.equal([
+			{ fileName: '/query.ts', textSpan: { start: 0, length: 1 } },
+		])
+		expect(service.getDefinitionAndBoundSpan('/query.ts', source.length - 1)).to.deep.equal({
+			definitions: [{ fileName: '/query.ts', textSpan: { start: 0, length: 1 } }],
+			textSpan: { start: 0, length: 1 },
+		})
+		expect(service.getCodeFixesAtPosition('/query.ts', 0, 1, [60100])).to.deep.equal([
+			{ fixName: 'nativeFix', description: 'native', changes: [] },
+		])
+		expect(service.getRenameInfo('/query.ts', source.length - 1)).to.deep.equal({
+			canRename: false,
+			localizedErrorMessage: 'native',
+		})
+		expect(service.findRenameLocations('/query.ts', source.length - 1)).to.deep.equal([])
+	})
+})
+
 describe('packaged plugin precise ranges, hover, completion, delegation', () => {
 	const BT = String.fromCharCode(96)
 	function packagedService(source: string) {

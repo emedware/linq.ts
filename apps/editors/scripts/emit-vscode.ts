@@ -140,13 +140,15 @@ writeFileSync(
 		{
 			name: 'vscode-lq',
 			displayName: 'linq.ts — LQ DSL',
-			description: 'TextMate colouring + TS Server diagnostics for lq templates.',
+			description:
+				'Syntax highlighting, diagnostics, hover, and completion for linq.ts LQ queries in TypeScript and JavaScript.',
 			publisher: 'linq-ts',
 			version: LQ_VERSION,
 			private: true,
 			license: 'MIT',
-			repository: { type: 'git', url: 'https://github.com/eddow/linq.ts.git' },
+			repository: { type: 'git', url: 'https://github.com/emedware/linq.ts.git' },
 			engines: { vscode: '^1.85.0' },
+			categories: ['Programming Languages'],
 			main: './dist/extension.js',
 			dependencies: { 'lq-editors': LQ_VERSION },
 			activationEvents: [
@@ -154,25 +156,8 @@ writeFileSync(
 				'onLanguage:typescriptreact',
 				'onLanguage:javascript',
 			],
-			languages: [
-				{
-					id: 'lq',
-					aliases: ['LQ'],
-					extensions: ['.lq'],
-					configuration: './language-configuration.json',
-				},
-			],
 			contributes: {
-				languages: [
-					{
-						id: 'lq',
-						aliases: ['LQ'],
-						extensions: ['.lq'],
-						configuration: './language-configuration.json',
-					},
-				],
 				grammars: [
-					{ language: 'lq', scopeName: 'source.lq', path: './lq.tmLanguage.json' },
 					{
 						scopeName: 'inline.lq',
 						path: './lq.injection.tmLanguage.json',

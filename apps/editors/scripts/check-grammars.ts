@@ -61,16 +61,46 @@ if (typeof GRAMMAR_DEF.expressions !== 'object' || GRAMMAR_DEF.expressions.calls
 	)
 }
 const manifest = JSON.parse(readFileSync(join(outDir, 'package.json'), 'utf8'))
+// These fields also form the public Marketplace listing. Keep the extension
+// identity stable and reject missing listing metadata before packaging.
+for (const [field, expected] of Object.entries({
+	name: 'vscode-lq',
+	displayName: 'linq.ts — LQ DSL',
+	description:
+		'Syntax highlighting, diagnostics, hover, and completion for linq.ts LQ queries in TypeScript and JavaScript.',
+	publisher: 'linq-ts',
+})) {
+	if (manifest?.[field] !== expected)
+		fail(`stale editor vscode-lq artifact (${field}) — run emit:vscode in apps/editors`)
+}
+if (manifest?.engines?.vscode !== '^1.85.0')
+	fail('stale editor vscode-lq artifact (engines.vscode) — run emit:vscode in apps/editors')
+if (JSON.stringify(manifest?.categories) !== JSON.stringify(['Programming Languages']))
+	fail('stale editor vscode-lq artifact (categories) — run emit:vscode in apps/editors')
 const contributes = manifest?.contributes ?? {}
+if (manifest.languages !== undefined || contributes.languages !== undefined) {
+	fail(
+		'editor extension supports embedded templates only — remove standalone language registrations'
+	)
+}
 const grammars = contributes?.grammars ?? []
-const hasStandalone = grammars.some((g: { path?: string }) => g?.path === './lq.tmLanguage.json')
+if (
+	grammars.some(
+		(g: { language?: string; scopeName?: string }) =>
+			g.language === 'lq' || g.scopeName === 'source.lq'
+	)
+) {
+	fail(
+		'editor extension supports embedded templates only — remove the standalone grammar contribution'
+	)
+}
 const hasInjection = grammars.some(
 	(g: { path?: string; injectTo?: string[] }) =>
 		g?.path === './lq.injection.tmLanguage.json' &&
 		Array.isArray(g?.injectTo) &&
 		g.injectTo.includes('source.ts')
 )
-if (!hasStandalone || !hasInjection) {
+if (!hasInjection) {
 	fail('stale editor vscode-lq artifact (grammars) — run emit:vscode in apps/editors')
 }
 if (manifest?.version !== LQ_VERSION)
@@ -81,7 +111,7 @@ if (tagDefault !== 'lq')
 if (manifest?.license !== 'MIT')
 	fail('stale editor vscode-lq artifact (license) — run emit:vscode in apps/editors')
 const repoUrl = manifest?.repository?.url ?? ''
-if (!repoUrl.includes('github.com/eddow/linq.ts')) {
+if (manifest?.repository?.type !== 'git' || repoUrl !== 'https://github.com/emedware/linq.ts.git') {
 	fail('stale editor vscode-lq artifact (repository) — run emit:vscode in apps/editors')
 }
 const rootLicense = readFileSync(join(root, '..', '..', 'LICENSE.md'), 'utf8')

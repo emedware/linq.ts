@@ -313,7 +313,7 @@
 					</svg>
 				</label>
 				<a
-					href="https://github.com/eddow/linq.ts"
+					href="https://github.com/emedware/linq.ts"
 					class="btn btn-ghost btn-sm hidden sm:inline-flex"
 				>
 					GitHub

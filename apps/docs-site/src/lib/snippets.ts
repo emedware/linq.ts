@@ -337,7 +337,7 @@ npm install @linq.ts/idb       # IndexedDB in the browser`,
 	},
 	'home-dev': {
 		lang: 'bash',
-		code: `git clone https://github.com/eddow/linq.ts
+		code: `git clone https://github.com/emedware/linq.ts
 cd linq.ts
 pnpm install && pnpm build
 pnpm --filter docs-site dev  # docs at http://localhost:5274`,

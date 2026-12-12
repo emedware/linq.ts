@@ -21,10 +21,15 @@
  * defaulting to `"lq"`.
  */
 import { findLqTemplates, validateSource, validateSourceWithRanges } from '@linq.ts/lq/plugin'
+import { canonicalPropertyIdentity, collectBindings, collectReferences } from './navigation'
+import { buildProjectQueryIndex, collectPropertyRenameEdits } from './projectIndex'
 import {
+	analyzeTemplate,
+	analyzeTemplateWithMembers,
 	checkSingleFromTemplate,
 	checkWriteTemplate,
 	type ElementProps,
+	type ElementResolver,
 	findHoverTarget,
 	findMemberContext,
 } from './typecheck'
@@ -70,6 +75,24 @@ export interface LqCompletionEntryLike {
 export interface LqTsServerPluginInfo {
 	languageService: {
 		getSemanticDiagnostics?(fileName: string): readonly unknown[]
+		getCodeFixesAtPosition?(
+			fileName: string,
+			start: number,
+			end: number,
+			errorCodes: readonly number[],
+			...rest: unknown[]
+		): readonly unknown[]
+		getRenameInfo?(fileName: string, position: number, ...rest: unknown[]): unknown
+		findRenameLocations?(
+			fileName: string,
+			position: number,
+			...rest: unknown[]
+		): readonly unknown[] | undefined
+		getDefinitionAtPosition?(fileName: string, position: number): readonly unknown[] | undefined
+		getDefinitionAndBoundSpan?(
+			fileName: string,
+			position: number
+		): { definitions?: readonly unknown[]; textSpan: { start: number; length: number } } | undefined
 		getQuickInfoAtPosition?(
 			fileName: string,
 			position: number,
@@ -91,6 +114,7 @@ export interface LqTsServerPluginInfo {
 	}
 	languageServiceHost: {
 		readFile?(fileName: string): string | undefined
+		getScriptFileNames?(): readonly string[]
 		getScriptSnapshot?(
 			fileName: string
 		): { getText(s: number, e: number): string; getLength(): number } | undefined
@@ -123,6 +147,17 @@ export interface TsTypeLike {
 
 export interface TsSymbolLike {
 	name: string
+	flags?: number
+	declarations?: readonly unknown[]
+}
+
+export interface TsDeclarationLike {
+	getSourceFile?(): TsSourceFileLike | undefined
+	getStart?(): number
+	getEnd?(): number
+	pos?: number
+	end?: number
+	parent?: unknown
 }
 
 export interface TsTypeCheckerLike {
@@ -131,8 +166,13 @@ export interface TsTypeCheckerLike {
 	getElementTypeOfArrayType?(t: TsTypeLike): TsTypeLike | undefined
 	getTypeArguments?(t: TsTypeLike): readonly TsTypeLike[]
 	getPropertiesOfType?(t: TsTypeLike): readonly TsSymbolLike[]
+	getPropertyOfType?(t: TsTypeLike, name: string): TsSymbolLike | undefined
 	getTypeOfSymbol?(s: TsSymbolLike): TsTypeLike
 	getTypeOfSymbolAtLocation?(s: TsSymbolLike, node: unknown): TsTypeLike
+	getSymbolAtLocation?(node: unknown): TsSymbolLike | undefined
+	getAliasedSymbol?(s: TsSymbolLike): TsSymbolLike | undefined
+	getDeclaredTypeOfSymbol?(s: TsSymbolLike): TsTypeLike | undefined
+	getResolvedSignature?(node: unknown): unknown
 	typeToString?(t: TsTypeLike): string
 	symbolToString?(s: TsSymbolLike): string
 }
@@ -147,6 +187,8 @@ export interface TsSourceFileLike {
 export interface TsProgramLike {
 	getSourceFile?(fileName: string): TsSourceFileLike | undefined
 	getTypeChecker?(): TsTypeCheckerLike | undefined
+	getRootFileNames?(): readonly string[]
+	getResolvedModuleWithFailedLookupLocationsFromCache?(...args: unknown[]): unknown
 }
 
 export function resolveTag(
@@ -555,6 +597,818 @@ export function create(info: LqTsServerPluginInfo): LqTsServerPluginInfo['langua
 			...rest
 		)
 	}
+	// --- Definition navigation (2.1): local bindings + property declarations. ---
+	const priorDef = info.languageService.getDefinitionAtPosition?.bind(info.languageService)
+	const priorDefBound = info.languageService.getDefinitionAndBoundSpan?.bind(info.languageService)
+	const resolveLqDefinition = (
+		fileName: string,
+		position: number
+	): {
+		definitions: { fileName: string; textSpan: { start: number; length: number } }[]
+		textSpan: { start: number; length: number }
+	} | null => {
+		if (!isTsFile(fileName)) return null
+		const source = readSourceText(info, fileName)
+		if (typeof source !== 'string' || source.length === 0) return null
+		const freshTsconfig = readTsconfigTag(info.project) ?? tsconfigTag
+		const tag = resolveTag(freshTsconfig, configuredTag)
+		const tpl = templateAt(source, position, tag)
+		if (!tpl || inQuotedAbs(source, position)) return null
+		const bodyRel = position - tpl.bodyStart
+		if (inInterpolationBody(tpl.body, bodyRel)) return null
+		const program = info.project?.getLanguageService?.()?.getProgram?.()
+		if (!program) return null
+		try {
+			const members = makeMemberResolver(program, fileName, tpl.body, tpl.bodyStart)
+			const resolve: ElementResolver = (i: number) => {
+				const r = members(i)
+				if (!r) return null
+				const out = new Map<string, string>()
+				for (const [k, v] of r) out.set(k, v.typeString)
+				return out
+			}
+			const tgt = findHoverTarget(tpl.body, bodyRel, resolve)
+			if (!tgt) return null
+			if (tgt.kind === 'var') {
+				const found = collectBindings(tgt.analysis).find((x) => x.name === tgt.rangeVar)
+				const decl = found?.declaration
+				if (!decl) return null
+				const start = tpl.bodyStart + decl.start
+				return {
+					definitions: [
+						{ fileName, textSpan: { start, length: Math.max(1, decl.end - decl.start) } },
+					],
+					textSpan: { start: tpl.bodyStart + tgt.start, length: Math.max(1, tgt.end - tgt.start) },
+				}
+			}
+			const checker = program.getTypeChecker?.()
+			const identity = propertyIdentityFor(
+				checker,
+				members,
+				tgt.analysis,
+				tgt.rangeVar,
+				tgt.member ?? ''
+			)
+			if (!identity || identity.ambiguous || identity.declarations.length === 0) return null
+			const decls = identity.declarations.map((d) => ({
+				fileName: d.fileName || fileName,
+				textSpan: { start: Math.max(0, d.start), length: Math.max(1, d.end - d.start) },
+			}))
+			if (decls.length === 0) return null
+			return {
+				definitions: decls,
+				textSpan: { start: tpl.bodyStart + tgt.start, length: Math.max(1, tgt.end - tgt.start) },
+			}
+		} catch {
+			return null
+		}
+	}
+	proxy.getDefinitionAtPosition = (fileName: string, position: number) => {
+		try {
+			const hit = resolveLqDefinition(fileName, position)
+			if (hit) return hit.definitions as readonly unknown[]
+		} catch {
+			/* fall through to native */
+		}
+		return (priorDef?.(fileName, position) ?? undefined) as readonly unknown[] | undefined
+	}
+	proxy.getDefinitionAndBoundSpan = (fileName: string, position: number) => {
+		try {
+			const hit = resolveLqDefinition(fileName, position)
+			if (hit) return hit
+		} catch {
+			/* fall through to native */
+		}
+		return priorDefBound?.(fileName, position) as
+			| { definitions?: readonly unknown[]; textSpan: { start: number; length: number } }
+			| undefined
+	}
+	// --- Spelling quick fixes (3.1/3.2): LQ actions + preserved native fixes. ---
+	const priorFixes = info.languageService.getCodeFixesAtPosition?.bind(info.languageService)
+	proxy.getCodeFixesAtPosition = (
+		fileName: string,
+		start: number,
+		end: number,
+		errorCodes: readonly number[],
+		...rest: unknown[]
+	) => {
+		let native: readonly unknown[] = []
+		try {
+			native = (priorFixes?.(fileName, start, end, errorCodes, ...rest) ?? []) as readonly unknown[]
+		} catch {
+			native = []
+		}
+		try {
+			if (!isTsFile(fileName)) return native
+			const source = readSourceText(info, fileName)
+			if (typeof source !== 'string' || source.length === 0) return native
+			const freshTsconfig = readTsconfigTag(info.project) ?? tsconfigTag
+			const tag = resolveTag(freshTsconfig, configuredTag)
+			const tpl = templateAt(source, start, tag)
+			if (!tpl || inQuotedAbs(source, start)) return native
+			const program = info.project?.getLanguageService?.()?.getProgram?.()
+			if (!program) return native
+			const diags = (proxy.getSemanticDiagnostics?.(fileName) ?? []) as {
+				start?: number
+				length?: number
+				code?: number
+				messageText?: string
+				file?: unknown
+			}[]
+			const match = diags.find((d) => {
+				if (d?.code !== 60100 || typeof d?.messageText !== 'string') return false
+				if (typeof d?.start !== 'number' || typeof d?.length !== 'number') return false
+				if (typeof d?.messageText !== 'string' || !d.messageText.startsWith('lq:')) return false
+				// Same diagnostic span as the requested fix range.
+				return d.start === start && d.length === Math.max(1, end - start)
+			})
+			if (!match?.messageText) return native
+			const { kind, reference } = classifyLqDiagnostic(match.messageText)
+			if (kind !== 'unknown-member' && kind !== 'unknown-variable') return native
+			if (!reference) return native
+			const actions = spellingFixesFor(program, fileName, tpl.body, tpl.bodyStart, reference, start)
+			if (!actions) return native
+			return [...actions, ...native]
+		} catch {
+			return native
+		}
+	}
+	// --- Query-local rename (4.1/4.2): bindings only, shorthand-preserving. ---
+	const priorRenameInfo = info.languageService.getRenameInfo?.bind(info.languageService)
+	const priorFindRename = info.languageService.findRenameLocations?.bind(info.languageService)
+	const resolveLocalRename = (
+		fileName: string,
+		position: number
+	):
+		| {
+				info: {
+					canRename: true
+					displayName: string
+					fullDisplayName: string
+					kind: string
+					kindModifiers: string
+					triggerSpan: { start: number; length: number }
+				}
+				locations: {
+					fileName: string
+					textSpan: { start: number; length: number }
+					prefixText?: string
+					suffixText?: string
+				}[]
+		  }
+		| { refuse: string }
+		| null => {
+		if (!isTsFile(fileName)) return null
+		const source = readSourceText(info, fileName)
+		if (typeof source !== 'string' || source.length === 0) return null
+		const freshTsconfig = readTsconfigTag(info.project) ?? tsconfigTag
+		const tag = resolveTag(freshTsconfig, configuredTag)
+		const tpl = templateAt(source, position, tag)
+		if (!tpl || inQuotedAbs(source, position)) return null
+		const bodyRel = position - tpl.bodyStart
+		if (inInterpolationBody(tpl.body, bodyRel)) return null
+		const program = info.project?.getLanguageService?.()?.getProgram?.()
+		if (!program) return null
+		try {
+			const members = makeMemberResolver(program, fileName, tpl.body, tpl.bodyStart)
+			const resolve: ElementResolver = (i: number) => {
+				const r = members(i)
+				if (!r) return null
+				const out = new Map<string, string>()
+				for (const [k, v] of r) out.set(k, v.typeString)
+				return out
+			}
+			const analysis = analyzeTemplate(tpl.body, resolve)
+			if (!analysis) return null
+			const bindings = collectBindings(analysis)
+			const refs = collectReferences(analysis, { bindings })
+			// Find the binding under the cursor. A cursor on a member PROPERTY
+			// token belongs to property rename, not local binding rename:
+			// decline here so the property bridge takes over. (Member BASES
+			// are var-uses and stay local.)
+			const memberHit = refs.find(
+				(r) =>
+					bodyRel >= r.start &&
+					bodyRel < r.end &&
+					(r.role === 'direct-member' || r.role === 'receiver-shorthand')
+			)
+			if (memberHit) return null
+			const atCursor = refs.filter(
+				(r) => bodyRel >= r.start && bodyRel < r.end && r.role === 'var-use'
+			)
+			const hit = atCursor.find((r) => r.role === 'var-use') ?? undefined
+			// Also accept the head declaration itself.
+			const declHit = !hit
+				? bindings.find(
+						(b) => b.declaration && bodyRel >= b.declaration.start && bodyRel < b.declaration.end
+					)
+				: null
+			const binding = hit ? bindings.find((b) => b.id === hit.bindingId) : (declHit ?? null)
+			if (!binding) return null
+			// Ambiguous/unsupported: decline with a reason (unsupported scopes
+			// already return null analysis; unknown sources degrade above).
+			const boundRefs = refs.filter(
+				(r) =>
+					r.bindingId === binding.id &&
+					(r.role === 'var-use' || r.role === 'direct-member' || r.role === 'receiver-shorthand')
+			)
+			if (boundRefs.length === 0 && !binding.declaration)
+				return { refuse: `Cannot rename '${binding.name}': no bound references in this template.` }
+			const locations: {
+				fileName: string
+				textSpan: { start: number; length: number }
+				prefixText?: string
+				suffixText?: string
+			}[] = []
+			const seen = new Set<string>()
+			const add = (
+				startAbs: number,
+				len: number,
+				prefixText?: string,
+				suffixText?: string
+			): void => {
+				const k = `${startAbs}:${len}:${prefixText ?? ''}:${suffixText ?? ''}`
+				if (seen.has(k)) return
+				seen.add(k)
+				locations.push({
+					fileName,
+					textSpan: { start: startAbs, length: len },
+					...(prefixText !== undefined ? { prefixText } : {}),
+					...(suffixText !== undefined ? { suffixText } : {}),
+				})
+			}
+			if (binding.declaration)
+				add(
+					tpl.bodyStart + binding.declaration.start,
+					Math.max(1, binding.declaration.end - binding.declaration.start)
+				)
+			for (const r of boundRefs) {
+				if (r.role === 'var-use') {
+					// Member bases are var-uses and ARE renamed. direct-member spans
+					// cover the property itself: property rename owns those.
+					add(tpl.bodyStart + r.start, Math.max(1, r.end - r.start))
+				} else if (r.role === 'receiver-shorthand') {
+					// `u.{ name }` expands to `u.{ name: <new> }`: keep the output
+					// key via prefixText/suffixText when the client supports it.
+					add(
+						tpl.bodyStart + r.start,
+						Math.max(1, r.end - r.start),
+						`${r.outputKey ?? r.member}: `,
+						undefined
+					)
+				}
+			}
+			const trigger = binding.declaration
+				? {
+						start: tpl.bodyStart + binding.declaration.start,
+						length: Math.max(1, binding.declaration.end - binding.declaration.start),
+					}
+				: { start: tpl.bodyStart + (boundRefs[0]?.start ?? bodyRel), length: 1 }
+			return {
+				info: {
+					canRename: true as const,
+					displayName: binding.name,
+					fullDisplayName: binding.name,
+					kind: 'variable',
+					kindModifiers: '',
+					triggerSpan: trigger,
+				},
+				locations,
+			}
+		} catch {
+			return null
+		}
+	}
+	proxy.getRenameInfo = (fileName: string, position: number, ...rest: unknown[]) => {
+		try {
+			const hit = resolveLocalRename(fileName, position)
+			if (hit && 'info' in hit) return hit.info
+			if (hit && 'refuse' in hit)
+				return { canRename: false as const, localizedErrorMessage: hit.refuse }
+			// Property position inside LQ (not a local binding)? Preflight the
+			// bidirectional property rename and surface decline reasons.
+			const prop = preflightPropertyRename(fileName, position)
+			if (prop && 'refuse' in prop)
+				return { canRename: false as const, localizedErrorMessage: prop.refuse }
+			if (prop && 'info' in prop) return prop.info
+		} catch {
+			/* fall through to native */
+		}
+		try {
+			const native = (priorRenameInfo as ((...a: unknown[]) => unknown) | undefined)?.(
+				fileName,
+				position,
+				...rest
+			)
+			// TypeScript-initiated property rename: preflight matching LQ
+			// references so the locations step can augment safely.
+			try {
+				if (
+					native &&
+					typeof native === 'object' &&
+					(native as { canRename?: unknown }).canRename === true
+				) {
+					const prop = preflightPropertyRename(fileName, position)
+					if (prop && 'refuse' in prop)
+						return { canRename: false as const, localizedErrorMessage: prop.refuse }
+				}
+			} catch {
+				/* preflight is advisory; keep the native answer */
+			}
+			return native
+		} catch {
+			return undefined
+		}
+	}
+
+	proxy.findRenameLocations = (fileName: string, position: number, ...rest: unknown[]) => {
+		try {
+			const hit = resolveLocalRename(fileName, position)
+			if (hit && 'info' in hit) return hit.locations as readonly unknown[]
+			if (hit && 'refuse' in hit) return undefined
+		} catch {
+			/* fall through to native */
+		}
+		// Property rename bridge (both origins): compute LQ edits and merge
+		// with native locations. Never calls proxy methods recursively:
+		// only the captured originals are invoked.
+		try {
+			const bridged = resolvePropertyRename(fileName, position, rest)
+			if (bridged) return bridged as readonly unknown[]
+		} catch {
+			/* fall through to native */
+		}
+		try {
+			return (
+				priorFindRename as ((...a: unknown[]) => readonly unknown[] | undefined) | undefined
+			)?.(fileName, position, ...rest)
+		} catch {
+			return undefined
+		}
+	}
+	// --- Bidirectional property rename (5.1-5.4): index + bridge, no recursion. ---
+	const propertyContext = (): {
+		program: TsProgramLike
+		checker: TsTypeCheckerLike
+		tag: string
+	} | null => {
+		try {
+			const program = info.project?.getLanguageService?.()?.getProgram?.()
+			const checker = program?.getTypeChecker?.()
+			if (!program || !checker) return null
+			const freshTsconfig = readTsconfigTag(info.project) ?? tsconfigTag
+			const tag = resolveTag(freshTsconfig, configuredTag)
+			return { program, checker, tag }
+		} catch {
+			return null
+		}
+	}
+	const memberResolverFor = (
+		program: TsProgramLike,
+		fileName: string,
+		body: string,
+		bodyStartAbs: number
+	):
+		| ((i: number) => ReadonlyMap<string, { typeString: string; symbol?: unknown }> | null)
+		| null => {
+		try {
+			const members = makeMemberResolver(program, fileName, body, bodyStartAbs)
+			return (i: number) =>
+				members(i) as ReadonlyMap<string, { typeString: string; symbol?: unknown }> | null
+		} catch {
+			return null
+		}
+	}
+	/** Canonical identity at an LQ member position (null when unresolvable). */
+	const canonicalAtLqPosition = (
+		fileName: string,
+		position: number
+	):
+		| { canonicalKey: string; displayName: string; triggerSpan: { start: number; length: number } }
+		| { refuse: string }
+		| null => {
+		const ctx = propertyContext()
+		if (!ctx) return null
+		if (!isTsFile(fileName)) return null
+		const source = readSourceText(info, fileName)
+		if (typeof source !== 'string' || source.length === 0) return null
+		const tpl = templateAt(source, position, ctx.tag)
+		if (tpl && !inQuotedAbs(source, position)) {
+			const bodyRel = position - tpl.bodyStart
+			if (!inInterpolationBody(tpl.body, bodyRel)) {
+				try {
+					const members = makeMemberResolver(ctx.program, fileName, tpl.body, tpl.bodyStart)
+					const resolve: ElementResolver = (i: number) => {
+						const r = members(i)
+						if (!r) return null
+						const out = new Map<string, string>()
+						for (const [k, v] of r) out.set(k, v.typeString)
+						return out
+					}
+					const tgt = findHoverTarget(tpl.body, bodyRel, resolve)
+					// Receiver shorthand positions (`u.{ age }`) are not hover
+					// targets; fall back to the reference record at the cursor.
+					const isMemberTarget = tgt?.kind === 'member'
+					const analysisForRefs = !isMemberTarget
+						? analyzeTemplateWithMembers(tpl.body, (i) => members(i) as never)
+						: null
+					const shorthand =
+						analysisForRefs && !isMemberTarget
+							? collectReferences(analysisForRefs.analysis).find(
+									(r) =>
+										(r.role === 'receiver-shorthand' || r.role === 'direct-member') &&
+										bodyRel >= r.start &&
+										bodyRel < r.end
+								)
+							: null
+					const memberName = tgt && tgt.kind === 'member' ? tgt.member : shorthand?.member
+					const memberRangeVar = tgt && tgt.kind === 'member' ? tgt.rangeVar : shorthand?.rangeVar
+					const memberStart = tgt && tgt.kind === 'member' ? tgt.start : (shorthand?.start ?? 0)
+					const memberEnd = tgt && tgt.kind === 'member' ? tgt.end : (shorthand?.end ?? 0)
+					if (memberName && memberRangeVar) {
+						const analysis =
+							(tgt && tgt.kind === 'member'
+								? analyzeTemplateWithMembers(tpl.body, (i) => members(i) as never)
+								: analysisForRefs) ?? analysisForRefs
+						if (!analysis)
+							return {
+								refuse: `Cannot rename '${memberName}': the query is outside supported scopes.`,
+							}
+						const binding = analysis.bindings.find((b) => b.name === memberRangeVar)
+						if (!binding) return null
+						const entry = binding.members.get(memberName)
+						if (!entry)
+							return { refuse: `Cannot rename '${memberName}': the property type is unknown.` }
+						const id = canonicalPropertyIdentity(
+							{ name: memberName, typeString: entry.typeString, symbol: entry.symbol as never },
+							ctx.checker as never,
+							fileName
+						)
+						if (id.ambiguous)
+							return {
+								refuse: `Cannot rename '${memberName}': the property resolves to several declarations.`,
+							}
+						if (id.declarations.length === 0)
+							return { refuse: `Cannot rename '${memberName}': no property declaration found.` }
+						return {
+							canonicalKey: id.canonicalKey,
+							displayName: memberName,
+							triggerSpan: {
+								start: tpl.bodyStart + memberStart,
+								length: Math.max(1, memberEnd - memberStart),
+							},
+						}
+					}
+				} catch {
+					return null
+				}
+			}
+		}
+		return null
+	}
+	/** Canonical identity at a native TS position via the checker. */
+	const canonicalAtNativePosition = (
+		fileName: string,
+		position: number
+	): { canonicalKey: string; displayName: string } | { refuse: string } | null => {
+		const ctx = propertyContext()
+		if (!ctx) return null
+		try {
+			const sf = ctx.program.getSourceFile?.(fileName) as unknown as AstNodeLike | undefined
+			if (!sf) return null
+			const node = deepestNodeAt(sf, position)
+			if (!node) return null
+			// Ask the checker for the property symbol at this node via the
+			// parent type: walk up to a property access/identifier with a type.
+			let sym: TsSymbolLike | undefined
+			let name: string | undefined
+			try {
+				const t = ctx.checker.getTypeAtLocation?.(node)
+				void t
+			} catch {
+				/* best-effort */
+			}
+			void sym
+			void name
+			return null
+		} catch {
+			return null
+		}
+	}
+	void canonicalAtNativePosition
+	/** Request-local index over current snapshots (tainted => decline). */
+	const currentIndex = (): {
+		files: import('./projectIndex').ProjectQueryFile[]
+		tainted: boolean
+	} | null => {
+		const ctx = propertyContext()
+		if (!ctx) return null
+		try {
+			return buildProjectQueryIndex(ctx.program, info.languageServiceHost, ctx.tag, (f, b, s) =>
+				memberResolverFor(ctx.program, f, b, s)
+			)
+		} catch {
+			return null
+		}
+	}
+	/** Shared preflight: decline ambiguous/unsupported/stale property renames. */
+	const preflightPropertyRename = (
+		fileName: string,
+		position: number
+	): { info: unknown; canonicalKey: string } | { refuse: string } | null => {
+		try {
+			if (isRenameCancelledNow()) return { refuse: 'Rename cancelled.' }
+			const atLq = canonicalAtLqPosition(fileName, position)
+			if (atLq && 'refuse' in atLq) return atLq
+			if (atLq && 'canonicalKey' in atLq) {
+				const index = currentIndex()
+				if (!index) return null
+				if (index.tainted)
+					return {
+						refuse:
+							'Cannot rename: a project file failed to analyze; retry after fixing diagnostics.',
+					}
+				const { decline } = collectPropertyRenameEdits(index, atLq.canonicalKey, ctxChecker(), {
+					isCancelled: isRenameCancelledNow,
+					supportsPrefixSuffix: true,
+				})
+				if (decline) return { refuse: renameDeclineMessage(decline, atLq.displayName) }
+				return {
+					info: {
+						canRename: true as const,
+						displayName: atLq.displayName,
+						fullDisplayName: atLq.displayName,
+						kind: 'property' as const,
+						kindModifiers: '',
+						triggerSpan: atLq.triggerSpan,
+					},
+					canonicalKey: atLq.canonicalKey,
+				}
+			}
+			// Not an LQ member position: let native decide; TS-initiated
+			// augmentation happens in the locations step.
+			return null
+		} catch {
+			return { refuse: 'Cannot rename: property analysis failed.' }
+		}
+	}
+	const ctxChecker = (): { getAliasedSymbol?(s: never): never | undefined } | undefined => {
+		try {
+			return propertyContext()?.checker as unknown as
+				| { getAliasedSymbol?(s: never): never | undefined }
+				| undefined
+		} catch {
+			return undefined
+		}
+	}
+	const isRenameCancelledNow = (): boolean => {
+		try {
+			if (typeof (info.project as { isCancelled?: unknown })?.isCancelled === 'function') {
+				return (info.project as { isCancelled(): boolean }).isCancelled()
+			}
+		} catch {
+			/* best-effort */
+		}
+		return false
+	}
+	const renameDeclineMessage = (decline: string, name: string): string => {
+		switch (decline) {
+			case 'ambiguous-property':
+				return `Cannot rename '${name}': the property resolves to several declarations.`
+			case 'unsupported-target':
+				return `Cannot rename '${name}': a same-spelled reference cannot be classified safely.`
+			case 'unknown-write-target':
+				return `Cannot rename '${name}': a write target key has an unknown shape.`
+			case 'stale-snapshot':
+				return 'Cannot rename: the request was cancelled or files changed; retry.'
+			case 'analysis-failed':
+				return 'Cannot rename: a project file failed to analyze; retry after fixing diagnostics.'
+			case 'client-unsupported':
+				return `Cannot rename '${name}': the client cannot represent shorthand edits.`
+			default:
+				return `Cannot rename '${name}': no safe rename locations.`
+		}
+	}
+	/** Full bridge: native locations + matching LQ edits, deduplicated. */
+	const resolvePropertyRename = (
+		fileName: string,
+		position: number,
+		restArgs: unknown[]
+	):
+		| {
+				fileName: string
+				textSpan: { start: number; length: number }
+				prefixText?: string
+				suffixText?: string
+		  }[]
+		| null => {
+		try {
+			if (isRenameCancelledNow()) return null
+			const ctx = propertyContext()
+			if (!ctx) return null
+			// LQ initiation: bridge to the ORIGINAL native rename at the
+			// canonical declaration, then append matching LQ edits.
+			const atLq = canonicalAtLqPosition(fileName, position)
+			if (atLq && 'refuse' in atLq) return null
+			if (atLq && 'canonicalKey' in atLq) {
+				const first = canonicalDeclarationPosition(atLq.canonicalKey)
+				const nativeAt = first
+					? (
+							priorFindRename as ((...a: unknown[]) => readonly unknown[] | undefined) | undefined
+						)?.(first.fileName, first.position, ...nativeRenameArgs(restArgs))
+					: undefined
+				if (!nativeAt) return null
+				const index = currentIndex()
+				if (!index || index.tainted) return null
+				const { edits, decline } = collectPropertyRenameEdits(
+					index,
+					atLq.canonicalKey,
+					ctxChecker(),
+					{
+						isCancelled: isRenameCancelledNow,
+						supportsPrefixSuffix: true,
+					}
+				)
+				if (decline) return null
+				return mergeRenameLocations(nativeAt as [], edits)
+			}
+			// TypeScript initiation: native locations first (preserving
+			// refusals/preferences), then symbol-matched LQ edits.
+			try {
+				const native = (
+					priorFindRename as ((...a: unknown[]) => readonly unknown[] | undefined) | undefined
+				)?.(fileName, position, ...restArgs)
+				if (!native) return null
+				const key = canonicalKeyForNative(native)
+				if (!key) return null
+				const index = currentIndex()
+				if (!index || index.tainted) return null
+				const { edits, decline } = collectPropertyRenameEdits(index, key, ctxChecker(), {
+					isCancelled: isRenameCancelledNow,
+					supportsPrefixSuffix: true,
+				})
+				if (decline) return null
+				return mergeRenameLocations(native as [], edits)
+			} catch {
+				return null
+			}
+		} catch {
+			return null
+		}
+	}
+	const nativeRenameArgs = (restArgs: unknown[]): unknown[] => {
+		// findRenameLocations(file, pos, findInStrings, findInComments, providePrefixAndSuffix...).
+		// Preserve caller preferences; default to strings+comments scanned.
+		if (restArgs.length >= 2) return restArgs
+		return [false, false]
+	}
+	const canonicalDeclarationPosition = (
+		canonicalKey: string
+	): { fileName: string; position: number } | null => {
+		const [first] = canonicalKey.split('|')
+		if (!first) return null
+		// Key segments are `${file}:${start}:${end}`; the file may itself
+		// contain colons, so the declaration position is the middle segment.
+		const parts = first.split(':')
+		if (parts.length < 3) return null
+		const end = Number(parts.pop())
+		const start = Number(parts.pop())
+		const file = parts.join(':')
+		if (!file || !Number.isFinite(start) || start < 0 || !Number.isFinite(end)) return null
+		return { fileName: file, position: start }
+	}
+	const canonicalKeyForNative = (native: readonly unknown[]): string | null => {
+		// Derive the canonical key from the native rename's own declaration
+		// destinations: resolve each destination's property identity and
+		// require unanimity. Mixed identities decline (null).
+		try {
+			const keys = new Set<string>()
+			const ctx = propertyContext()
+			if (!ctx) return null
+			for (const loc of native as {
+				fileName: string
+				textSpan: { start: number; length: number }
+			}[]) {
+				const k = canonicalKeyAtDeclaration(ctx, loc.fileName, loc.textSpan.start)
+				if (!k) return null
+				keys.add(k)
+			}
+			if (keys.size !== 1) return null
+			return [...keys][0]
+		} catch {
+			return null
+		}
+	}
+	const canonicalKeyAtDeclaration = (
+		ctx: { program: TsProgramLike; checker: TsTypeCheckerLike },
+		fileName: string,
+		position: number
+	): string | null => {
+		try {
+			const sf = ctx.program.getSourceFile?.(fileName) as unknown as AstNodeLike | undefined
+			if (!sf) return null
+			const node = deepestNodeAt(sf, position)
+			if (!node) return null
+			// Resolve the symbol at this native location directly: works for
+			// declarations and uses alike. Unwrap aliases, then canonicalize
+			// through declaration file+offsets (unanimity checked by caller).
+			const sym = ctx.checker.getSymbolAtLocation?.(node)
+			if (!sym) return null
+			let target = sym
+			try {
+				const aliased = ctx.checker.getAliasedSymbol?.(sym)
+				if (aliased) target = aliased
+			} catch {
+				/* best-effort */
+			}
+			const declarations: { fileName: string; start: number; end: number }[] = []
+			try {
+				for (const d of (target.declarations ?? []) as TsDeclarationLike[]) {
+					let df = ''
+					try {
+						df = d.getSourceFile?.()?.fileName ?? ''
+					} catch {
+						/* best-effort */
+					}
+					let ds = -1
+					let de = -1
+					try {
+						const gs = d.getStart?.()
+						const ge = d.getEnd?.()
+						if (typeof gs === 'number') ds = gs
+						else if (typeof d.pos === 'number') ds = d.pos
+						if (typeof ge === 'number') de = ge
+						else if (typeof d.end === 'number') de = d.end
+					} catch {
+						/* best-effort */
+					}
+					declarations.push({ fileName: df || fileName, start: ds, end: de })
+				}
+			} catch {
+				/* best-effort */
+			}
+			if (declarations.length === 0) return null
+			const distinct = new Set(declarations.map((d) => `${d.fileName}:${d.start}:${d.end}`))
+			return [...distinct].sort().join('|')
+		} catch {
+			return null
+		}
+	}
+	const mergeRenameLocations = (
+		native: readonly {
+			fileName: string
+			textSpan: { start: number; length: number }
+			prefixText?: string
+			suffixText?: string
+		}[],
+		extra: {
+			fileName: string
+			textSpan: { start: number; length: number }
+			prefixText?: string
+			suffixText?: string
+		}[]
+	): {
+		fileName: string
+		textSpan: { start: number; length: number }
+		prefixText?: string
+		suffixText?: string
+	}[] => {
+		const out = [...native] as {
+			fileName: string
+			textSpan: { start: number; length: number }
+			prefixText?: string
+			suffixText?: string
+		}[]
+		const seen = new Set(
+			native.map(
+				(l) =>
+					`${l.fileName}:${l.textSpan.start}:${l.textSpan.length}:${l.prefixText ?? ''}:${l.suffixText ?? ''}`
+			)
+		)
+		for (const e of extra) {
+			const k = `${e.fileName}:${e.textSpan.start}:${e.textSpan.length}:${e.prefixText ?? ''}:${e.suffixText ?? ''}`
+			if (seen.has(k)) continue
+			// Conflicting/overlapping spans for the same file decline by
+			// omission of the conflicting extra (native wins).
+			let overlap = false
+			for (const l of out) {
+				if (l.fileName !== e.fileName) continue
+				const a0 = l.textSpan.start
+				const a1 = a0 + l.textSpan.length
+				const b0 = e.textSpan.start
+				const b1 = b0 + e.textSpan.length
+				if (b0 < a1 && a0 < b1) {
+					overlap = true
+					break
+				}
+			}
+			if (overlap) continue
+			seen.add(k)
+			out.push(e)
+		}
+		return out
+	}
+
 	return proxy
 }
 
@@ -641,6 +1495,29 @@ export function makeTemplateResolver(
 	body: string,
 	bodyStartAbs: number
 ): (placeholderIndex: number) => ElementProps | null {
+	const members = makeMemberResolver(program, fileName, body, bodyStartAbs)
+	return (placeholderIndex: number): ElementProps | null => {
+		const resolved = members(placeholderIndex)
+		if (!resolved) return null
+		const out = new Map<string, string>()
+		for (const [name, m] of resolved) out.set(name, m.typeString)
+		return out
+	}
+}
+
+/**
+ * Symbol-backed element resolver: like `makeTemplateResolver` but retains
+ * each property's TS symbol alongside the display type, so property
+ * identity (aliases, inheritance, instantiations) resolves through
+ * declaration-backed canonical keys. Falls back to display-only members
+ * where checker APIs are unavailable (fakes, older hosts).
+ */
+export function makeMemberResolver(
+	program: TsProgramLike | undefined,
+	fileName: string,
+	body: string,
+	bodyStartAbs: number
+): (placeholderIndex: number) => Map<string, { typeString: string; symbol?: TsSymbolLike }> | null {
 	let sf: TsSourceFileLike | undefined
 	let checker: TsTypeCheckerLike | undefined
 	try {
@@ -652,7 +1529,9 @@ export function makeTemplateResolver(
 	if (!sf || !checker) return () => null
 	const spans = placeholderAbsoluteSpans(body, bodyStartAbs)
 	const root = sf as unknown as AstNodeLike
-	return (placeholderIndex: number): ElementProps | null => {
+	return (
+		placeholderIndex: number
+	): Map<string, { typeString: string; symbol?: TsSymbolLike }> | null => {
 		try {
 			const span = spans.find((s) => s.index === placeholderIndex)
 			if (!span) return null
@@ -670,19 +1549,230 @@ export function makeTemplateResolver(
 				if (args && args.length === 1 && target !== undefined) element = args[0]
 			}
 			const props = checker?.getPropertiesOfType?.(element) ?? []
-			const out = new Map<string, string>()
+			const out = new Map<string, { typeString: string; symbol?: TsSymbolLike }>()
 			for (const p of props) {
 				try {
 					const pt = checker?.getTypeOfSymbol?.(p)
-					out.set(p.name, checker?.typeToString?.(pt as TsTypeLike) ?? 'unknown')
+					out.set(p.name, {
+						typeString: checker?.typeToString?.(pt as TsTypeLike) ?? 'unknown',
+						symbol: p,
+					})
 				} catch {
-					out.set(p.name, 'unknown')
+					out.set(p.name, { typeString: 'unknown', symbol: p })
 				}
 			}
 			return out
 		} catch {
 			return null
 		}
+	}
+}
+
+/** Canonical property identity for a bound member: alias-unwrap + declarations. */
+function propertyIdentityFor(
+	checker: TsTypeCheckerLike | undefined,
+	members: (i: number) => Map<string, { typeString: string; symbol?: TsSymbolLike }> | null,
+	analysis: { resolveVar(n: string): unknown },
+	rangeVar: string,
+	member: string
+): { ambiguous: boolean; declarations: { fileName: string; start: number; end: number }[] } | null {
+	try {
+		if (!checker || !member) return null
+		const bound = (analysis.resolveVar as (n: string) => { props: unknown } | null)(rangeVar)
+		void bound
+		// Re-resolve the member symbol via the member map (source-of-truth row).
+		// NOTE: analysis.resolveVar returns display-only props; the symbol comes
+		// from a fresh member lookup at the same placeholder. We find the
+		// placeholder by reusing the member resolver across indexes is
+		// unnecessary: makeMemberResolver is per-template, so scan index 0..16.
+		let symbol: TsSymbolLike | undefined
+		for (let i = 0; i < 16; i++) {
+			const m = members(i)
+			if (m?.has(member)) {
+				symbol = m.get(member)?.symbol
+				break
+			}
+		}
+		if (!symbol) return null
+		let target = symbol
+		try {
+			const aliased = checker.getAliasedSymbol?.(symbol)
+			if (aliased) target = aliased
+		} catch {
+			/* best-effort */
+		}
+		const declarations: { fileName: string; start: number; end: number }[] = []
+		try {
+			for (const d of (target.declarations ?? []) as TsDeclarationLike[]) {
+				let fileName2 = ''
+				try {
+					fileName2 = d.getSourceFile?.()?.fileName ?? ''
+				} catch {
+					/* best-effort */
+				}
+				let start = -1
+				let end = -1
+				try {
+					const gs = d.getStart?.()
+					const ge = d.getEnd?.()
+					if (typeof gs === 'number') start = gs
+					else if (typeof d.pos === 'number') start = d.pos
+					if (typeof ge === 'number') end = ge
+					else if (typeof d.end === 'number') end = d.end
+				} catch {
+					/* best-effort */
+				}
+				declarations.push({ fileName: fileName2, start, end })
+			}
+		} catch {
+			/* best-effort */
+		}
+		const distinct = new Set(declarations.map((d) => `${d.fileName}:${d.start}:${d.end}`))
+		const files = new Set(declarations.map((d) => d.fileName))
+		return { ambiguous: distinct.size > 1 && files.size > 1, declarations }
+	} catch {
+		return null
+	}
+}
+
+/** Structured kind for an LQ diagnostic message (additive; text unchanged). */
+export type LqDiagnosticKind =
+	| 'unknown-member'
+	| 'unknown-variable'
+	| 'unknown-selected-property'
+	| 'type-mismatch'
+	| 'syntax'
+	| 'other'
+
+/** Classify an LQ diagnostic message without changing its text. */
+export function classifyLqDiagnostic(message: string): {
+	kind: LqDiagnosticKind
+	reference: string | null
+} {
+	const ref = message.match(/'([^']+)'/)?.[1] ?? null
+	if (/unknown range variable/.test(message)) {
+		if (ref?.includes('.')) return { kind: 'unknown-member', reference: ref }
+		return { kind: 'unknown-variable', reference: ref }
+	}
+	if (/unknown selected property/.test(message))
+		return { kind: 'unknown-selected-property', reference: ref }
+	if (/type mismatch/.test(message)) return { kind: 'type-mismatch', reference: null }
+	return { kind: /^lq: clause/.test(message) ? 'syntax' : 'other', reference: ref }
+}
+
+/** Damerau-Levenshtein distance (adjacent transposition = 1) for spelling rank. */
+export function spellingDistance(a: string, b: string): number {
+	const m = a.length
+	const n = b.length
+	if (m === 0) return n
+	if (n === 0) return m
+	const d: number[][] = Array.from({ length: m + 1 }, (_, i) => [i, ...Array(n).fill(0)])
+	for (let j = 0; j <= n; j++) d[0][j] = j
+	for (let i = 1; i <= m; i++) {
+		for (let j = 1; j <= n; j++) {
+			const cost = a[i - 1] === b[j - 1] ? 0 : 1
+			d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
+			if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+				d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + cost)
+			}
+		}
+	}
+	return d[m][n]
+}
+
+/** Deterministic spelling candidates: distance then spelling. Thresholds: <=4 chars allow 1 edit, longer allow 2. */
+export function spellingCandidates(misspelled: string, known: readonly string[]): string[] {
+	const maxDist = misspelled.length <= 4 ? 1 : 2
+	return [...known]
+		.map((c) => ({ c, d: spellingDistance(misspelled, c) }))
+		.filter((x) => x.d > 0 && x.d <= maxDist)
+		.sort((x, y) => x.d - y.d || (x.c < y.c ? -1 : x.c > y.c ? 1 : 0))
+		.map((x) => x.c)
+}
+
+/** Build spelling quick-fix actions for one unknown member/variable reference. */
+function spellingFixesFor(
+	program: TsProgramLike | undefined,
+	fileName: string,
+	body: string,
+	bodyStartAbs: number,
+	reference: string,
+	diagAbsStart: number
+):
+	| {
+			fixName: string
+			description: string
+			changes: {
+				fileName: string
+				textChanges: { span: { start: number; length: number }; newText: string }[]
+			}[]
+	  }[]
+	| null {
+	try {
+		const parts = reference.split('.')
+		const members = makeMemberResolver(program, fileName, body, bodyStartAbs)
+		const resolve: ElementResolver = (i: number) => {
+			const r = members(i)
+			if (!r) return null
+			const out = new Map<string, string>()
+			for (const [k, v] of r) out.set(k, v.typeString)
+			return out
+		}
+		const analysis = analyzeTemplate(body, resolve)
+		if (!analysis) return null
+		if (parts.length === 2) {
+			const [rangeVar, misspelled] = parts
+			if (!analysis.visibleVars.includes(rangeVar)) return null
+			const bound = analysis.resolveVar(rangeVar)
+			if (!bound) return null
+			const candidates = spellingCandidates(misspelled, [...bound.props.keys()])
+			if (candidates.length === 0) return null
+			// Locate the exact diagnosed occurrence: match the reference whose
+			// token start equals the diagnostic span (repeated fragments safe).
+			// Recompute against the current snapshot: stale offsets decline.
+			const refs = collectReferences(analysis)
+			const hit = refs.find(
+				(r) =>
+					r.role === 'direct-member' &&
+					r.rangeVar === rangeVar &&
+					r.member === misspelled &&
+					bodyStartAbs + r.start - rangeVar.length - 1 === diagAbsStart
+			)
+			if (!hit) return null
+			const memberStartAbs = bodyStartAbs + hit.start
+			return candidates.map((c) => ({
+				fixName: 'lqSpelling',
+				description: `Change '${misspelled}' to '${c}'`,
+				changes: [
+					{
+						fileName,
+						textChanges: [
+							{ span: { start: memberStartAbs, length: misspelled.length }, newText: c },
+						],
+					},
+				],
+			}))
+		}
+		// Bare unknown variable: suggest visible bindings only, at the exact span.
+		const candidates = spellingCandidates(reference, analysis.visibleVars)
+		if (candidates.length === 0) return null
+		if (
+			body.slice(diagAbsStart - bodyStartAbs, diagAbsStart - bodyStartAbs + reference.length) !==
+			reference
+		)
+			return null
+		return candidates.map((c) => ({
+			fixName: 'lqSpelling',
+			description: `Change '${reference}' to '${c}'`,
+			changes: [
+				{
+					fileName,
+					textChanges: [{ span: { start: diagAbsStart, length: reference.length }, newText: c }],
+				},
+			],
+		}))
+	} catch {
+		return null
 	}
 }
 

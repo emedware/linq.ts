@@ -9,15 +9,15 @@
 	"author": {
 		"name": "François Marie De Mey",
 		"email": "fmdm@emedware.dev",
-		"url": "https://github.com/eddow"
+		"url": "https://github.com/emedware"
 	},
-	"homepage": "https://github.com/eddow/linq.ts",
+	"homepage": "https://github.com/emedware/linq.ts",
 	"publishConfig": {
 		"access": "public"
 	},
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/eddow/linq.ts.git"
+		"url": "https://github.com/emedware/linq.ts.git"
 	},
 	"exports": {
 		".": {
