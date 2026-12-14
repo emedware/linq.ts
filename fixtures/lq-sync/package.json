@@ -12,8 +12,8 @@
 		"refresh": "sh ./refresh.sh"
 	},
 	"dependencies": {
-		"@linq.ts/core": "file:./vendor/linq.ts-core-0.1.0.tgz",
-		"@linq.ts/lq": "file:./vendor/linq.ts-lq-0.1.0.tgz"
+		"@linq.ts/core": "file:./vendor/linq.ts-core.tgz",
+		"@linq.ts/lq": "file:./vendor/linq.ts-lq.tgz"
 	},
 	"devDependencies": {
 		"@rollup/plugin-node-resolve": "^16.0.0",

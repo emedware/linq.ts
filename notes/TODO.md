@@ -5,7 +5,6 @@
 - sheets: a semaphore cell per sheet ?
 - extensions: other editors than vscode?
 - cachedProvider
-- graphql provider? other providers?
 - review EFlight
 - find a way to give whole predicates in placeholders ?
 - dates standardization
@@ -29,8 +28,3 @@ in follow-up changes using the shared writable-root/CUD contracts.
   views or file-backed relations.
   See [read-provider proposal](../openspec/changes/add-duckdb-wasm-provider/proposal.md)
   and [DuckDB WASM data ingestion](https://duckdb.org/docs/stable/clients/wasm/data_ingestion).
-- [ ] MongoDB: implement insert, update, delete, and upsert operations, preserving
-  BSON values and document identity. Define affected counts, returning-row
-  behavior, and explicit session/transaction capabilities for supported deployments.
-  See [read-provider proposal](../openspec/changes/add-mongodb-provider/proposal.md)
-  and [MongoDB write operations](https://www.mongodb.com/docs/drivers/node/current/reference/quick-reference/).

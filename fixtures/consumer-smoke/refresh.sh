@@ -9,12 +9,7 @@ cd "$ROOT"
 pnpm --filter @linq.ts/core build
 pnpm --filter @linq.ts/lq build
 pnpm --filter @linq.ts/knex build
-mkdir -p fixtures/consumer-smoke/vendor
-rm -f fixtures/consumer-smoke/vendor/*.tgz
-pnpm --filter @linq.ts/lq exec pnpm pack --pack-destination ../../fixtures/consumer-smoke/vendor
-pnpm --filter @linq.ts/core exec pnpm pack --pack-destination ../../fixtures/consumer-smoke/vendor
-pnpm --filter @linq.ts/knex exec pnpm pack --pack-destination ../../fixtures/consumer-smoke/vendor
-ls fixtures/consumer-smoke/vendor
+sh scripts/pack-fixture-vendor.sh fixtures/consumer-smoke packages/core packages/lq packages/knex
 
 cd fixtures/consumer-smoke
 rm -rf node_modules package-lock.json

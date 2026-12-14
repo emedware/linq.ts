@@ -2,17 +2,19 @@
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 
+const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const selected = process.argv.slice(2)
-const packages = readdirSync('packages')
+const packages = readdirSync(join(root, 'packages'))
 for (const name of selected) assert(packages.includes(name), `unknown package: ${name}`)
 
 const destination = mkdtempSync(join(tmpdir(), 'linq-pack-check-'))
 try {
   for (const name of selected.length ? selected : packages) {
-    const cwd = join(process.cwd(), 'packages', name)
+    const cwd = join(root, 'packages', name)
     const manifest = JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8'))
     if (manifest.private) continue
     assert(typeof manifest.description === 'string' && manifest.description.trim().length > 0 && !/<[^>]+>/.test(manifest.description), `${manifest.name}: provide a plain-text description`)
@@ -34,7 +36,7 @@ try {
     assert(readme.trim().length > 0, `${manifest.name}: README must not be empty`)
     assert.equal(execFileSync('tar', ['-xOf', archive, 'package/README.md'], { encoding: 'utf8' }), readme, `${manifest.name}: packed README differs`)
     for (const version of Object.values(packed.dependencies ?? {})) assert(!version.startsWith('workspace:'), `${manifest.name}: unresolved workspace dependency`)
-    assert.equal(execFileSync('tar', ['-xOf', archive, 'package/LICENSE.md'], { encoding: 'utf8' }), readFileSync('LICENSE.md', 'utf8'))
+    assert.equal(execFileSync('tar', ['-xOf', archive, 'package/LICENSE.md'], { encoding: 'utf8' }), readFileSync(join(root, 'LICENSE.md'), 'utf8'))
     console.log(`package-contents: ${manifest.name} npm/pnpm exports, README, description, keywords, license and dependencies ok`)
   }
 } finally {

@@ -9,11 +9,7 @@ cd "$ROOT"
 
 pnpm --filter @linq.ts/idb build
 pnpm --filter @linq.ts/core build
-mkdir -p fixtures/idb-browser/vendor
-rm -f fixtures/idb-browser/vendor/*.tgz
-pnpm --filter @linq.ts/idb exec pnpm pack --pack-destination ../../fixtures/idb-browser/vendor
-pnpm --filter @linq.ts/core exec pnpm pack --pack-destination ../../fixtures/idb-browser/vendor
-ls fixtures/idb-browser/vendor
+sh scripts/pack-fixture-vendor.sh fixtures/idb-browser packages/core packages/idb
 
 cd fixtures/idb-browser
 rm -rf node_modules package-lock.json

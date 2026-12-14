@@ -13,8 +13,8 @@
 		"test:browser": "node ./scripts/check.mjs"
 	},
 	"dependencies": {
-		"@linq.ts/core": "file:./vendor/linq.ts-core-0.1.0.tgz",
-		"@linq.ts/idb": "file:./vendor/linq.ts-idb-0.1.0.tgz"
+		"@linq.ts/core": "file:./vendor/linq.ts-core.tgz",
+		"@linq.ts/idb": "file:./vendor/linq.ts-idb.tgz"
 	},
 	"overrides": {
 		"@linq.ts/core": "$@linq.ts/core",

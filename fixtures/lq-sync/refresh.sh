@@ -8,10 +8,7 @@ cd "$ROOT"
 
 pnpm --filter @linq.ts/core build
 pnpm --filter @linq.ts/lq build
-mkdir -p fixtures/lq-sync/vendor
-pnpm --filter @linq.ts/lq exec pnpm pack --pack-destination ../../fixtures/lq-sync/vendor
-pnpm --filter @linq.ts/core exec pnpm pack --pack-destination ../../fixtures/lq-sync/vendor
-ls fixtures/lq-sync/vendor
+sh scripts/pack-fixture-vendor.sh fixtures/lq-sync packages/core packages/lq
 
 cd fixtures/lq-sync
 rm -rf node_modules package-lock.json

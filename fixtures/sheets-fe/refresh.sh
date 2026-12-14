@@ -9,11 +9,7 @@ cd "$ROOT"
 
 pnpm --filter @linq.ts/google-sheets build
 pnpm --filter @linq.ts/core build
-mkdir -p fixtures/sheets-fe/vendor
-rm -f fixtures/sheets-fe/vendor/*.tgz
-pnpm --filter @linq.ts/google-sheets exec pnpm pack --pack-destination ../../fixtures/sheets-fe/vendor
-pnpm --filter @linq.ts/core exec pnpm pack --pack-destination ../../fixtures/sheets-fe/vendor
-ls fixtures/sheets-fe/vendor
+sh scripts/pack-fixture-vendor.sh fixtures/sheets-fe packages/core packages/google-sheets
 
 cd fixtures/sheets-fe
 rm -rf node_modules package-lock.json

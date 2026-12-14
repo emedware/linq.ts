@@ -85,8 +85,8 @@ try {
 {
   const dir = mkdtempSync(join(tmpdir(), 'consumer-smoke-clean-'))
   try {
-    const coreTgz = join(root, 'vendor', 'linq.ts-core-0.1.0.tgz')
-    const lqTgz = join(root, 'vendor', 'linq.ts-lq-0.1.0.tgz')
+    const coreTgz = join(root, 'vendor', 'linq.ts-core.tgz')
+    const lqTgz = join(root, 'vendor', 'linq.ts-lq.tgz')
     if (!existsSync(coreTgz) || !existsSync(lqTgz)) {
       failures.push('clean-tarball: vendor tarballs missing (run refresh.sh first)')
     } else {
