@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { goto } from '@swelte/core'
+	import { goto, page } from '@swelte/core'
 	import type { Snippet } from 'svelte'
 	import { onMount } from 'svelte'
 	import { searchDocs } from '#lib/search.js'
@@ -16,9 +16,25 @@
 	let query = $state('')
 	let open = $state(false)
 	let active = $state(0)
-	let currentPath = $state('')
-	// This layout tracks active links in the browser. linq.ts also documents
-	// request-local SSR page state; see the page lifecycle guide.
+	// Active-link state mirrors the router: layout instances now survive
+	// client navigations (prefix-preserving router), so per-navigation work
+	// must come from router state — never from mount-time DOM reads.
+	// Seed from the boot URL, then follow every committed navigation
+	// (same-document clicks, goto(), history traversal) via the page store.
+	// A popstate listener alone lags/misses: router click handling
+	// preventDefaults before pushState, and layout onMount register after
+	// the router's own window listeners.
+	let currentPath = $state(typeof window !== 'undefined' ? window.location.pathname : '')
+	// Single subscription: the page store publishes the committed URL on every
+	// navigation (clicks, goto(), back/forward, refresh), synchronously to late
+	// subscribers — so this re-seeds correctly after HMR/refresh too.
+	$effect(() => {
+		return page.subscribe((s) => {
+			const url = typeof s?.url === 'string' ? s.url : ''
+			if (url) currentPath = url.split(/[?#]/)[0] || '/'
+		})
+	})
+
 	// SSR-safe: searchDocs is plain client data (static index, no RPC).
 	// Evaluate lazily only in the browser render — the server bundle
 	// renders the shell (query starts empty) and hydrates interactivity.
@@ -35,31 +51,6 @@
 	// after hydration). `goto` stays inside the click handler, where it
 	// never executes during SSR.
 	onMount(() => {
-		// Active link tracking (see `currentPath` note above): seed from the
-		// browser path, then follow router-driven navigations (same-document
-		// clicks that never reload) and history traversal.
-		currentPath = window.location.pathname
-		const syncPath = () => {
-			currentPath = window.location.pathname
-		}
-		window.addEventListener('popstate', syncPath)
-		const onClick = (e: MouseEvent) => {
-			const a = (e.target as HTMLElement | null)?.closest?.('a[href]')
-			if (!a) return
-			const href = a.getAttribute('href')
-			if (
-				!href ||
-				href.startsWith('#') ||
-				href.includes(':') ||
-				(a as HTMLAnchorElement).target === '_blank'
-			)
-				return
-			if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
-			// Same-document link: the client router swaps content without a
-			// reload — defer the sync so the router's pushState lands first.
-			queueMicrotask(syncPath)
-		}
-		window.addEventListener('click', onClick)
 		// src/app.ts already applied the theme before hydration; just sync the
 		// toggle to it so the control shows the truth.
 		const theme: Theme = preferredTheme()
@@ -79,8 +70,6 @@
 		window.addEventListener('keydown', onKey)
 		return () => {
 			window.removeEventListener('keydown', onKey)
-			window.removeEventListener('popstate', syncPath)
-			window.removeEventListener('click', onClick)
 		}
 	})
 

@@ -93,6 +93,7 @@ Consumer agent skills ship in the published core tarball (`skills/collection-rec
 | `packages/knex` | `@linq.ts/knex` | SQL provider: `KnexStore`, `KnexQueryable`, deferred `toSQL()` / `toQueryPlan()` / streaming. |
 | `packages/idb` | `@linq.ts/idb` | IndexedDB provider for the browser. |
 | `packages/google-sheets` | `@linq.ts/google-sheets` | Native-table Google Sheets provider (spreadsheet as database). |
+| `packages/mongodb` | `@linq.ts/mongodb` | MongoDB aggregation provider: `MongoProvider`, deferred `toPipeline()` / `toQueryPlan()` / cursor streaming. |
 | `packages/lq` | `@linq.ts/lq` | `lq` tagged-template DSL (`.` runtime, `./plugin` build plugin, `./grammars` editor grammars). |
 | `apps/editors` | private, never on npm | TS Server plugin + VSCode extension (`emedware.vscode-lq`): diagnostics + semantic tokens for `lq` templates. See its [README](./apps/editors/README.md). |
 
@@ -222,16 +223,16 @@ Chromium IndexedDB fixture. Every required stage runs or the command fails.
 ## Publishing
 
 Use the pinned pnpm toolchain from the repository root. Start from the reviewed,
-committed release revision, with all five public package versions aligned.
+committed release revision, with all six public package versions aligned.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm verify:release
-pnpm --filter @linq.ts/core --filter @linq.ts/lq --filter @linq.ts/knex --filter @linq.ts/idb --filter @linq.ts/google-sheets -r publish --access public
+pnpm --filter @linq.ts/core --filter @linq.ts/lq --filter @linq.ts/knex --filter @linq.ts/idb --filter @linq.ts/google-sheets --filter @linq.ts/mongodb -r publish --access public
 ```
 
 The core `prepublishOnly` hook runs the full release gate because core changes
-affect all providers. The lq, Knex, IndexedDB, and Google Sheets hooks build the selected package
+affect all providers. The lq, Knex, IndexedDB, Google Sheets, and MongoDB hooks build the selected package
 and its workspace dependencies, then check its types, tests, lint, and package
 contents. These hooks also run for direct publishes from a package directory.
 `prepublishOnly` keeps fixture packing from recursively triggering verification.
@@ -240,4 +241,4 @@ The verification checks both npm and pnpm file lists, license text, export targe
 and packed dependency versions. Publish with pnpm so `workspace:*` dependencies
 become registry versions. Keep the default clean Git checks enabled. Publishing
 is a separate, explicit step; verification never publishes. After a successful
-publish, tag the released revision `v0.1.0` and create the matching GitHub release.
+publish, tag the released revision `v0.1.1` and create the matching GitHub release.

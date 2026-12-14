@@ -1,6 +1,6 @@
 {
 	"name": "@linq.ts/google-sheets",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "A Google Sheets provider for LINQ queries in TypeScript, with native table discovery, browser authentication, and data manipulation.",
 	"keywords": ["linq", "typescript", "query", "google-sheets", "spreadsheet", "database"],
 	"type": "module",

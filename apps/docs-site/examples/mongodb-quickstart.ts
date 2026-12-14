@@ -2,7 +2,7 @@
 // check:docs executes this module; keep the mongodb-provider snippet in sync.
 
 import { MongoProvider } from '@linq.ts/mongodb'
-import { FakeDb } from '@linq.ts/mongodb/fake'
+import { FakeDb } from '../../../packages/mongodb/src/fake'
 import { runIsolatedCheck } from './_check'
 
 interface User {

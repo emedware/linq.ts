@@ -4,8 +4,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const name = process.argv[2]
-if (!['core', 'lq', 'knex', 'idb', 'google-sheets'].includes(name)) {
-  console.error('usage: node scripts/verify-package-release.mjs <core|lq|knex|idb|google-sheets>')
+if (!['core', 'lq', 'knex', 'idb', 'google-sheets', 'mongodb'].includes(name)) {
+  console.error('usage: node scripts/verify-package-release.mjs <core|lq|knex|idb|google-sheets|mongodb>')
   process.exit(1)
 }
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
