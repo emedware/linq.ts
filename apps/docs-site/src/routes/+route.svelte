@@ -161,6 +161,14 @@
 			]
 		},
 		{
+			title: 'MongoDB',
+			links: [
+				{ href: '/mongodb', label: 'MongoDB provider' },
+				{ href: '/mongodb/provider', label: 'Provider setup' },
+				{ href: '/mongodb/aggregation', label: 'Aggregation pipeline' }
+			]
+		},
+		{
 			title: 'LQ DSL',
 			links: [
 				{ href: '/playground', label: 'Playground' },

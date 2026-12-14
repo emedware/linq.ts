@@ -30,7 +30,8 @@
     "knex": "^3.3.0",
     "prettier": "^3.6.2",
     "sql-formatter": "^15.4.6",
-    "svelte": "^5.0.0"
+    "svelte": "^5.0.0",
+    "@linq.ts/mongodb": "workspace:*"
   },
   "devDependencies": {
     "@codemirror/lang-javascript": "^6.2.5",

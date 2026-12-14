@@ -1,6 +1,6 @@
 {
   "name": "@linq.ts/core",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Composable LINQ queries for TypeScript arrays, sets, and iterables, with synchronous and asynchronous APIs.",
   "keywords": ["linq", "typescript", "query", "collections", "iterable", "lazy", "fluent", "functional", "data-processing"],
   "type": "module",
@@ -9,7 +9,7 @@
   "author": {
     "name": "François Marie De Mey",
     "email": "fmdm@emedware.dev",
-    "url": "https://github.com/emedware"
+    "url": "https://github.com/eddow"
   },
   "homepage": "https://github.com/emedware/linq.ts",
   "publishConfig": {
@@ -136,7 +136,7 @@
   "scripts": {
     "dev": "tsdown --watch",
     "build": "tsdown",
-    "prepublishOnly": "pnpm --dir ../.. run prepublishOnly",
+    "prepublishOnly": "node ../../scripts/verify-package-release.mjs core",
     "test": "mocha",
     "test:watch": "mocha watch"
   },

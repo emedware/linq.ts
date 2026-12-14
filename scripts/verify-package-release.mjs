@@ -1,17 +1,17 @@
-// Package-local publish gate. Core retains the full cross-package release gate.
+// Package-local publish gate. Core builds all libraries but checks only itself.
 import { execFileSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const name = process.argv[2]
-if (!['lq', 'knex', 'idb'].includes(name)) {
-  console.error('usage: node scripts/verify-package-release.mjs <lq|knex|idb>')
+if (!['core', 'lq', 'knex', 'idb', 'google-sheets'].includes(name)) {
+  console.error('usage: node scripts/verify-package-release.mjs <core|lq|knex|idb|google-sheets>')
   process.exit(1)
 }
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = `@linq.ts/${name}`
 const stages = [
-  ['build', 'pnpm', ['--filter', `${pkg}...`, 'build']],
+  ['build', 'pnpm', (name === 'core' ? ['--filter', './packages/*', '-r', 'build'] : ['--filter', `${pkg}...`, 'build'])],
   ['typecheck', 'pnpm', ['--filter', pkg, 'exec', 'tsc', '--noEmit', '-p', 'tsconfig.json']],
   ['tests', process.execPath, ['--import=tsx', 'node_modules/mocha/bin/mocha.js', '--no-config', '--extension', 'ts', `packages/${name}/tests/**/*.test.ts`]],
   ['lint', 'pnpm', ['exec', 'biome', 'check', `packages/${name}`]],

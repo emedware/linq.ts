@@ -1,6 +1,6 @@
 {
 	"name": "@linq.ts/lq",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "LINQ query comprehensions for TypeScript, with a tagged-template runtime and build-time compiler.",
 	"keywords": ["linq", "typescript", "query", "query-language", "tagged-template", "dsl", "compiler", "unplugin"],
 	"type": "module",
@@ -9,7 +9,7 @@
 	"author": {
 		"name": "François Marie De Mey",
 		"email": "fmdm@emedware.dev",
-		"url": "https://github.com/emedware"
+		"url": "https://github.com/eddow"
 	},
 	"homepage": "https://github.com/emedware/linq.ts",
 	"publishConfig": {

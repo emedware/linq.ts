@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/emedware/linq.ts/master/apps/docs-site/assets/favicon.svg" width="96" height="96" alt="linq.ts logo" />
+  <img src="https://linq-ts.emedware.dev/favicon.svg" width="96" height="96" alt="linq.ts logo" />
 </p>
 
 # linq.ts
@@ -222,16 +222,16 @@ Chromium IndexedDB fixture. Every required stage runs or the command fails.
 ## Publishing
 
 Use the pinned pnpm toolchain from the repository root. Start from the reviewed,
-committed release revision, with all four public package versions aligned.
+committed release revision, with all five public package versions aligned.
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm verify:release
-pnpm --filter @linq.ts/core --filter @linq.ts/lq --filter @linq.ts/knex --filter @linq.ts/idb -r publish --access public
+pnpm --filter @linq.ts/core --filter @linq.ts/lq --filter @linq.ts/knex --filter @linq.ts/idb --filter @linq.ts/google-sheets -r publish --access public
 ```
 
 The core `prepublishOnly` hook runs the full release gate because core changes
-affect all providers. The lq, Knex, and IndexedDB hooks build the selected package
+affect all providers. The lq, Knex, IndexedDB, and Google Sheets hooks build the selected package
 and its workspace dependencies, then check its types, tests, lint, and package
 contents. These hooks also run for direct publishes from a package directory.
 `prepublishOnly` keeps fixture packing from recursively triggering verification.

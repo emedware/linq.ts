@@ -1,6 +1,6 @@
 {
 	"name": "lq-sync-fixture",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"private": true,
 	"type": "module",
 	"description": "Compiled sync lq dogfood: fake-sync global over @linq.ts/core/sync, rollup-bundled parser-free (workspace-excluded, tarball-installed).",

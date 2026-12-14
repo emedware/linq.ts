@@ -1,6 +1,6 @@
 {
 	"name": "idb-browser-fixture",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"private": true,
 	"type": "module",
 	"description": "Workspace-excluded Vite/TypeScript dogfood fixture for the native IndexedDB provider (packed tarball install).",

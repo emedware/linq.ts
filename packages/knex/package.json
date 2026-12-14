@@ -1,6 +1,6 @@
 {
 	"name": "@linq.ts/knex",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "A Knex SQL provider for LINQ queries in TypeScript, with parameterized queries and data manipulation.",
 	"keywords": ["linq", "typescript", "query", "sql", "knex", "database", "sqlite", "postgresql"],
 	"type": "module",
@@ -9,7 +9,7 @@
 	"author": {
 		"name": "François Marie De Mey",
 		"email": "fmdm@emedware.dev",
-		"url": "https://github.com/emedware"
+		"url": "https://github.com/eddow"
 	},
 	"homepage": "https://github.com/emedware/linq.ts",
 	"publishConfig": {

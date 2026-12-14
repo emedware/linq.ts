@@ -1,6 +1,6 @@
 {
   "name": "sqlite-cli-fixture",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "Credential-free SQLite report/write consumer: installs packed @linq.ts/core + @linq.ts/lq (Knex stays private to the fixture).",

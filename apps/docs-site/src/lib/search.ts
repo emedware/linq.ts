@@ -204,6 +204,27 @@ export const searchIndex: SearchEntry[] = [
 			'idb writes store execute readwrite insert update delete upsert mergeFrom transaction commit rollback',
 	},
 	{
+		href: '/mongodb',
+		label: 'MongoDB provider',
+		group: 'MongoDB',
+		keywords:
+			'mongodb provider setup aggregation pipeline collection schema BSON lookup group cursor streaming toPipeline MongoProvider',
+	},
+	{
+		href: '/mongodb/provider',
+		label: 'Provider setup',
+		group: 'MongoDB',
+		keywords:
+			'mongodb provider setup collection db schemas codecs caller-owned client MongoProvider from',
+	},
+	{
+		href: '/mongodb/aggregation',
+		label: 'Aggregation pipeline',
+		group: 'MongoDB',
+		keywords:
+			'aggregation pipeline lookup group having match sort limit unwind toPipeline toQueryPlan guard null missing BSON capability matrix',
+	},
+	{
 		href: '/playground',
 		label: 'Playground',
 		group: 'LQ DSL',

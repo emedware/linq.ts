@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/emedware/linq.ts/master/apps/docs-site/assets/favicon.svg" width="96" height="96" alt="linq.ts logo" />
+  <img src="https://linq-ts.emedware.dev/favicon.svg" width="96" height="96" alt="linq.ts logo" />
 </p>
 
 # @linq.ts/google-sheets
@@ -13,23 +13,28 @@
 Native-table Google Sheets provider: one spreadsheet as the database, native tables as query roots, several tables per sheet.
 
 ```ts
-import { GoogleSheetsStore, FakeSheetsTransport } from '@linq.ts/google-sheets'
+import { GoogleSheetsStore } from '@linq.ts/google-sheets'
+import { createFetchSheetsTransport, requestGoogleAccessToken } from '@linq.ts/google-sheets/auth-browser'
 
-// Applications own auth and inject an authenticated transport.
-// Tests use the fake; production wraps the Google client (see below).
-const transport = new FakeSheetsTransport('spreadsheet-id', [
-  { tableId: 'tbl_users', tableName: 'Users', columns: [{ name: 'id', type: 'NUMBER' }, { name: 'name', type: 'TEXT' }], rows: [[1, 'Ada']] },
-])
-const provider = new GoogleSheetsStore({ spreadsheetId: 'spreadsheet-id', keys: [{ tableName: 'Users', keys: ['id'] }] }, transport)
+type User = { id: number; name: string; active: boolean; age: number }
 
-// Deferred reads reuse the memory pipeline (partial predicates, joins, aggregates)
+// Browser: use your OAuth client ID and an existing spreadsheet with a Users table.
+const token = await requestGoogleAccessToken({ clientId: 'YOUR_GOOGLE_CLIENT_ID' })
+const transport = createFetchSheetsTransport(() => token)
+const provider = new GoogleSheetsStore({
+  spreadsheetId: 'YOUR_SPREADSHEET_ID',
+  keys: [{ tableName: 'Users', keys: ['id'] }],
+}, transport)
+
+// Deferred reads reuse the memory pipeline (partial predicates, joins, aggregates).
 const rows = await provider.from<User>('Users').where({ active: true }).orderBy((u) => u.age).toArray()
 
-// Writable roots carry the table handle; compose directCrud for insert/update/delete
-import { directCrud } from '@linq.ts/core/direct'
-const db = directCrud(provider)
+// Prepare row metadata before writes; supply values for the table's existing columns.
 await provider.prepareTable('Users')
-await db.table<User>('Users').insert([{ id: 3, name: 'Cy' }])
+await provider.execute(provider.table<User>('Users'), {
+  kind: 'insert',
+  rows: [{ id: 3, name: 'Cy', active: true, age: 30 }],
+})
 ```
 
 ## Native discovery and typing

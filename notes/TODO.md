@@ -1,7 +1,8 @@
 # TODOs
 
-## Whenever
+## Diverse
 
+- sheets: a semaphore cell per sheet ?
 - extensions: other editors than vscode?
 - cachedProvider
 - graphql provider? other providers?

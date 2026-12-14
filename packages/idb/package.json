@@ -1,6 +1,6 @@
 {
 	"name": "@linq.ts/idb",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "An IndexedDB provider for LINQ queries and data manipulation in the browser.",
 	"keywords": ["linq", "typescript", "query", "indexeddb", "browser", "database", "offline"],
 	"type": "module",
@@ -9,7 +9,7 @@
 	"author": {
 		"name": "François Marie De Mey",
 		"email": "fmdm@emedware.dev",
-		"url": "https://github.com/emedware"
+		"url": "https://github.com/eddow"
 	},
 	"homepage": "https://github.com/emedware/linq.ts",
 	"publishConfig": {

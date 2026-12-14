@@ -1379,4 +1379,51 @@ pnpm --filter @linq.ts/core pack --pack-destination ../../fixtures/sheets-fe/ven
 cd fixtures/sheets-fe && cp .env.example .env && npm install && npm run dev
 # open http://localhost:5274 (Client ID origin) with a disposable spreadsheetId`,
 	},
+	'mongodb-provider': {
+		lang: 'ts',
+		code: `import { MongoClient } from 'mongodb'
+import { MongoProvider } from '@linq.ts/mongodb'
+
+const client = new MongoClient('mongodb://127.0.0.1:27017/?directConnection=true')
+await client.connect()
+try {
+  const provider = new MongoProvider(client.db('app'), {
+    schemas: {
+      users: {
+        id: { kind: 'number' },
+        name: { kind: 'string' },
+        age: { kind: 'number' },
+        dept: { kind: 'string' },
+      },
+    },
+  })
+  const rows = await provider
+    .from<User>('users')
+    .where((u) => u.age > 25)
+    .orderBy((u) => u.age)
+    .select((u) => ({ name: u.name, age: u.age }))
+    .toArray()
+  // [{ name: 'Ada', age: 36 }, { name: 'Bo', age: 41 }]
+
+  // caller-owned client: the provider never closes it
+  const q = provider.from<User>('users').where((u) => u.age > 25).take(10)
+  q.toPipeline() // { collection, stages } — no commands executed
+  for await (const row of q) { /* cursor streaming */ }
+} finally {
+  await client.close()
+}`,
+	},
+	'mongodb-aggregation': {
+		lang: 'ts',
+		code: `// one aggregation pipeline per terminal — inspect before executing
+const q = provider.from<User>('users').where((u) => u.age > 25).take(10)
+q.toPipeline() // { collection: 'users', stages: [...] } — BSON-preserving clone
+q.toQueryPlan() // [{ collection, stages }] — single plan today
+
+// $lookup with composed inner pipeline; $group + post-group HAVING
+const rows = await provider
+  .from<User>('users')
+  .join(depts, (u) => u.dept, (d) => d.name, (u, d) => ({ user: u.name, dept: d.name }))
+  .toArray()`,
+	},
 }

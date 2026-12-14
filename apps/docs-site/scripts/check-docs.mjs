@@ -72,6 +72,8 @@ const driftChecks = [
   { key: 'datastore-quickstart', markers: ['KnexStore', 'toQueryPlan', 'beginTransaction', 'Bo'] },
   { key: 'datastore-inspect', markers: ['toSQL()', 'toQueryPlan()'] },
   { key: 'datastore-unsupported', markers: ['reject explicitly', 'pushdown'] },
+  { key: 'mongodb-provider', markers: ['MongoProvider', 'toPipeline()', 'client.close()'] },
+  { key: 'mongodb-aggregation', markers: ['toPipeline()', 'toQueryPlan()', '$lookup'] },
   { key: 'home-install', markers: ['@linq.ts/knex', '@linq.ts/idb'] },
   { key: 'install-library', markers: ['@linq.ts/knex', '@linq.ts/idb'] },
 ]
