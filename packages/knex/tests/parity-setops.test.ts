@@ -98,14 +98,13 @@ describe('query-language-parity: set operations', () => {
 		).toArray()
 		expect(inter.map((r) => r.name).sort()).to.deep.equal(['Alice', 'Charlie'])
 	})
-	it('memory-only sequence ops throw (not absent) on the SQL surface', async () => {
-		// skipWhile/takeWhile/skipLast/takeLast/
-		// chunk/zip/append/prepend live on SyncQueryable
-		// (in-memory only) — Knex has no stubs for them, only real SQL errors
-		// where a relational equivalent exists (ofType guard, computed keys).
-		// selectMany exists on Queryable (chained mem emission) but throws on
-		// Knex: no nested table per row.
-		const q = provider.from<User>('users') as unknown as Record<string, unknown>
+	it('shared sequence ops reject explicitly (not absent) on the SQL surface', async () => {
+		// Shared sequence surface: Knex has no native translation for
+		// skipWhile/takeWhile/skipLast/takeLast/chunk/zip/append/prepend, so
+		// each is a callable rejection naming operator+provider — thrown at
+		// invocation, before any statement executes (spy below).
+		// selectMany likewise throws on Knex: no nested table per row.
+		const q = provider.from<User>('users') as unknown as Record<string, (...a: never[]) => unknown>
 		for (const op of [
 			'skipWhile',
 			'takeWhile',
@@ -116,19 +115,36 @@ describe('query-language-parity: set operations', () => {
 			'append',
 			'prepend',
 		]) {
-			expect(q[op], op).to.equal(undefined)
+			expect(q[op], op).to.be.a('function')
+			expect(() => q[op](...([] as never[])), op).to.throw(`${op}() is not supported on Knex`)
 		}
+		expect(executedQueries, 'no implicit fetch').to.have.length(0)
 		expect(q.selectMany, 'selectMany').to.be.a('function')
 		expect(() =>
 			(q.selectMany as (s: (u: User) => User[]) => unknown).call(q, (u) => [u])
 		).to.throw(/selectMany\(\) is not supported on Knex/)
-		// `reverse` stays on Queryable: ordered reversal flips the ORDER BY
-		// chain, it is not a positional op.
+		// `reverse` stays supported with ordering: flips the ORDER BY chain
+		// in one statement; unordered reversal keeps its diagnostic.
 		expect(typeof q.reverse).to.equal('function')
 		const local = new DirectQueryable(arrayUsers, [])
 			.orderBy((u) => u.age)
 			.skipWhile((u) => u.age < 30)
 			.toArray()
 		expect(local.map((r) => r.name)).to.deep.equal(['Bob', 'Charlie'])
+	})
+	it('sequence ops chain after explicit client-row evaluation', async () => {
+		const client = provider
+			.from<User>('users')
+			.union([{ id: 9, name: 'Zed', age: 99, department: 'HR' }])
+		const promise = client.append({ id: 10, name: 'Ann', age: 20, department: 'IT' }).toArray()
+		expect(promise).to.be.instanceOf(Promise)
+		const rows = await promise
+		expect(rows.map((r) => r.name)).to.include('Zed')
+		expect(rows.map((r) => r.name)).to.include('Ann')
+		const window = await client
+			.orderBy((u) => u.age)
+			.skipWhile((u) => u.age < 30)
+			.toArray()
+		expect(window.map((r) => r.name)).to.not.include('Alice')
 	})
 })

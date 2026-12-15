@@ -1,7 +1,6 @@
 import type { BindValue } from './bindings'
 import type { LxValue } from './lx-types'
 import { DbAtom, DbOperator, type DbValue, DbVariable } from './lx-types'
-import { selectManyMethod, syncOnlyMethods } from './method-names'
 
 export type JoinKind = 'inner' | 'left'
 
@@ -304,11 +303,15 @@ export function asPredicate<Entry>(
  * `Async=true` awaits terminals; `Async=false` returns values directly.
  * Group inners stay `SyncQueryable` in both flavours: the selector is compiled (Knex) or run inline (Array), never awaited.
  *
- * Memory-only sequence ops live on `SyncQueryable`, not here: `append`,
- * `prepend`, `skipWhile`, `takeWhile`, `skipLast`, `takeLast`, `chunk`, `zip`,
- * `takeLast`, `chunk`, `zip`, `selectMany`.
- * `reverse()` stays here (ordered reversal flips the ORDER BY chain);
- * `SyncQueryable` is only implemented in-memory. */
+ * Sequence ops over *iteration order* live here too (`append`, `prepend`,
+ * `skipWhile`, `takeWhile`, `skipLast`, `takeLast`, `chunk`, `zip`,
+ * `reverse`, `selectMany`): they preserve the receiver's flavor (sync
+ * terminals stay plain, async stay promised). Memory implements them;
+ * remote providers preserve supported translations (e.g. ordered
+ * `reverse()` flips the ORDER BY chain) and reject the rest explicitly
+ * at invocation — no implicit materialization. Third-party `Queryable`
+ * implementers MUST provide every member or an explicit rejection stub;
+ * the shared `unsupportedSequence(op, provider)` helper names both. */
 interface QueryableShape<Entry, Async extends boolean, Self> {
 	/** Opaque provider provenance for this query root and its derived views.
 	 * Read-only queryables expose this as `object`; writable sources
@@ -381,6 +384,33 @@ interface QueryableShape<Entry, Async extends boolean, Self> {
 	thenByDescending(selector: (entry: Entry) => any): Self
 	skip(n: number): Self
 	take(n: number): Self
+	/** Reverse iteration order. SQL providers flip a present `ORDER BY` chain in one statement; unordered reversal rejects explicitly there. */
+	reverse(): Self
+	/** Append one element at the end (duplicates kept, source untouched). Memory/`mem-sequence`; remote providers reject explicitly. */
+	append(entry: Entry): Self
+	/** Prepend one element at the start (duplicates kept, source untouched). Memory/`mem-sequence`; remote providers reject explicitly. */
+	prepend(entry: Entry): Self
+	/** Skip the contiguous leading run satisfying `predicate`. Memory/`mem-sequence`; remote providers reject explicitly. */
+	skipWhile(predicate: Predicate<Entry>): Self
+	/** Take the contiguous leading run satisfying `predicate`. Memory/`mem-sequence`; remote providers reject explicitly. */
+	takeWhile(predicate: Predicate<Entry>): Self
+	/** Drop the last `n` elements. Memory/`mem-sequence`; remote providers reject explicitly. */
+	skipLast(n: number): Self
+	/** Keep only the last `n` elements. Memory/`mem-sequence`; remote providers reject explicitly. */
+	takeLast(n: number): Self
+	/** Group consecutive elements into chunks of `size` (last may be short). Memory/`mem-sequence`; remote providers reject explicitly. */
+	chunk(size: number): SameFlavor<Async, Entry[]>
+	/**
+	 * Pair elements positionally with `other` (shorter side wins); the
+	 * result element is `selector(a, b)`. Secondary input keeps the
+	 * existing sync contract: a sync queryable or plain iterable — async
+	 * secondary sources/async callbacks are not accepted on memory.
+	 * Memory/`mem-sequence`; remote providers reject explicitly.
+	 */
+	zip<Other, Result>(
+		other: SyncQueryable<Other> | IterableRoot<Other>,
+		selector: (a: Entry, b: Other) => Result
+	): SameFlavor<Async, Result>
 	distinct(): Self
 	join<Inner, Key, Result>(
 		inner: SameFlavor<Async, Inner> | IterableRoot<Inner>,
@@ -465,67 +495,12 @@ export interface Queryable<Entry> extends QueryableShape<Entry, true, Queryable<
 	[Symbol.asyncIterator](): AsyncIterator<Entry, void, void> | AsyncGenerator<Entry, void, void>
 }
 /**
- * In-memory-only sequence surface — positional or cursor ops with no
- * relational meaning. Only implemented in-memory; SQL providers don't stub
- * these, they simply don't exist on `Queryable`.
+ * Sync-flavoured view of the shared {@link QueryableShape}: plain-value
+ * terminals, iteration via `Symbol.iterator` (on the concrete pipeline).
+ * Sequence operators are shared with the async flavor — only terminal
+ * execution differs.
  */
-export interface SyncQueryable<Entry> extends QueryableShape<Entry, false, SyncQueryable<Entry>> {
-	reverse(): SyncQueryable<Entry>
-	append(entry: Entry): SyncQueryable<Entry>
-	prepend(entry: Entry): SyncQueryable<Entry>
-	skipWhile(predicate: Predicate<Entry>): SyncQueryable<Entry>
-	takeWhile(predicate: Predicate<Entry>): SyncQueryable<Entry>
-	skipLast(n: number): SyncQueryable<Entry>
-	takeLast(n: number): SyncQueryable<Entry>
-	chunk(size: number): SyncQueryable<Entry[]>
-	zip<Other, Result>(
-		other: SyncQueryable<Other> | IterableRoot<Other>,
-		selector: (a: Entry, b: Other) => Result
-	): SyncQueryable<Result>
-	/**
-	 * In-memory flat-map over a nested collection per row (`x.tags`).
-	 * No relational form: there is no nested table per row to join against.
-	 * The ORM equivalent is `join` (correlated) or `groupJoin` (grouped).
-	 * `lq` multi-`from` over member collections uses this in-memory only.
-	 */
-	selectMany<Output>(
-		selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
-	): SyncQueryable<Output>
-}
-/**
- * Sync extras that writable memory roots forward to their per-instance
- * `SyncQueryable` pipeline instead of implementing by hand. `SyncMemTable`
- * uses these signatures as-is; `MemTable` adapts the results to `Queryable`
- * (see `MemTableExtras`). The single source for the method-name list;
- * `idFct` forwarding tables derive from it.
- */
-export const syncExtrasMethods = [...syncOnlyMethods, selectManyMethod] as const
-export type SyncExtrasMethod = (typeof syncExtrasMethods)[number]
-export type SyncMemTableExtras<Entry> = Pick<SyncQueryable<Entry>, SyncExtrasMethod>
-/**
- * Async-view counterparts of the sync extras: same names and parameters as
- * {@link SyncMemTableExtras}, results lifted to the async `Queryable`
- * flavour. Written out (rather than inferred) so generic methods like
- * `zip`/`selectMany` keep their own type parameters identical to the
- * hand-written declarations they replace.
- */
-export type MemTableExtras<Entry> = {
-	reverse(): Queryable<Entry>
-	append(entry: Entry): Queryable<Entry>
-	prepend(entry: Entry): Queryable<Entry>
-	skipWhile(predicate: Predicate<Entry>): Queryable<Entry>
-	takeWhile(predicate: Predicate<Entry>): Queryable<Entry>
-	skipLast(n: number): Queryable<Entry>
-	takeLast(n: number): Queryable<Entry>
-	chunk(size: number): Queryable<Entry[]>
-	zip<Other, Result>(
-		other: SyncQueryable<Other> | IterableRoot<Other>,
-		selector: (a: Entry, b: Other) => Result
-	): Queryable<Result>
-	selectMany<Output>(
-		selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
-	): Queryable<Output>
-}
+export interface SyncQueryable<Entry> extends QueryableShape<Entry, false, SyncQueryable<Entry>> {}
 export type Ordering<Entry> = { selector: (entry: Entry) => any; direction: 'asc' | 'desc' }
 export function compareBy<Entry>(a: Entry, b: Entry, orders: Ordering<any>[]): number {
 	for (const { selector, direction } of orders) {
@@ -609,6 +584,18 @@ export function elementAtOrDefaultImpl<Entry>(
 /** One-shot throw-stub for provider-unsupported `Queryable` members. */
 export function unsupported(op: string): never {
 	throw new Error(`${op} is not supported by this provider: materialize with toArray() first`)
+}
+
+/**
+ * Throw the explicit unsupported-sequence diagnostic for `op` on
+ * `provider`: names both, advises explicit materialization followed by
+ * local querying, and never fetches implicitly (call before any I/O).
+ * Provider rejection stubs are one-liners: `append() { return unsupportedSequence('append', 'Knex') }`.
+ */
+export function unsupportedSequence(op: string, provider: string): never {
+	throw new Error(
+		`${op}() is not supported on ${provider}: materialize with toArray() first and query the rows locally`
+	)
 }
 
 /**

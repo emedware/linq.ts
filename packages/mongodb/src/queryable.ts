@@ -24,6 +24,7 @@ import {
 	type IterableRoot,
 	type LxValue,
 	lastOrDefaultImpl,
+	MemQueryable,
 	mergeBindings,
 	normalizeJoinMode,
 	normalizeOptionalPredicate,
@@ -44,6 +45,7 @@ import {
 	throwMoreThanOne,
 	throwOutOfRange,
 	toBindings,
+	unsupportedSequence,
 	validateIndexArg,
 } from '@linq.ts/core/provide'
 import { type CompileInput, compilePipeline } from './compile'
@@ -348,6 +350,33 @@ export class MongoQueryable<Entry> implements Queryable<Entry> {
 				having: havingParsed,
 			},
 		])
+	}
+	append(_entry: Entry): Queryable<Entry> {
+		return unsupportedSequence('append', 'MongoDB')
+	}
+	prepend(_entry: Entry): Queryable<Entry> {
+		return unsupportedSequence('prepend', 'MongoDB')
+	}
+	skipWhile(_predicate: Predicate<Entry>): Queryable<Entry> {
+		return unsupportedSequence('skipWhile', 'MongoDB')
+	}
+	takeWhile(_predicate: Predicate<Entry>): Queryable<Entry> {
+		return unsupportedSequence('takeWhile', 'MongoDB')
+	}
+	skipLast(_n: number): Queryable<Entry> {
+		return unsupportedSequence('skipLast', 'MongoDB')
+	}
+	takeLast(_n: number): Queryable<Entry> {
+		return unsupportedSequence('takeLast', 'MongoDB')
+	}
+	chunk(_size: number): Queryable<Entry[]> {
+		return unsupportedSequence('chunk', 'MongoDB')
+	}
+	zip<Other, Result>(
+		_other: SyncQueryable<Other> | IterableRoot<Other>,
+		_selector: (a: Entry, b: Other) => Result
+	): Queryable<Result> {
+		return unsupportedSequence('zip', 'MongoDB')
 	}
 	selectMany<Output>(
 		_selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
@@ -834,6 +863,17 @@ class MongoClientRows<T> implements Queryable<T> {
 		if (this.cache === null) this.cache = await this.fn()
 		return this.cache
 	}
+	/** Forward one sequence op through the async memory adapter over fetched rows. */
+	private viaMem<R>(apply: (q: Queryable<T>) => Queryable<R>): Queryable<R> {
+		return MongoClientRows.fromRows(
+			undefined as unknown as MongoExecCtx,
+			async () =>
+				apply(
+					MemQueryable.from(await this.rows(), this.owner) as Queryable<T>
+				).toArray() as Promise<R[]>,
+			this.owner
+		) as unknown as Queryable<R>
+	}
 	bind(_values: Record<string, BindValue>): Queryable<T> {
 		throw new Error(
 			'bind() after a client-side op is not supported on MongoDB: bind before materializing with toArray() first'
@@ -992,9 +1032,34 @@ class MongoClientRows<T> implements Queryable<T> {
 		)
 	}
 	reverse(): Queryable<T> {
-		throw new Error(
-			'chained ops after a client-side op are not supported on MongoDB: materialize with toArray() first'
-		)
+		return this.viaMem((q) => q.reverse())
+	}
+	append(entry: T): Queryable<T> {
+		return this.viaMem((q) => q.append(entry))
+	}
+	prepend(entry: T): Queryable<T> {
+		return this.viaMem((q) => q.prepend(entry))
+	}
+	skipWhile(predicate: Predicate<T>): Queryable<T> {
+		return this.viaMem((q) => q.skipWhile(predicate))
+	}
+	takeWhile(predicate: Predicate<T>): Queryable<T> {
+		return this.viaMem((q) => q.takeWhile(predicate))
+	}
+	skipLast(n: number): Queryable<T> {
+		return this.viaMem((q) => q.skipLast(n))
+	}
+	takeLast(n: number): Queryable<T> {
+		return this.viaMem((q) => q.takeLast(n))
+	}
+	chunk(size: number): Queryable<T[]> {
+		return this.viaMem((q) => q.chunk(size)) as unknown as Queryable<T[]>
+	}
+	zip<Other, Result>(
+		other: SyncQueryable<Other> | IterableRoot<Other>,
+		selector: (a: T, b: Other) => Result
+	): Queryable<Result> {
+		return this.viaMem((q) => q.zip(other, selector))
 	}
 	join<Inner, Key, Result>(
 		_a: Queryable<Inner> | IterableRoot<Inner>,
@@ -1016,11 +1081,9 @@ class MongoClientRows<T> implements Queryable<T> {
 		)
 	}
 	selectMany<Output>(
-		_s: (entry: T) => SyncQueryable<Output> | Output[] | Iterable<Output>
+		selector: (entry: T) => SyncQueryable<Output> | Output[] | Iterable<Output>
 	): Queryable<Output> {
-		throw new Error(
-			'chained ops after a client-side op are not supported on MongoDB: materialize with toArray() first'
-		)
+		return this.viaMem((q) => q.selectMany(selector))
 	}
 	aggregateBy<Key, Acc>(
 		_k: (e: T) => Key,

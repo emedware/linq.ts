@@ -111,7 +111,7 @@ export const searchIndex: SearchEntry[] = [
 		label: 'Ordering & paging',
 		group: 'Core',
 		keywords:
-			'orderBy orderByDescending thenBy skip take skipWhile takeWhile reverse chunk paging page',
+			'orderBy orderByDescending thenBy skip take skipWhile takeWhile reverse append prepend skipLast takeLast chunk zip sequence paging page',
 	},
 	{
 		href: '/core/joins',

@@ -45,6 +45,27 @@ describe('idb: aggregates/materializers/element parity', () => {
 			expect(String((e as Error).message)).to.contain('single')
 		}
 	})
+	it('shared sequence ops reject explicitly without fetching', async () => {
+		const provider = makeProvider()
+		await seed(provider)
+		const q = provider.from<User>('users') as unknown as Record<string, (...a: never[]) => unknown>
+		for (const op of [
+			'append',
+			'prepend',
+			'skipWhile',
+			'takeWhile',
+			'skipLast',
+			'takeLast',
+			'chunk',
+			'zip',
+		]) {
+			expect(q[op], op).to.be.a('function')
+			expect(() => q[op](...([] as never[])), op).to.throw(`${op}() is not supported on IndexedDB`)
+		}
+		// No terminal ran, so nothing was read beyond the seed insert.
+		expect(await provider.from<User>('users').count()).to.equal(SEED.length)
+	})
+
 	it('set ops + joins/groupBy match memory (client materialised inner)', async () => {
 		const provider = makeProvider()
 		await seed(provider)

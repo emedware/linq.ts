@@ -46,7 +46,7 @@ const first = from(users).first((u) => u.name === 'Alice') // { name: 'Alice', a
 
 | File | What it does |
 |---|---|
-| `src/query.ts` | `Queryable` (async terminals) / `SyncQueryable` (sync, in-memory-only extras) shape, `IterableRoot` guard, `stableKey` value-equality, `Ordering` / `compareBy`, `*OrDefaultImpl` helpers, error helpers. |
+| `src/query.ts` | `Queryable` (async terminals) / `SyncQueryable` (sync terminals) shared shape incl. flavor-preserving sequence ops (`reverse`/`append`/`prepend`/`skipWhile`/`takeWhile`/`skipLast`/`takeLast`/`chunk`/`zip`/`selectMany`), third-party implementers must add every method or an `unsupportedSequence(op, provider)` rejection stub, `IterableRoot` guard, `stableKey` value-equality, `Ordering` / `compareBy`, `*OrDefaultImpl` helpers, error helpers. |
 | `src/mem-linq.ts` | In-memory roots: `from()` / `range()` / `repeat()` / `empty()`, `DirectQueryable`, `MemQueryable`. Deferred: ops append to a pipeline, terminals pull. One-shot generators stream once (C# parity, no memoization). |
 | `src/mem.ts` | Writable memory roots: `MemTable` (live `Entry[] \| Set<Entry>`), `MemStore`, staged `MemTransaction` (commit swaps copies in place). Sync flavor: `SyncMemTable` / `SyncMemStore` (`Async=false` instantiation — same matching/clone/plan/guard logic, sync `mergeFrom`/`deleteFrom` materialization edge rejecting async sources). |
 | `src/cud.ts` | Write commands: `insert` / `update` / `delete` / `deleteFrom` / `upsert` / `mergeFrom`, `Match` / `Patch`, `AExecutor<Handle, Async>` / `Transaction` (deprecated `CUD` alias) + `assertWriteAllowed`. `Await<Async, T>` selects promise vs plain; `WriteTarget<Entry, Handle, Async>` selects the query flavor. |
@@ -60,9 +60,16 @@ const first = from(users).first((u) => u.name === 'Alice') // { name: 'Alice', a
 
 ## Sync vs async
 
-* `SyncQueryable` — sync terminals, in-memory only: `reverse`,
-  `append`, `prepend`, `skipWhile`, `takeWhile`, `skipLast`, `takeLast`,
-  `chunk`, `zip`, `selectMany`. Reach it via `syncQueryable`, or materialize first.
+* Sequence operators (`reverse`, `append`, `prepend`, `skipWhile`,
+  `takeWhile`, `skipLast`, `takeLast`, `chunk`, `zip`, `selectMany`) are
+  shared by both flavors and preserve it through composition: sync
+  terminals stay plain, async terminals return promises (writable
+  memory roots included — await them). They run over iteration order
+  (Set insertion order; `append`/`prepend` keep duplicates and never
+  mutate the source); nine are gated by the `mem-sequence` plugin
+  (`selectMany` is base). Remote providers reject unsupported ones
+  explicitly (`op() is not supported on <Provider>: materialize with
+  toArray() first…`) without fetching; ordered `reverse()` stays native.
 * `Queryable` — async terminals (`toArray()`, `first()`, …). `for await` streams
   row-by-row (cursor on remote providers).
 * `IterableRoot` — any non-string iterable (`Array`, `Set`, generator, `SyncQueryable`).

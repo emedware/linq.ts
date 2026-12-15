@@ -53,6 +53,7 @@ import {
 	type Transaction,
 	throwEmpty,
 	toBindings,
+	unsupportedSequence,
 	type WriteCommand,
 	type WriteTarget,
 } from '@linq.ts/core/provide'
@@ -870,6 +871,33 @@ export class KnexQueryable<Entry> implements Queryable<Entry> {
 		return this.groupJoinImpl(inner, outerKey, innerKey, result)
 	}
 
+	append(_entry: Entry): Queryable<Entry> {
+		return unsupportedSequence('append', 'Knex')
+	}
+	prepend(_entry: Entry): Queryable<Entry> {
+		return unsupportedSequence('prepend', 'Knex')
+	}
+	skipWhile(_predicate: Predicate<Entry>): Queryable<Entry> {
+		return unsupportedSequence('skipWhile', 'Knex')
+	}
+	takeWhile(_predicate: Predicate<Entry>): Queryable<Entry> {
+		return unsupportedSequence('takeWhile', 'Knex')
+	}
+	skipLast(_n: number): Queryable<Entry> {
+		return unsupportedSequence('skipLast', 'Knex')
+	}
+	takeLast(_n: number): Queryable<Entry> {
+		return unsupportedSequence('takeLast', 'Knex')
+	}
+	chunk(_size: number): Queryable<Entry[]> {
+		return unsupportedSequence('chunk', 'Knex')
+	}
+	zip<Other, Result>(
+		_other: SyncQueryable<Other> | IterableRoot<Other>,
+		_selector: (a: Entry, b: Other) => Result
+	): Queryable<Result> {
+		return unsupportedSequence('zip', 'Knex')
+	}
 	selectMany<Output>(
 		_selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
 	): Queryable<Output> {
@@ -1566,13 +1594,17 @@ class KnexClientRowsQueryable<T> implements Queryable<T> {
 		)
 		return out
 	}
-	where(_p: Predicate<T>): Queryable<T> {
-		const filter = normalizeRequiredPredicate(_p as Predicate<T>, 'where')
-		const frozen = (
+	/** Normalize a predicate and freeze it against the bound snapshot at composition. */
+	private freezePredicate(_p: Predicate<T>, op: string): (row: T) => boolean {
+		const filter = normalizeRequiredPredicate(_p, op)
+		return (
 			Object.keys(this.bindings).length === 0
 				? filter
 				: freezeLambda(filter as (...a: never[]) => unknown, this.bindings)
 		) as (row: T) => boolean
+	}
+	where(_p: Predicate<T>): Queryable<T> {
+		const frozen = this.freezePredicate(_p, 'where')
 		return KnexClientRowsQueryable.fromSync(this, (s) => s.where(frozen as (row: T) => boolean))
 	}
 	select<O>(_s: (entry: T) => O): Queryable<O> {
@@ -1684,6 +1716,40 @@ class KnexClientRowsQueryable<T> implements Queryable<T> {
 		return KnexClientRowsQueryable.fromSync(this, (s) =>
 			s.selectMany(selector)
 		) as unknown as Queryable<Output>
+	}
+	reverse(): Queryable<T> {
+		return KnexClientRowsQueryable.fromSync(this, (s) => s.reverse())
+	}
+	append(entry: T): Queryable<T> {
+		return KnexClientRowsQueryable.fromSync(this, (s) => s.append(entry))
+	}
+	prepend(entry: T): Queryable<T> {
+		return KnexClientRowsQueryable.fromSync(this, (s) => s.prepend(entry))
+	}
+	skipWhile(predicate: Predicate<T>): Queryable<T> {
+		const frozen = this.freezePredicate(predicate, 'skipWhile')
+		return KnexClientRowsQueryable.fromSync(this, (s) => s.skipWhile(frozen))
+	}
+	takeWhile(predicate: Predicate<T>): Queryable<T> {
+		const frozen = this.freezePredicate(predicate, 'takeWhile')
+		return KnexClientRowsQueryable.fromSync(this, (s) => s.takeWhile(frozen))
+	}
+	skipLast(n: number): Queryable<T> {
+		return KnexClientRowsQueryable.fromSync(this, (s) => s.skipLast(n))
+	}
+	takeLast(n: number): Queryable<T> {
+		return KnexClientRowsQueryable.fromSync(this, (s) => s.takeLast(n))
+	}
+	chunk(size: number): Queryable<T[]> {
+		return KnexClientRowsQueryable.fromSync(this, (s) => s.chunk(size)) as unknown as Queryable<T[]>
+	}
+	zip<Other, Result>(
+		other: SyncQueryable<Other> | IterableRoot<Other>,
+		selector: (a: T, b: Other) => Result
+	): Queryable<Result> {
+		return KnexClientRowsQueryable.fromSync(this, (s) =>
+			s.zip(other, selector)
+		) as unknown as Queryable<Result>
 	}
 	orderBy(selector: (entry: T) => any): Queryable<T> {
 		return KnexClientRowsQueryable.fromSync(this, (s) => s.orderBy(selector))

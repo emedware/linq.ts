@@ -189,6 +189,25 @@ describe('sync-cud parity', () => {
 		throwsSync(() => src3.count(), 'boom')
 		expect(runs3).to.equal(1)
 		throwsSync(() => src3.where({ id: 1 }), 'not supported')
+		for (const op of [
+			'reverse',
+			'append',
+			'prepend',
+			'skipWhile',
+			'takeWhile',
+			'skipLast',
+			'takeLast',
+			'chunk',
+			'zip',
+		] as const) {
+			expect((src as unknown as Record<string, unknown>)[op], op).to.be.a('function')
+			throwsSync(
+				() =>
+					(src as unknown as Record<string, (...a: never[]) => unknown>)[op](...([] as never[])),
+				'write-only'
+			)
+		}
+		expect(runs3).to.equal(1)
 		expect(runs3).to.equal(1)
 		expect((src as unknown as { then?: unknown }).then).to.equal(undefined)
 	})

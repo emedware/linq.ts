@@ -36,6 +36,7 @@ import {
 	throwMoreThanOne,
 	throwOutOfRange,
 	toBindings,
+	unsupportedSequence,
 	validateIndexArg,
 } from '@linq.ts/core/provide'
 import '@linq.ts/core/mem-order'
@@ -366,6 +367,33 @@ export class SheetsQueryable<Entry> implements Queryable<Entry> {
 				result: result as unknown as (o: never, g: SyncQueryable<unknown>) => unknown,
 			},
 		])
+	}
+	append(_entry: Entry): Queryable<Entry> {
+		return unsupportedSequence('append', 'Google Sheets')
+	}
+	prepend(_entry: Entry): Queryable<Entry> {
+		return unsupportedSequence('prepend', 'Google Sheets')
+	}
+	skipWhile(_predicate: Predicate<Entry>): Queryable<Entry> {
+		return unsupportedSequence('skipWhile', 'Google Sheets')
+	}
+	takeWhile(_predicate: Predicate<Entry>): Queryable<Entry> {
+		return unsupportedSequence('takeWhile', 'Google Sheets')
+	}
+	skipLast(_n: number): Queryable<Entry> {
+		return unsupportedSequence('skipLast', 'Google Sheets')
+	}
+	takeLast(_n: number): Queryable<Entry> {
+		return unsupportedSequence('takeLast', 'Google Sheets')
+	}
+	chunk(_size: number): Queryable<Entry[]> {
+		return unsupportedSequence('chunk', 'Google Sheets')
+	}
+	zip<Other, Result>(
+		_other: SyncQueryable<Other> | IterableRoot<Other>,
+		_selector: (a: Entry, b: Other) => Result
+	): Queryable<Result> {
+		return unsupportedSequence('zip', 'Google Sheets')
 	}
 	selectMany<Output>(
 		_selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>

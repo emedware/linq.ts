@@ -5,11 +5,9 @@ import { DirectQueryable, empty, MemQueryable, range, repeat, setDefaultMemOwner
 import type { MemHandle } from './mem-sync'
 import { cloneRow, isObjectCollection, scalarCollectionKind } from './mem-sync'
 import { assertMemTransactionEnabled } from './mem-transaction-guard'
-import { memTableExtraMethods } from './method-names'
-import type { IterableRoot, MemTableExtras, Queryable, SyncQueryable } from './query'
+import type { IterableRoot, Queryable, SyncQueryable } from './query'
 import { AStore } from './store'
 import { ATable } from './table'
-import { idFct } from './utils'
 
 export type { MemHandle, SyncMemTable } from './mem-sync'
 // Back-compat: `mem.ts` stays the full async+sync entry, so sync helpers
@@ -80,20 +78,11 @@ class MemTableBase<Entry> extends ATable<Entry, MemHandle> {
 	}
 }
 
-const MemTableMixed = idFct<typeof MemTableBase, SyncQueryable<unknown>>(
-	MemTableBase as unknown as typeof MemTableBase,
-	memTableExtraMethods,
-	(self) => self.delegate as unknown as SyncQueryable<unknown>,
-	(result) => result as unknown
-)
-
 /**
- * Writable memory root: query behavior delegated, writes mutate the live
- * backing collection via the owning `MemStore`.
- *
- * Own members stay hand-written (accessors, `queryable`, `syncQueryable`);
- * the similar sync-only extras forward via `idFct` with `Queryable`
- * signatures (`MemTableExtras`).
+ * Writable memory root: query behavior delegated through `queryable()`
+ * (the async `MemQueryable` adapter), writes mutate the live backing
+ * collection via the owning `MemStore`. Sequence operators therefore
+ * return actual async queries on the root — same as derived views.
  *
  * @example
  * ```ts
@@ -101,18 +90,18 @@ const MemTableMixed = idFct<typeof MemTableBase, SyncQueryable<unknown>>(
  * await provider.execute(target, { kind: 'insert', rows: [{ id: 1 }] })
  * ```
  */
-export interface MemTable<Entry> extends ATable<Entry, MemHandle>, MemTableExtras<Entry> {
+export interface MemTable<Entry> extends ATable<Entry, MemHandle> {
 	readonly handle: MemHandle<Entry>
 	readonly rows: MemHandle<Entry>
 	readonly store: MemStore
 	readonly syncQueryable: SyncQueryable<Entry>
-	/** Public sync pipeline view for `idFct` forwarding (same object as `sync()`). */
+	/** Public sync pipeline view (same object as `sync()`). */
 	readonly delegate: SyncQueryable<Entry>
 }
 export const MemTable: new <Entry>(
 	collection: MemHandle<Entry>,
 	owner: MemStore
-) => ATable<Entry, MemHandle> & MemTable<Entry> = MemTableMixed as unknown as new <Entry>(
+) => ATable<Entry, MemHandle> & MemTable<Entry> = MemTableBase as unknown as new <Entry>(
 	collection: MemHandle<Entry>,
 	owner: MemStore
 ) => ATable<Entry, MemHandle> & MemTable<Entry>

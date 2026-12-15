@@ -240,4 +240,15 @@ describe('mem-crud', () => {
 		await trx2.rollback()
 		expect(rows).to.have.length(4)
 	})
+
+	it('scoped sequence ops stay guarded after settlement', async () => {
+		const { cud, rows, t } = setup()
+		const trx = await cud.beginTransaction()
+		const scoped = trx.query(t)
+		expect(await scoped.append(rows[0]).count()).to.equal(4)
+		await trx.commit()
+		await throwsWith(() => scoped.append(rows[0]).toArray(), 'settled')
+		await throwsWith(() => scoped.chunk(2).toArray(), 'settled')
+		await throwsWith(() => scoped.zip([1], (r, n) => r.id + n).toArray(), 'settled')
+	})
 })

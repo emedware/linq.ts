@@ -9,8 +9,8 @@ import {
 	orderPagingMethods,
 	reverseMethod,
 	selectManyMethod,
+	sequenceCursorMethods,
 	setOpsMethods,
-	syncOnlyMethods8,
 	whereSelectMethods,
 } from './method-names'
 import type { Await, Queryable, SyncQueryable } from './query'
@@ -202,7 +202,7 @@ const SCOPED_COMBINATORS: ReadonlySet<string> = new Set([
 	...whereSelectMethods,
 	...setOpsMethods,
 	reverseMethod,
-	...syncOnlyMethods8,
+	...sequenceCursorMethods,
 	selectManyMethod,
 	groupJoinMethod,
 	...orderPagingMethods,

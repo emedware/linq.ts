@@ -71,7 +71,7 @@ describe('mem feature manifest completeness (1.2)', () => {
 			methodNames.materializerMethods,
 			methodNames.castMethods,
 			methodNames.aggregateTerminalMethods,
-			methodNames.syncOnlyMethods,
+			methodNames.sequenceMethods,
 			methodNames.crossStubTailMethods,
 			methodNames.writeTailMethods,
 		]

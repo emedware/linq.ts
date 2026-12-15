@@ -48,6 +48,22 @@ describe('explicit-bind: knex lowering + mem parity (2.1)', () => {
 		expect(await w.count()).to.equal(2)
 	})
 
+	it('client-row conditional windows honour the frozen bind snapshot', async () => {
+		// Explicit client boundary first (union over in-memory rows), then bind:
+		// skipWhile/takeWhile must freeze at composition like where does.
+		let cutoff = 2
+		const client = provider
+			.from<User>('users')
+			.select((u) => ({ n: u.id }))
+			.union([{ n: 1 }, { n: 2 }, { n: 3 }])
+			.bind({ cutoff })
+		const taken = client.takeWhile((x) => x.n < cutoff)
+		const skipped = client.skipWhile((x) => x.n < cutoff)
+		cutoff = 0
+		expect((await taken.toArray()).map((r) => r.n)).to.deep.equal([1])
+		expect((await skipped.toArray()).map((r) => r.n)).to.deep.equal([2, 3, 4])
+	})
+
 	it('orderBy honours the bind stash as a ? binding', async () => {
 		const k = 1
 		const planned = sqlOf(

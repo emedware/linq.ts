@@ -228,7 +228,7 @@ import '@linq.ts/core/mem-set' // distinct/union/intersect/except (+By)
 import '@linq.ts/core/mem-group' // groupBy/countBy/aggregateBy/toLookup
 import '@linq.ts/core/mem-join' // local join/groupJoin
 import '@linq.ts/core/mem-aggregate' // sum/avg/min/max/aggregate
-import '@linq.ts/core/mem-sequence' // concat/selectMany/chunk/zip/...
+import '@linq.ts/core/mem-sequence' // concat + sequence ops (reverse/append/prepend/skipWhile/takeWhile/skipLast/takeLast/chunk/zip); selectMany is base
 // writes: mem-insert / mem-update / mem-delete / mem-merge (+Get twins)
 // without its family, the op throws naming the exact import — before reading anything`,
 	},
@@ -519,7 +519,7 @@ from(users).where((u) => [1, null].includes(u.managerId)).toArray()`,
 		code: `import { from } from '@linq.ts/core/sync'
 import '@linq.ts/core/mem-sequence' // side-effect only: enables skipWhile/takeWhile
 
-// sync-only helpers (in-memory + grouped inners) take partials too
+// shared sequence helpers (both flavors; in-memory + grouped inners) take partials too — sync terminals stay plain
 const top2 = from(users)
 	.takeWhile({ active: true })
 	.toArray()
@@ -858,7 +858,9 @@ class CsvQueryable<Entry extends object> implements Queryable<Entry> {
 	constructor(private readonly inner: Queryable<Entry>) {}
 	where(p: Predicate<Entry>) { return this.clone(this.inner.where(p)) }
 	select<R>(s: (e: Entry) => R) { return csvWrap(this.inner.select(s)) }
-	// ... every operator delegates or pushes down;
+	// Unsupported shared sequence ops (append/chunk/zip/…) throw via
+	// unsupportedSequence(op, 'Csv') — never fetch implicitly.
+	// ... every other operator delegates or pushes down;
 	// terminals (toArray/first/count/...) run inner and map rows
 }
 

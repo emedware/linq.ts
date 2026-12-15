@@ -5,8 +5,8 @@ import {
 	groupJoinMethod,
 	joinPairMethods,
 	orderPagingMethods,
+	sequenceMethods,
 	setOpsMethods,
-	syncOnlyMethods,
 	whereSelectMethods,
 	writeTailMethods,
 } from './method-names'
@@ -29,7 +29,7 @@ import {
 const syncStubs = [
 	bindMethod,
 	...whereSelectMethods,
-	...syncOnlyMethods,
+	...sequenceMethods,
 	...elementTerminalMethods,
 	...setOpsMethods,
 	groupJoinMethod,

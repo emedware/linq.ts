@@ -6,6 +6,7 @@ import {
 	joinPairMethods,
 	orderPagingMethods,
 	selectManyMethod,
+	sequenceMethods,
 	setOpsMethods,
 	whereSelectMethods,
 	writeTailMethods,
@@ -32,6 +33,7 @@ const asyncStubs = [
 	...elementTerminalMethods,
 	...setOpsMethods,
 	groupJoinMethod,
+	...sequenceMethods,
 	selectManyMethod,
 	...orderPagingMethods,
 	...joinPairMethods,
@@ -241,6 +243,15 @@ export class WriteOnlyQueryable<Entry> implements Queryable<Entry> {
 	declare concat: Queryable<Entry>['concat']
 	declare union: Queryable<Entry>['union']
 	declare groupJoin: Queryable<Entry>['groupJoin']
+	declare reverse: Queryable<Entry>['reverse']
+	declare append: Queryable<Entry>['append']
+	declare prepend: Queryable<Entry>['prepend']
+	declare skipWhile: Queryable<Entry>['skipWhile']
+	declare takeWhile: Queryable<Entry>['takeWhile']
+	declare skipLast: Queryable<Entry>['skipLast']
+	declare takeLast: Queryable<Entry>['takeLast']
+	declare chunk: Queryable<Entry>['chunk']
+	declare zip: Queryable<Entry>['zip']
 	declare selectMany: Queryable<Entry>['selectMany']
 	declare orderBy: Queryable<Entry>['orderBy']
 	declare orderByDescending: Queryable<Entry>['orderByDescending']

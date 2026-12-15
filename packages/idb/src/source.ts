@@ -33,6 +33,7 @@ import {
 	throwMoreThanOne,
 	throwOutOfRange,
 	toBindings,
+	unsupportedSequence,
 	validateIndexArg,
 } from '@linq.ts/core/provide'
 import '@linq.ts/core/mem-order'
@@ -476,6 +477,33 @@ export class IndexedDbQueryable<Entry> implements Queryable<Entry> {
 				result: result as unknown as (o: never, g: SyncQueryable<unknown>) => unknown,
 			},
 		])
+	}
+	append(_entry: Entry): Queryable<Entry> {
+		return unsupportedSequence('append', 'IndexedDB')
+	}
+	prepend(_entry: Entry): Queryable<Entry> {
+		return unsupportedSequence('prepend', 'IndexedDB')
+	}
+	skipWhile(_predicate: Predicate<Entry>): Queryable<Entry> {
+		return unsupportedSequence('skipWhile', 'IndexedDB')
+	}
+	takeWhile(_predicate: Predicate<Entry>): Queryable<Entry> {
+		return unsupportedSequence('takeWhile', 'IndexedDB')
+	}
+	skipLast(_n: number): Queryable<Entry> {
+		return unsupportedSequence('skipLast', 'IndexedDB')
+	}
+	takeLast(_n: number): Queryable<Entry> {
+		return unsupportedSequence('takeLast', 'IndexedDB')
+	}
+	chunk(_size: number): Queryable<Entry[]> {
+		return unsupportedSequence('chunk', 'IndexedDB')
+	}
+	zip<Other, Result>(
+		_other: SyncQueryable<Other> | IterableRoot<Other>,
+		_selector: (a: Entry, b: Other) => Result
+	): Queryable<Result> {
+		return unsupportedSequence('zip', 'IndexedDB')
 	}
 	selectMany<Output>(
 		_selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>

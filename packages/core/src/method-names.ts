@@ -3,8 +3,8 @@
  *
  * Single source for the string lists spread across `write-only.ts`
  * (`asyncStubs`), `write-only-sync.ts` (`syncStubs`), `cross-join.ts`
- * (`stubMethods`), `table.ts` (`aQueryTableReadMethods`), `cud.ts`
- * (`SCOPED_COMBINATORS`) and `query.ts` (`syncExtrasMethods`).
+ * (`stubMethods`), `table.ts` (`aQueryTableReadMethods`) and `cud.ts`
+ * (`SCOPED_COMBINATORS`).
  *
  * Shape rules:
  * - A single method is a plain string (`bindMethod`), used without spread.
@@ -12,7 +12,7 @@
  *   composed by spread — never a `.filter()` of another list (filtering
  *   keeps a runtime dependency on the filtered array and defeats treeshaking).
  * - A run that always travels together is folded into one combined block
- *   (`setOpsMethods`, `orderPagingMethods`, `syncOnlyMethods`,
+ *   (`setOpsMethods`, `orderPagingMethods`, `sequenceMethods`,
  *   `writeTailMethods`), so each consumer composes ~10 pieces, not ~18.
  *
  * Pure strings, zero imports: the sync entry pulls only the blocks it
@@ -127,8 +127,8 @@ export const aggregateTerminalMethods = [
 	'aggregate',
 ] as const
 
-/** Sync-only cursor extras (8). */
-export const syncOnlyMethods8 = [
+/** Shared sequence cursor extras (8): flavor-preserving on both surfaces. */
+export const sequenceCursorMethods = [
 	'append',
 	'prepend',
 	'skipWhile',
@@ -139,12 +139,6 @@ export const syncOnlyMethods8 = [
 	'zip',
 ] as const
 
-/** All sync-only methods: `reverse` + cursor extras (9). With
- * `selectManyMethod` this builds `syncExtrasMethods` (10) by construction. */
-export const syncOnlyMethods = [reverseMethod, ...syncOnlyMethods8] as const
-
-/** Async-view `MemTable` extras (9): sync cursor extras + `selectMany` —
- * same names as `syncExtrasMethods` minus `reverse`, async results. Kept
- * here (not filtered from `query.ts`) so `mem.ts` reads it from this leaf
- * without importing `query.ts`. */
-export const memTableExtraMethods = [...syncOnlyMethods8, selectManyMethod] as const
+/** All shared sequence methods: `reverse` + cursor extras (9). `selectMany`
+ * is a separate base singleton (`selectManyMethod`), not part of this run. */
+export const sequenceMethods = [reverseMethod, ...sequenceCursorMethods] as const

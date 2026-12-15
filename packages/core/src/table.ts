@@ -16,8 +16,8 @@ import {
 	groupJoinMethod,
 	joinPairMethods,
 	orderPagingMethods,
-	reverseMethod,
 	selectManyMethod,
+	sequenceMethods,
 	setOpsMethods,
 	toArrayMethod,
 	whereSelectMethods,
@@ -147,9 +147,8 @@ export abstract class ATableBase<Entry, Handle, Async extends boolean = true>
  * implements each by delegating to a single flavor-erased `source()` view
  * (one localized `as` per body; `noExplicitAny` is off). Leaves only
  * flavor-specific members to subclasses: `ATable` keeps `queryable()`,
- * `toQueryable()`, the async iterator, and the sync-memory-only stubs that the
- * shared surface excludes; `SyncMemTable` keeps `syncQueryable()`, the
- * `SyncQueryable` memory-only extras, and the sync iterator.
+ * `toQueryable()` and the async iterator; `SyncMemTable` keeps
+ * `syncQueryable()` and the sync iterator.
  */
 export abstract class AQueryTable<Entry, Handle, Async extends boolean = true> extends ATableBase<
 	Entry,
@@ -290,6 +289,21 @@ export abstract class AQueryTable<Entry, Handle, Async extends boolean = true> e
 	declare take: (n: number) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
 	declare distinct: () => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
 	declare reverse: () => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare append: (e: Entry) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare prepend: (e: Entry) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare skipWhile: (
+		p: Predicate<Entry>
+	) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare takeWhile: (
+		p: Predicate<Entry>
+	) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare skipLast: (n: number) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare takeLast: (n: number) => Async extends true ? Queryable<Entry> : SyncQueryable<Entry>
+	declare chunk: (size: number) => SameFlavor<Async, Entry[]>
+	declare zip: <Other, Result>(
+		other: SyncQueryable<Other> | IterableRoot<Other>,
+		selector: (a: Entry, b: Other) => Result
+	) => SameFlavor<Async, Result>
 	declare join: <I, K, R>(
 		i: SameFlavor<Async, I> | IterableRoot<I>,
 		ok: (e: Entry) => K,
@@ -351,7 +365,7 @@ const aQueryTableReadMethods = [
 	...setOpsMethods,
 	groupJoinMethod,
 	...orderPagingMethods,
-	reverseMethod,
+	...sequenceMethods,
 	...joinPairMethods,
 	selectManyMethod,
 	...writeTailMethods,

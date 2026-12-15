@@ -26,9 +26,9 @@ import { codeHtml } from '#lib/snippets.gen.js'
 
 <Code snippet={codeHtml['core-filter-partial']} />
 
-<h2 class="text-2xl font-bold mt-8">Synchronous helpers</h2>
+<h2 class="text-2xl font-bold mt-8">Sequence helpers (both flavors)</h2>
 <p class="py-2 opacity-80 text-sm">
-	In-memory (and grouped inner) sequences expose <code>skipWhile</code> and <code>takeWhile</code>, which take the same partial form with prefix semantics.
+	Shared sequence operators (<code>skipWhile</code>, <code>takeWhile</code>, <code>reverse</code>, <code>append</code>, <code>prepend</code>, <code>skipLast</code>, <code>takeLast</code>, <code>chunk</code>, <code>zip</code>) preserve the query flavor — sync terminals stay plain, async (including writable memory roots) return promises. They run over iteration order (Set insertion order; duplicates kept, sources unmutated) and nine need the <code>mem-sequence</code> plugin (<code>selectMany</code> is base). <code>skipWhile</code>/<code>takeWhile</code> take the same partial form with prefix semantics. Remote providers reject unsupported sequence ops explicitly — materialize with <code>toArray()</code> first, then query locally.
 </p>
 
 <Code snippet={codeHtml['core-filter-sync']} />

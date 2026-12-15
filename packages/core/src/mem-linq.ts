@@ -398,10 +398,9 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry>, MemQueryCon
 		return invokeMemMethod(this, 'zip', [other, selector])
 	}
 	/**
-	 * Sync-only (`SyncQueryable`): in-memory flat-map over a nested collection
-	 * per row (`x.tags`). No relational form — the ORM equivalent is `join`
-	 * (correlated) or `groupJoin` (grouped). Reach it via `syncQueryable`, or
-	 * materialize first.
+	 * In-memory flat-map over a nested collection per row (`x.tags`). Base
+	 * API in both flavors: no relational form — the ORM equivalent is `join`
+	 * (correlated) or `groupJoin` (grouped); remote providers reject it.
 	 */
 	selectMany<Output>(
 		selector: (entry: Entry) => SyncQueryable<Output> | Output[] | Iterable<Output>
@@ -688,11 +687,32 @@ export class MemQueryable<Entry> implements Queryable<Entry> {
 	reverse(): Queryable<Entry> {
 		return new MemQueryable(this.directSource.reverse())
 	}
+	append(entry: Entry): Queryable<Entry> {
+		return new MemQueryable(this.directSource.append(entry))
+	}
+	prepend(entry: Entry): Queryable<Entry> {
+		return new MemQueryable(this.directSource.prepend(entry))
+	}
+	skipWhile(predicate: Predicate<Entry>): Queryable<Entry> {
+		return new MemQueryable(this.directSource.skipWhile(predicate))
+	}
+	takeWhile(predicate: Predicate<Entry>): Queryable<Entry> {
+		return new MemQueryable(this.directSource.takeWhile(predicate))
+	}
+	skipLast(n: number): Queryable<Entry> {
+		return new MemQueryable(this.directSource.skipLast(n))
+	}
+	takeLast(n: number): Queryable<Entry> {
+		return new MemQueryable(this.directSource.takeLast(n))
+	}
+	chunk(size: number): Queryable<Entry[]> {
+		return new MemQueryable(this.directSource.chunk(size))
+	}
 	distinctBy<Key>(k: (entry: Entry) => Key): Queryable<Entry> {
 		return new MemQueryable(this.directSource.distinctBy(k))
 	}
 	zip<Other, Result>(
-		o: Queryable<Other> | IterableRoot<Other>,
+		o: SyncQueryable<Other> | IterableRoot<Other>,
 		s: (a: Entry, b: Other) => Result
 	): Queryable<Result> {
 		assertReadableQueryable(o, 'zip')

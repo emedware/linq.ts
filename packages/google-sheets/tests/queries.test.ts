@@ -101,6 +101,29 @@ describe('sheets deferred queries', () => {
 		await provider.from('Users').toArray()
 		expect(t.log.filter((e) => e.op === 'readGridValues')).to.have.length(2)
 	})
+	it('shared sequence ops reject explicitly without fetching', async () => {
+		const { t, provider } = makeProvider()
+		const q = provider.from<{ id: number }>('Users') as unknown as Record<
+			string,
+			(...a: never[]) => unknown
+		>
+		for (const op of [
+			'append',
+			'prepend',
+			'skipWhile',
+			'takeWhile',
+			'skipLast',
+			'takeLast',
+			'chunk',
+			'zip',
+		]) {
+			expect(q[op], op).to.be.a('function')
+			expect(() => q[op](...([] as never[])), op).to.throw(
+				`${op}() is not supported on Google Sheets`
+			)
+		}
+		expect(t.log.filter((e) => e.op === 'readGridValues')).to.have.length(0)
+	})
 })
 
 describe('Sheets HAVING', () => {

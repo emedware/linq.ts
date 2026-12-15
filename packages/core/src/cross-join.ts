@@ -7,6 +7,7 @@ import {
 	crossStubTailMethods,
 	groupJoinMethod,
 	selectManyMethod,
+	sequenceMethods,
 	setOpsMethods,
 } from './method-names'
 import { installUnsupportedStubs } from './write-only-common'
@@ -15,6 +16,7 @@ const stubMethods = [
 	bindMethod,
 	...setOpsMethods,
 	groupJoinMethod,
+	...sequenceMethods,
 	selectManyMethod,
 	...crossStubTailMethods,
 	countByMethod,

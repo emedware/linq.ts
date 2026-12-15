@@ -5,8 +5,10 @@ import {
 	empty,
 	from,
 	MemStore,
+	type Queryable,
 	range,
 	repeat,
+	type SyncQueryable,
 } from '../src'
 import '../src/mem-set'
 import '../src/mem-group'
@@ -14,10 +16,39 @@ import '../src/mem-join'
 import '../src/mem-aggregate'
 import '../src/mem-sequence'
 
-/** Sync in-memory root: the only surface carrying the memory-only sequence ops. */
+/** Sync in-memory root (shared sequence surface, plain terminals). */
 function sync<Entry>(rows: Entry[]): DirectQueryableType<Entry> {
 	return new DirectQueryable(rows, [])
 }
+
+// Compile-time flavor/inference cases (task 1.1): generic helpers over the
+// shared shape must keep sync plain / async promised results, and
+// chunk/zip/selectMany must infer their output element types.
+type Assert<T extends true> = T
+type Eq<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
+function genericSequence<Q extends Queryable<number> | SyncQueryable<number>>(q: Q) {
+	return q
+}
+type Entry = { age: number; tags: string[] }
+declare const aq: Queryable<Entry>
+declare const sq: SyncQueryable<Entry>
+type _AsyncChunkIsPromise = Assert<
+	Eq<
+		ReturnType<typeof aq.chunk> extends Queryable<{ age: number; tags: string[] }[]> ? true : false,
+		true
+	>
+>
+type _SyncChunkIsPlain = Assert<
+	Eq<
+		ReturnType<typeof sq.chunk> extends SyncQueryable<{ age: number; tags: string[] }[]>
+			? true
+			: false,
+		true
+	>
+>
+// zip/selectMany output inference is asserted at the call sites in the
+// runtime cases below (`const rows: Promise<string[]> = …zip(…).toArray()`).
+void genericSequence
 
 function* genOf<T>(rows: T[]): Generator<T> {
 	yield* rows
@@ -62,7 +93,7 @@ describe('set operations + windows', () => {
 				.toArray()
 		).to.have.length(2)
 	})
-	it('reverse/append/prepend/skipLast/takeLast/chunk/zip (sync-only)', async () => {
+	it('reverse/append/prepend/skipLast/takeLast/chunk/zip (shared, both flavors)', async () => {
 		expect(sync([1, 2, 3]).reverse().toArray()).to.deep.equal([3, 2, 1])
 		expect(sync([1, 2]).append(3).toArray()).to.deep.equal([1, 2, 3])
 		expect(sync([2, 3]).prepend(1).toArray()).to.deep.equal([1, 2, 3])
@@ -84,6 +115,142 @@ describe('set operations + windows', () => {
 				.takeWhile((x) => x > 1)
 				.toArray()
 		).to.deep.equal([2, 3])
+	})
+	it('every sequence operator survives async roots and derived chains', async () => {
+		const cases: Record<string, (q: Queryable<number>) => Queryable<number>> = {
+			reverse: (q) => q.reverse(),
+			append: (q) => q.append(9),
+			prepend: (q) => q.prepend(0),
+			skipWhile: (q) => q.skipWhile((x) => x < 2),
+			takeWhile: (q) => q.takeWhile((x) => x > 1),
+			skipLast: (q) => q.skipLast(1),
+			takeLast: (q) => q.takeLast(2),
+		}
+		for (const [name, apply] of Object.entries(cases)) {
+			const base = () => [1, 2, 3, 4]
+			const plain = sync(base()).toArray() as unknown
+			void plain
+			const syncResult = (apply as unknown as (q: SyncQueryable<number>) => SyncQueryable<number>)(
+				sync(base())
+			).toArray()
+			// async root
+			const asyncPromise = apply(from(base())).toArray()
+			expect(asyncPromise, name).to.be.instanceOf(Promise)
+			// derived where/select chains keep the async flavor
+			const derived = apply(
+				from(base())
+					.where((x) => x > 0)
+					.select((x) => x)
+			)
+			const derivedPromise = derived.toArray()
+			expect(derivedPromise, name).to.be.instanceOf(Promise)
+			expect(await derivedPromise, name).to.deep.equal(syncResult)
+			// async iteration over the async result
+			const seen: number[] = []
+			for await (const row of apply(from(base()))) seen.push(row)
+			expect(seen, name).to.deep.equal(syncResult)
+			// sync terminals stay plain values
+			const syncTerm = (apply as unknown as (q: SyncQueryable<number>) => SyncQueryable<number>)(
+				sync(base())
+			).toArray()
+			expect(Array.isArray(syncTerm), name).to.equal(true)
+		}
+		// chunk/zip/selectMany inference + flavor at runtime
+		expect(await from([1, 2, 3, 4, 5]).chunk(2).toArray()).to.deep.equal([[1, 2], [3, 4], [5]])
+		expect(from([1, 2, 3]).chunk(2).toArray()).to.be.instanceOf(Promise)
+		const asyncZipRows: Promise<string[]> = from([1, 2, 3])
+			.zip(['a', 'b'], (n, s) => `${n}${s}`)
+			.toArray()
+		expect(await asyncZipRows).to.deep.equal(['1a', '2b'])
+		const syncZipRows: string[] = sync([1, 2, 3])
+			.zip(['a', 'b'], (n, s) => `${n}${s}`)
+			.toArray()
+		expect(syncZipRows).to.deep.equal(['1a', '2b'])
+		const asyncManyRows: Promise<string[]> = from([{ tags: ['a'] }, { tags: ['b', 'c'] }])
+			.selectMany((x) => x.tags)
+			.toArray()
+		expect(await asyncManyRows).to.deep.equal(['a', 'b', 'c'])
+		const syncManyRows: string[] = sync([{ tags: ['a'] }])
+			.selectMany((x) => x.tags)
+			.toArray()
+		expect(syncManyRows).to.deep.equal(['a'])
+		// ordering scenario from the spec delta
+		const window = await from(users)
+			.orderBy((u) => u.age)
+			.skipWhile((u) => u.age < 30)
+			.takeWhile((u) => u.age < 40)
+			.toArray()
+		expect(window.map((r) => r.name)).to.deep.equal(['Bob'])
+		// partial predicates + empty inputs + unequal zip
+		expect(await from(users).takeWhile({ name: 'Alice' }).toArray()).to.have.length(1)
+		expect(await from(users).skipWhile({ name: 'Alice' }).toArray()).to.have.length(2)
+		expect(
+			await from([] as number[])
+				.chunk(2)
+				.toArray()
+		).to.deep.equal([])
+		expect(
+			await from([] as number[])
+				.reverse()
+				.toArray()
+		).to.deep.equal([])
+		expect(
+			await from([1])
+				.zip([] as string[], (n, s) => `${n}${s}`)
+				.toArray()
+		).to.deep.equal([])
+		// sync secondary inputs on the async flavor; async secondary rejects
+		expect(
+			await from([1, 2, 3])
+				.zip(sync(['a', 'b']), (n, s) => `${n}${s}`)
+				.toArray()
+		).to.deep.equal(['1a', '2b'])
+		expect(() => from([1]).zip(from(['a']) as never, (n, s) => `${n}${s as never}`)).to.throw(
+			/not supported|not iterable/
+		)
+	})
+	it('writable roots return actual async terminals (root + derived)', async () => {
+		const rows = [{ id: 1 }, { id: 2 }, { id: 3 }]
+		const target = MemStore.instance.from(rows)
+		const rootPromise = target.append({ id: 4 }).toArray()
+		expect(rootPromise, 'async root append terminal').to.be.instanceOf(Promise)
+		expect(await rootPromise).to.deep.equal([{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }])
+		const chained = target.where((r) => r.id > 1).chunk(1)
+		expect(chained.toArray()).to.be.instanceOf(Promise)
+		expect(await target.takeWhile((r) => r.id < 3).toArray()).to.deep.equal([{ id: 1 }, { id: 2 }])
+		expect(await target.zip([10, 20], (r, n) => r.id + n).toArray()).to.deep.equal([11, 22])
+		// owner provenance + source non-mutation
+		expect(target.append({ id: 9 }).owner).to.equal(target.owner)
+		expect(rows).to.deep.equal([{ id: 1 }, { id: 2 }, { id: 3 }])
+		// sync root stays plain
+		const syncRows = [{ id: 1 }]
+		const syncTarget = sync(syncRows)
+		expect(Array.isArray(syncTarget.append({ id: 2 }).toArray())).to.equal(true)
+	})
+	it('Set insertion order, duplicate-preserving append/prepend, generator deferral', async () => {
+		const set = new Set([3, 1, 2])
+		expect(await from(set).reverse().toArray()).to.deep.equal([2, 1, 3])
+		expect(await from(set).chunk(2).toArray()).to.deep.equal([[3, 1], [2]])
+		expect(await from(set).append(1).toArray()).to.deep.equal([3, 1, 2, 1])
+		expect(await from(set).prepend(3).toArray()).to.deep.equal([3, 3, 1, 2])
+		expect([...set]).to.deep.equal([3, 1, 2])
+		expect(
+			sync([...set])
+				.reverse()
+				.toArray()
+		).to.deep.equal([2, 1, 3])
+		// generator: composition does not consume; execution is single-pass
+		let pulled = 0
+		function* tracked(): Generator<number> {
+			for (const n of [1, 2, 3]) {
+				pulled++
+				yield n
+			}
+		}
+		const pending = from(tracked()).append(4)
+		expect(pulled).to.equal(0)
+		expect(await pending.toArray()).to.deep.equal([1, 2, 3, 4])
+		expect(await pending.toArray()).to.deep.equal([4]) // single-pass: upstream exhausted, append still yields
 	})
 	it('range/repeat/empty + aggregates', async () => {
 		expect(await range(3, 3).toArray()).to.deep.equal([3, 4, 5])
