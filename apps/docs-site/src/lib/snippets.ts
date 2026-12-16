@@ -1457,4 +1457,40 @@ const rows = await provider
   .join(depts, (u) => u.dept, (d) => d.name, (u, d) => ({ user: u.name, dept: d.name }))
   .toArray()`,
 	},
+	'postgrest-provider': {
+		lang: 'ts',
+		code: `import { PostgrestProvider } from '@linq.ts/postgrest'
+
+interface User { id: number; name: string; age: number; dept: string }
+let token = '…'
+const provider = new PostgrestProvider({
+  baseUrl: 'https://db.example.com/rest/v1',
+  fetch: (url, init) => fetch(url, init), // injected transport — caller-owned
+  headers: () => ({ Authorization: 'Bearer ' + token }), // fresh per execution
+  pageSize: 100,
+  resources: { users: { uniqueKeys: ['id'] } },
+})
+const rows = await provider
+  .from<User>('users')
+  .where((u) => u.age > 25)
+  .orderBy((u) => u.age)
+  .select((u) => ({ name: u.name, age: u.age }))
+  .toArray()
+
+// Deferred inspection: no requests, no credentials in the plan.
+const q = provider.from<User>('users').where((u) => u.age > 25).skip(5).take(10)
+q.toRequestPlan() // { resource, path, query, params, terminal, pagination }
+for await (const row of q) { /* streaming stops on break */ }`,
+	},
+	'postgrest-paging': {
+		lang: 'ts',
+		code: `// Range-aware complete reads: server-capped pages are traversed, never truncated.
+const total = await provider.from<User>('users').skip(2).take(3).count() // exact, window-adjusted
+const first = await provider.from<User>('users').orderBy((u) => u.age).first((u) => u.age > 25)
+const one = await provider.from<User>('users').where((u) => u.id === 2).single() // probes ≤2 rows
+for await (const row of provider.from<User>('users').orderBy((u) => u.id)) { /* … */ }
+
+// Unsupported shapes reject before any request — no repository downloads:
+provider.from<User>('users').take(2).where((u) => u.age > 25) // throws: filter after window`,
+	},
 }

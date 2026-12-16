@@ -232,6 +232,27 @@ export const searchIndex: SearchEntry[] = [
 			'aggregation pipeline lookup group having match sort limit unwind toPipeline toQueryPlan guard null missing BSON capability matrix',
 	},
 	{
+		href: '/postgrest',
+		label: 'PostgREST provider',
+		group: 'PostgREST',
+		keywords:
+			'postgrest provider setup rest http postgres fetch headers baseUrl uniqueKeys paging count exact Content-Range CORS PostgrestProvider toRequestPlan',
+	},
+	{
+		href: '/postgrest/provider',
+		label: 'Provider setup',
+		group: 'PostgREST',
+		keywords:
+			'postgrest provider setup baseUrl fetch headers Authorization token rotation uniqueKeys resources PostgrestProvider from',
+	},
+	{
+		href: '/postgrest/paging',
+		label: 'Paging & capabilities',
+		group: 'PostgREST',
+		keywords:
+			'postgrest paging Content-Range count exact first single any elementAt window capability matrix toRequestPlan CORS snapshot',
+	},
+	{
 		href: '/playground',
 		label: 'Playground',
 		group: 'LQ DSL',

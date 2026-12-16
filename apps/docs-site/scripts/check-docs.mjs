@@ -74,6 +74,8 @@ const driftChecks = [
   { key: 'datastore-unsupported', markers: ['reject explicitly', 'pushdown'] },
   { key: 'mongodb-provider', markers: ['MongoProvider', 'toPipeline()', 'client.close()'] },
   { key: 'mongodb-aggregation', markers: ['toPipeline()', 'toQueryPlan()', '$lookup'] },
+  { key: 'postgrest-provider', markers: ['PostgrestProvider', 'toRequestPlan()', 'uniqueKeys'] },
+  { key: 'postgrest-paging', markers: ['count()', 'single()', 'throws: filter after window'] },
   { key: 'home-install', markers: ['@linq.ts/knex', '@linq.ts/idb'] },
   { key: 'install-library', markers: ['@linq.ts/knex', '@linq.ts/idb'] },
 ]

@@ -80,6 +80,9 @@
       "@linq.ts/mongodb": [
         "./packages/mongodb/src/index"
       ],
+      "@linq.ts/postgrest": [
+        "./packages/postgrest/src/index"
+      ],
       "@linq.ts/knex/join-across": [
         "./packages/knex/src/knex-join-across"
       ],
