@@ -28,4 +28,8 @@ Out of scope: new server adapters (MongoDB, MySQL Knex dialect), partial/lazy ta
 
 ## Impact
 
-Optional entry surface in `@linq.ts/idb/cache` (auto-sync factory/options and status types on `BrowserCachedStore`), `packages/idb/src/cache-store.ts` and coordination plumbing, `packages/idb/tests/*` coverage, `fixtures/idb-browser` two-tab scenarios, and `apps/docs-site` (`/idb/cache` page, `search.ts`, snippets). No changes to the `store-cache-sync` wire contract or to Knex server adapters; explicit manual sync remains available and unchanged.
+Optional auto-sync entry in `@linq.ts/idb/cache-auto` with status on `@linq.ts/idb/cache` (auto-sync factory/options and status types on `BrowserCachedStore`), `packages/idb/src/cache-store.ts` and coordination plumbing, `packages/idb/tests/*` coverage, `fixtures/idb-browser` two-tab scenarios, and `apps/docs-site` (`/idb/cache` page, `search.ts`, snippets). No changes to the `store-cache-sync` wire contract or to Knex server adapters; explicit manual sync remains available and unchanged.
+
+## Entry-point conformance
+
+This change SHALL conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md), proposed by add-provider-entrypoint-separation. IDB/cache-auto owns optional automatic synchronization. IDB/cache owns explicit local caching and status. Auto-sync operates through structural lifecycle/status interfaces without importing any remote provider or server barrel.

@@ -45,3 +45,9 @@ Offline: inspection/DDL-generation unit tests with stubbed knex (dialect detecti
 ## Migration Plan
 
 Additive dialect: existing sqlite/pg deployments/setup outputs unchanged. MySQL users run `setupCacheTracking` once (idempotent) then serve via existing `KnexCacheServer`/`createCacheHttpHandlers`. Rollback: stop serving, drop companion tables/triggers via documented cleanup (setup remains non-destructive to business schema).
+
+## Import boundaries
+
+Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md). Knex/cache-server owns MySQL tracking and maintenance. Browser consumers use core/cache-http. Knex/cache remains only the documented legacy server alias during its compatibility window.
+
+Verify packed ESM/CJS loading, declaration isolation, and browser module graphs. Browser client entries exclude remote LINQ implementations, query compilers, drivers, and server setup/assets. Driver-backed server entries may use their driver without depending on direct provider classes. Shared low-level transport code remains reusable. The shared separation change owns common boundary tooling and canonical Knex migration. This change owns its concrete entry implementation and checks.

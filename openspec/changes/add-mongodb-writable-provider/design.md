@@ -54,3 +54,9 @@ Encode through declared `codecs` (inverse direction documented: codecs are decod
 ## Migration Plan
 
 Additive: no changes for read-only callers. `declare table: never` removal and new exports are backward-compatible type additions. Rollback: writable roots unused = previous behavior; no data migration. Sequencing: independent of `add-mongodb-cache-adapter` in either order — the adapter uses driver sessions directly and must not wait for or consume these LINQ roots.
+
+## Import boundaries
+
+Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md). MongoDB default entry owns direct query/CRUD. MongoDB/cache-server owns synchronization independently. Direct provider roots and session integration must not re-export or initialize synchronization.
+
+Verify packed ESM/CJS loading, declaration isolation, and browser module graphs. Browser client entries exclude remote LINQ implementations, query compilers, drivers, and server setup/assets. Driver-backed server entries may use their driver without depending on direct provider classes. Shared low-level transport code remains reusable. The shared separation change owns common boundary tooling and canonical Knex migration. This change owns its concrete entry implementation and checks.

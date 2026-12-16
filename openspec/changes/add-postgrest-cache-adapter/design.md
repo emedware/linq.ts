@@ -26,7 +26,7 @@ Lock clock row → read store retention/schema → decode reference cursor (scop
 
 ### Client transport
 
-`PostgrestCacheServer`/factory in `@linq.ts/postgrest/cache` implements `CacheSyncTransport` with injected fetch + header supplier (same ownership as read provider): `describe`→`cache_describe`, `pull`→`cache_pull` (page loop client-side only over RPC pages, cursor-bound), `push`→one `cache_push` POST with the full batch. HTTP/PostgREST errors map to typed transport errors; refusal payloads map to refused results (never thrown as generic HTTP errors). Abort signals honored; no auto-retry of push (lost-response safety comes from `creationRequestId` receipts).
+`PostgrestCacheServer`/factory in `@linq.ts/postgrest/cache` implements `CacheSyncTransport` with injected fetch + header supplier (shared neutral HTTP utilities and caller-owned authentication): `describe`→`cache_describe`, `pull`→`cache_pull` (page loop client-side only over RPC pages, cursor-bound), `push`→one `cache_push` POST with the full batch. HTTP/PostgREST errors map to typed transport errors; refusal payloads map to refused results (never thrown as generic HTTP errors). Abort signals honored; no auto-retry of push (lost-response safety comes from `creationRequestId` receipts).
 
 ### Authorization model
 
@@ -34,7 +34,7 @@ Functions are `SECURITY INVOKER` by default so RLS/grants of the caller's role a
 
 ### Setup delivery
 
-Ship SQL as package assets plus a JS `setupPostgrestCacheTracking(fetch-or-sqlRunner, descriptor)` helper that renders validated DDL (identifiers validated like Knex `assertCacheIdentifier`, descriptor validated via core) — hosts execute via their migration tooling or the helper's injected runner. Idempotent (`IF NOT EXISTS`, `CREATE OR REPLACE`), cacheable advertised only via successful `cache_describe` post-install probe.
+Ship SQL through the cache-server server entry as package assets plus a JS `setupPostgrestCacheTracking(fetch-or-sqlRunner, descriptor)` helper that renders validated DDL (identifiers validated like Knex `assertCacheIdentifier`, descriptor validated via core) — hosts execute via their migration tooling or the helper's injected runner. Idempotent (`IF NOT EXISTS`, `CREATE OR REPLACE`), cacheable advertised only via successful `cache_describe` post-install probe.
 
 ## Risks / Trade-offs
 
@@ -45,3 +45,9 @@ Ship SQL as package assets plus a JS `setupPostgrestCacheTracking(fetch-or-sqlRu
 ## Migration Plan
 
 Additive optional entry after `add-postgrest-provider`: hosts run installation SQL, reload schema cache, point `BrowserCachedStore` transport at the client. Rollback: stop serving, drop functions/companion schema (business data untouched). No Knex/IdB/Mongo changes.
+
+## Import boundaries
+
+Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md). PostgREST/cache owns the fetch RPC client. PostgREST/cache-server owns SQL assets, installation/rendering helpers, and administrative maintenance tooling. Client transport utilities are imported from neutral leaves rather than the direct-provider barrel.
+
+Verify packed ESM/CJS loading, declaration isolation, and browser module graphs. Browser client entries exclude remote LINQ implementations, query compilers, drivers, and server setup/assets. Driver-backed server entries may use their driver without depending on direct provider classes. Shared low-level transport code remains reusable. The shared separation change owns common boundary tooling and canonical Knex migration. This change owns its concrete entry implementation and checks.

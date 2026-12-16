@@ -1,5 +1,9 @@
 # Tasks
 
+## 0. Entry-point separation
+
+- [ ] 0.1 Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md) and the design import-boundary mapping. Implement this change’s canonical entries, and verify packed ESM/CJS/types, root-versus-sync isolation, browser dependency graphs, and client-only usage without remote provider instances. Update apps/docs-site and README import examples.
+
 ## 1. Package and connection boundary
 
 - [ ] 1.1 Create private packages/duckdb-wasm with ESM/CJS/types exports, core dependency, and provider-scoped WASM/Arrow peers plus pinned dev versions; verify workspace build and import tests do not initialize workers or load WASM.

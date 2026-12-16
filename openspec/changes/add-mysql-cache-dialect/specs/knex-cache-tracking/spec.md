@@ -57,3 +57,13 @@ The provider SHALL implement the store synchronization contract with atomic conf
 #### Scenario: MySQL generated keys and FK remap
 - **WHEN** an offline parent/child batch with negative temporary IDs is pushed to MySQL
 - **THEN** `AUTO_INCREMENT` keys are assigned, references remapped in one transaction, and `creationRequestId` retries return the same IDs without duplicate inserts
+
+## ADDED Requirements
+
+### Requirement: Independent provider entry points
+
+This adapter SHALL conform to the shared provider-entrypoints capability for independent direct-access, synchronization-client, and server import graphs. Concrete public entries SHALL follow its design import-boundary mapping and pass packed runtime, declaration, and browser dependency checks.
+
+#### Scenario: Isolated adapter consumption
+- **WHEN** a consumer imports only the supported client, direct-provider, or server entry
+- **THEN** its dependency graph contains only that role and permitted shared leaves, as defined by [provider-entrypoints](../../../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md).

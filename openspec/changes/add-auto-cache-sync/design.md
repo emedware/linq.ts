@@ -14,7 +14,7 @@ Provide automatic, coalesced, leader-only sync on top of the existing manual ope
 
 ### Auto-sync as a thin orchestrator over manual operations
 
-Add `startAutoSync(store, options)` (name proposed) returning `{ stop/dispose, status }`, implemented in a new `auto-sync.ts` in `@linq.ts/idb/cache` entry. It calls the store's existing `sync()` — never transport directly — so lock, generation, candidate, and POV rules are inherited unchanged. Alternative (auto logic inside `BrowserCachedStore`): rejected; manual-only stores stay minimal and existing tests/behaviour are untouched by default.
+Add `startAutoSync(store, options)` (name proposed) returning `{ stop/dispose, status }`, implemented in a new `auto-sync.ts` in the `@linq.ts/idb/cache-auto` entry. It calls the store's existing `sync()` — never transport directly — so lock, generation, candidate, and POV rules are inherited unchanged. Alternative (auto logic inside `BrowserCachedStore`): rejected; manual-only stores stay minimal and existing tests/behaviour are untouched by default.
 
 ### Single-flight via coalescing flags, leader via coordination lock
 
@@ -58,3 +58,9 @@ Triggers capture `store.partition` at fire time and re-check before running; the
 ## Migration Plan
 
 Additive optional entry only: existing manual `pull/push/sync/resolve` behavior unchanged, no DB schema/version bump (status is derived; reset reuses existing stores). Docs: extend `/idb/cache` with auto-sync lifecycle + status/reset guidance, keep nav/search in sync. Rollback is removing the new exports; no data migration involved.
+
+## Import boundaries
+
+Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md). IDB/cache-auto owns optional automatic synchronization. IDB/cache owns explicit local caching and status. Auto-sync operates through structural lifecycle/status interfaces without importing any remote provider or server barrel.
+
+Verify packed ESM/CJS loading, declaration isolation, and browser module graphs. Browser client entries exclude remote LINQ implementations, query compilers, drivers, and server setup/assets. Driver-backed server entries may use their driver without depending on direct provider classes. Shared low-level transport code remains reusable. The shared separation change owns common boundary tooling and canonical Knex migration. This change owns its concrete entry implementation and checks.

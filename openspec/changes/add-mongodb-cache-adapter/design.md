@@ -53,4 +53,10 @@ Extend structural types minimally (`find`/`aggregate` already present; add `watc
 
 ## Migration Plan
 
-Additive optional entry `@linq.ts/mongodb/cache`; no provider behavior changes. Setup is explicit and idempotent; removing the adapter = dropping companion collections (business data untouched). Rollback: stop serving transport, drop companions.
+Additive optional entry `@linq.ts/mongodb/cache-server`; no provider behavior changes. Setup is explicit and idempotent; removing the adapter = dropping companion collections (business data untouched). Rollback: stop serving transport, drop companions.
+
+## Import boundaries
+
+Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md). MongoDB/cache-server owns driver-backed synchronization, setup, handlers, and maintenance. Browser consumers use core/cache-http. Shared driver/type leaves remain independent of MongoProvider.
+
+Verify packed ESM/CJS loading, declaration isolation, and browser module graphs. Browser client entries exclude remote LINQ implementations, query compilers, drivers, and server setup/assets. Driver-backed server entries may use their driver without depending on direct provider classes. Shared low-level transport code remains reusable. The shared separation change owns common boundary tooling and canonical Knex migration. This change owns its concrete entry implementation and checks.

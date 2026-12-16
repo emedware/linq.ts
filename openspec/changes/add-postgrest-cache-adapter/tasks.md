@@ -1,5 +1,9 @@
 # Tasks
 
+## 0. Entry-point separation
+
+- [ ] 0.1 Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md) and the design import-boundary mapping. Implement this change’s canonical entries, and verify packed ESM/CJS/types, root-versus-sync isolation, browser dependency graphs, and client-only usage without remote provider instances. Update apps/docs-site and README import examples.
+
 ## 1. SQL installation assets
 
 - [ ] 1.1 Author installation SQL assets (companion meta/clock/store/receipts DDL, indexes, PL/pgSQL trigger function + triggers, `cache_describe/pull/push/maintain` RPC functions mirroring Knex PG clock/boundary/retention semantics) with validated identifier rendering from the descriptor. Verify on a scratch PostgreSQL: populated-table backfill covers all rows, repeated installation is idempotent, incompatible keys/missing privileges reject before readiness.
@@ -7,7 +11,7 @@
 
 ## 2. Fetch transport client
 
-- [ ] 2.1 Implement `CacheSyncTransport` client (`PostgrestCacheServer`/factory in `src/cache-*`): describe with capability advertisement, snapshot/incremental pull with page-cursor loop, single-RPC push, maintenance call; reuse read-provider fetch/header/abort/typed-error handling. Verify stubbed-fetch tests: exact RPC paths/bodies, fresh headers per call, refusal-payload mapping to refused results, reset-required mapping, abort propagation.
+- [ ] 2.1 Implement `CacheSyncTransport` client (`PostgrestCacheServer`/factory in `src/cache-*`): describe with capability advertisement, snapshot/incremental pull with page-cursor loop, single-RPC push, maintenance call; reuse neutral fetch/header/abort/typed-error utilities shared with the read provider. Verify stubbed-fetch tests: exact RPC paths/bodies, fresh headers per call, refusal-payload mapping to refused results, reset-required mapping, abort propagation.
 - [ ] 2.2 Wire cursor encode/decode/scope asserts (`assertCursorFor` semantics) client- and server-side (store/schema/authGeneration/retentionEpoch/boundary/snapshotToken/pageAfter). Verify tests: cross-scope cursors rejected, paginated bootstrap pages advance only past taken seq.
 
 ## 3. RPC semantics verification (live fixture)
@@ -17,7 +21,7 @@
 
 ## 4. Entry and docs
 
-- [ ] 4.1 Add `@linq.ts/postgrest/cache` optional entry (ESM/CJS/types, SQL assets packaged) and verify `pnpm --filter @linq.ts/postgrest build`, package-boundary/publish-fence checks, and README snippet typecheck.
+- [ ] 4.1 Add `@linq.ts/postgrest/cache` client entry plus cache-server server entry (ESM/CJS/types, SQL assets packaged only through the server entry) and verify `pnpm --filter @linq.ts/postgrest build`, package-boundary/publish-fence checks, and README snippet typecheck.
 - [ ] 4.2 Update docs-site PostgREST pages/nav/`search.ts` and README: installation SQL + schema reload, grants/RLS (invoker) model, capability matrix, pull/push/maintenance lifecycle, standalone-vs-RPC atomicity notes. Verify `pnpm check:docs`.
 
 ## 5. Final integration verification

@@ -101,3 +101,11 @@ The provider SHALL expose SQL and ordered bindings without execution. Documentat
 #### Scenario: Inspect query
 - **WHEN** a composed query with captured values is inspected
 - **THEN** its SQL contains placeholders with separate bindings and executes no statements.
+
+### Requirement: Independent provider entry points
+
+This adapter SHALL conform to the shared provider-entrypoints capability for independent direct-access, synchronization-client, and server import graphs. Concrete public entries SHALL follow its design import-boundary mapping and pass packed runtime, declaration, and browser dependency checks.
+
+#### Scenario: Isolated adapter consumption
+- **WHEN** a consumer imports only the supported client, direct-provider, or server entry
+- **THEN** its dependency graph contains only that role and permitted shared leaves, as defined by [provider-entrypoints](../../../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md).

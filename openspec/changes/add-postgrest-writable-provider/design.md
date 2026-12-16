@@ -46,3 +46,9 @@ Reuse read transport: fresh headers per execution, abort signal forwarding, type
 ## Migration Plan
 
 Additive on top of `add-postgrest-provider` (same package, lands after it): read-only callers unchanged, no server DDL required (existing table privileges govern writes). Rollback: stop exposing `store()` roots; no data migration.
+
+## Import boundaries
+
+Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md). PostgREST default entry owns direct query/CRUD. PostgREST/cache owns fetch synchronization and cache-server owns installation assets. Extract reusable HTTP utilities into neutral leaves so either public client can load alone.
+
+Verify packed ESM/CJS loading, declaration isolation, and browser module graphs. Browser client entries exclude remote LINQ implementations, query compilers, drivers, and server setup/assets. Driver-backed server entries may use their driver without depending on direct provider classes. Shared low-level transport code remains reusable. The shared separation change owns common boundary tooling and canonical Knex migration. This change owns its concrete entry implementation and checks.

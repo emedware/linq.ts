@@ -28,3 +28,7 @@ None.
 ## Impact
 
 `packages/mongodb/src/provider.ts`, new writable table/executor modules, `mongo-types.ts` + `fake.ts` structural surface, `provider-options.ts` (key declarations), tests under `packages/mongodb/tests/`, README and docs-site MongoDB pages. No core contract changes expected (`WriteCommand`/`ATable` reused); no changes to Knex/IDB providers. Existing read-only callers are unaffected.
+
+## Entry-point conformance
+
+This change SHALL conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md), proposed by add-provider-entrypoint-separation. MongoDB default entry owns direct query/CRUD. MongoDB/cache-server owns synchronization independently. Direct provider roots and session integration must not re-export or initialize synchronization.

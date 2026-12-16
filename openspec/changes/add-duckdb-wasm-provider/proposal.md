@@ -26,3 +26,7 @@ None. Existing Knex, expression, binding, and join-across requirements remain un
 ## Impact
 
 New `packages/duckdb-wasm` package, workspace build/test registration where required, package README, and `apps/docs-site` provider documentation. Reuse `@linq.ts/core/provide` parsing and contracts. Provider dependencies remain outside core and the default memory bundle. No migration of existing callers is required. Each of the three provider changes is independently implementable; a wholesale SQL compiler extraction is not a prerequisite.
+
+## Entry-point conformance
+
+This change SHALL conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md), proposed by add-provider-entrypoint-separation. DuckDB-wasm default entry owns direct queries. Keep future synchronization exports separate if introduced. This reference adds no push/pull implementation to the current read-provider scope.

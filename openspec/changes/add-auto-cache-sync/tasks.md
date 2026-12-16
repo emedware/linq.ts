@@ -1,5 +1,9 @@
 # Tasks
 
+## 0. Entry-point separation
+
+- [ ] 0.1 Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md) and the design import-boundary mapping. Implement this change’s canonical entries, and verify packed ESM/CJS/types, root-versus-sync isolation, browser dependency graphs, and client-only usage without remote provider instances. Update apps/docs-site and README import examples.
+
 ## 1. Observable status and partition reset
 
 - [ ] 1.1 Add status snapshot type plus `getStatus(part?)`/`subscribeStatus(listener)` on `BrowserCachedStore`, notified (coalesced, listener-isolated) from applyCommand, pull/push/resolve completion, `setPOV`, and reset. Verify with tests in `packages/idb/tests/cache-store.test.ts` style covering pendingCount after write, conflict-pending lifecycle, unsubscribe, and reload-derived status.
@@ -14,7 +18,7 @@
 
 ## 3. Entries, fixtures, and docs
 
-- [ ] 3.1 Export auto-sync factory/options and status types from `packages/idb/src/cache-entry.ts` (`@linq.ts/idb/cache`); verify ESM/CJS/types build (`pnpm build` for idb) and packed import isolation (`pnpm check:publish` or existing packed checks).
+- [ ] 3.1 Export auto-sync factory/options from a dedicated cache-auto entry (`@linq.ts/idb/cache-auto`) and keep store status types in `@linq.ts/idb/cache`; verify ESM/CJS/types build (`pnpm build` for idb) and packed import isolation (`pnpm check:publish` or existing packed checks).
 - [ ] 3.2 Extend `fixtures/idb-browser` two-tab scenario with leader failover and online/offline flapping against the in-page transport; verify via `pnpm check:browser` / fixture refresh in native Chromium.
 - [ ] 3.3 Update `apps/docs-site` `/idb/cache` page (auto-sync lifecycle, status/reset APIs, conflict policy, leader/backoff notes) plus snippet/example, nav entry, and `search.ts` keywords in sync. Verify with `pnpm check:docs` and docs-site tests/build.
 

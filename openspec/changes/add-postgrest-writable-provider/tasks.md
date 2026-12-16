@@ -1,5 +1,9 @@
 # Tasks
 
+## 0. Entry-point separation
+
+- [ ] 0.1 Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md) and the design import-boundary mapping. Implement this change’s canonical entries, and verify packed ESM/CJS/types, root-versus-sync isolation, browser dependency graphs, and client-only usage without remote provider instances. Update apps/docs-site and README import examples.
+
 ## 1. Writable roots and write compilation
 
 - [ ] 1.1 Add `PostgrestTable extends ATable` + `store()` root and `doExecute` skeleton (owner checks, `assertWriteAllowed`, declared-keys requirement, caller-doc cloning), leaving `from()` read-only. Verify type/ownership tests: derived roots verb-free, cross-context targets reject before I/O, unkeyed writes reject naming the key declaration.

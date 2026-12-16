@@ -10,7 +10,7 @@
 - Extend `KnexCacheServer` lock/pull/push paths for MySQL: row-lock the clock row, `GET_LOCK` only if design requires (prefer row lock), handle MySQL result shapes (`rows` vs fields), `INSERT ... ON DUPLICATE KEY` upserts, and unsigned/bigint key handling per `fieldSerialization`.
 - Keep SQLite/PostgreSQL behavior byte-identical; unsupported dialects still reject explicitly with updated supported list.
 - Add MySQL tests: unconditional fake/inspection unit coverage plus live MySQL/MariaDB tests gated on `MYSQL_CONNECTION_STRING` (pending otherwise, mirroring PG cache tests); update the existing test that asserts `mysql` is unsupported.
-- Update `@linq.ts/knex/cache` README and docs-site Knex/cache guidance (engine prerequisites: InnoDB, trigger privileges, binary logging not required).
+- Update `@linq.ts/knex/cache-server` README and docs-site Knex/cache guidance (engine prerequisites: InnoDB, trigger privileges, binary logging not required).
 
 Out of scope: other dialects (MSSQL/Oracle/etc.), non-InnoDB engines (MyISAM has no transactions/locking), MariaDB-specific divergence beyond `mariadb` client alias if discovered during implementation (record as capability notes).
 
@@ -27,3 +27,7 @@ None.
 ## Impact
 
 `packages/knex/src/cache-setup.ts` and `cache-server.ts` (dialect branches, DDL/trigger generation, lock/read paths), `packages/knex/tests/cache.test.ts` (unsupported-dialect assertion changes) plus new MySQL test file, `packages/knex/package.json` devDependency for `mysql2` test driver if needed, README and docs-site cache pages. No changes to `store-cache-sync` contract, browser client, or SQLite/PG paths.
+
+## Entry-point conformance
+
+This change SHALL conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md), proposed by add-provider-entrypoint-separation. Knex/cache-server owns MySQL tracking and maintenance. Browser consumers use core/cache-http. Knex/cache remains only the documented legacy server alias during its compatibility window.

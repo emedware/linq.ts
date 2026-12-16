@@ -36,3 +36,9 @@ Add the provider independently, retaining all existing Knex dependencies and beh
 - https://duckdb.org/docs/stable/clients/wasm/overview
 - https://www.duckdb.org/docs/1.4/clients/wasm/query
 - https://shell.duckdb.org/docs/classes/index.PreparedStatement.html
+
+## Import boundaries
+
+Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md). DuckDB-wasm default entry owns direct queries. Keep future synchronization exports separate if introduced. This reference adds no push/pull implementation to the current read-provider scope.
+
+Verify packed ESM/CJS loading, declaration isolation, and browser module graphs. Browser client entries exclude remote LINQ implementations, query compilers, drivers, and server setup/assets. Driver-backed server entries may use their driver without depending on direct provider classes. Shared low-level transport code remains reusable. The shared separation change owns common boundary tooling and canonical Knex migration. This change owns its concrete entry implementation and checks.

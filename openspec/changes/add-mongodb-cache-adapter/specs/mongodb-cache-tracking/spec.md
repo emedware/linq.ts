@@ -101,3 +101,11 @@ Rows crossing the transport SHALL be serialized through explicit codecs so drive
 #### Scenario: Unencodable value rejects
 - **WHEN** a pulled/pushed value has no declared codec
 - **THEN** the operation rejects with the field/table context instead of dropping or stringifying it
+
+### Requirement: Independent provider entry points
+
+This adapter SHALL conform to the shared provider-entrypoints capability for independent direct-access, synchronization-client, and server import graphs. Concrete public entries SHALL follow its design import-boundary mapping and pass packed runtime, declaration, and browser dependency checks.
+
+#### Scenario: Isolated adapter consumption
+- **WHEN** a consumer imports only the supported client, direct-provider, or server entry
+- **THEN** its dependency graph contains only that role and permitted shared leaves, as defined by [provider-entrypoints](../../../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md).

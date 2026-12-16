@@ -1,5 +1,9 @@
 # Tasks
 
+## 0. Entry-point separation
+
+- [ ] 0.1 Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md) and the design import-boundary mapping. Implement this change’s canonical entries, and verify packed ESM/CJS/types, root-versus-sync isolation, browser dependency graphs, and client-only usage without remote provider instances. Update apps/docs-site and README import examples.
+
 ## 1. Contract and compaction types
 
 - [ ] 1.1 Add optional capability fields to `CacheSyncDescribeResult` in `packages/core/src/cache-sync.ts` (pull/push/incremental/pagination), defaulting absent fields to fully capable. Verify existing Knex cache tests still pass unchanged and protocol validation accepts old/new shapes.
@@ -14,7 +18,7 @@
 
 ## 3. Entry, live tests, and docs
 
-- [ ] 3.1 Add `@linq.ts/mongodb/cache` optional entry (`src/cache-entry.ts`, package exports ESM/CJS/types) re-exporting setup/server/maintenance; verify `pnpm --filter @linq.ts/mongodb build`, packed checks (`check:publish` fence), and README snippet typecheck.
+- [ ] 3.1 Add `@linq.ts/mongodb/cache-server` optional entry (`src/cache-entry.ts`, package exports ESM/CJS/types) re-exporting setup/server/maintenance; verify `pnpm --filter @linq.ts/mongodb build`, packed checks (`check:publish` fence), and README snippet typecheck.
 - [ ] 3.2 Add live-server tests gated on `MONGO_CONNECTION_STRING` (standalone snapshot pull + push refusal; replica-set incremental pull and transactional push incl. concurrent writers when env topology supports it), mirroring `cache-pg.test.ts` pending pattern. Verify suite reports pending (not failing) without env.
 - [ ] 3.3 Update docs-site MongoDB pages/nav/`search.ts` and package README for setup, capability matrix (bidirectional on replica set, pull-only snapshot on standalone), retention/maintenance scheduling. Verify `pnpm check:docs`.
 

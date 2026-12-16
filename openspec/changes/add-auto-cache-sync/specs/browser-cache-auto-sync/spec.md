@@ -101,3 +101,11 @@ Automatic sync SHALL run only for the partition active at trigger time and SHALL
 #### Scenario: POV switch during auto-sync
 - **WHEN** the POV changes while an automatic sync is in flight
 - **THEN** the response updates only its originating partition, and subsequent automatic syncs target the new partition
+
+### Requirement: Independent provider entry points
+
+This adapter SHALL conform to the shared provider-entrypoints capability for independent direct-access, synchronization-client, and server import graphs. Concrete public entries SHALL follow its design import-boundary mapping and pass packed runtime, declaration, and browser dependency checks.
+
+#### Scenario: Isolated adapter consumption
+- **WHEN** a consumer imports only the supported client, direct-provider, or server entry
+- **THEN** its dependency graph contains only that role and permitted shared leaves, as defined by [provider-entrypoints](../../../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md).

@@ -1,5 +1,9 @@
 # Tasks
 
+## 0. Entry-point separation
+
+- [ ] 0.1 Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md) and the design import-boundary mapping. Implement this change’s canonical entries, and verify packed ESM/CJS/types, root-versus-sync isolation, browser dependency graphs, and client-only usage without remote provider instances. Update apps/docs-site and README import examples.
+
 ## 1. Dialect detection and inspection
 
 - [ ] 1.1 Add `'mysql'` to `CacheDialect` and `cacheDialect()` (`mysql`/`mysql2`/`mariadb`), updating the unsupported-dialect message; update the existing mysql-unsupported assertion in `packages/knex/tests/cache.test.ts` to a still-unsupported dialect. Verify unit tests for detection plus sqlite/pg regressions unchanged.

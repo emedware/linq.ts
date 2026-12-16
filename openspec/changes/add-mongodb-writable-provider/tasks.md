@@ -1,5 +1,9 @@
 # Tasks
 
+## 0. Entry-point separation
+
+- [ ] 0.1 Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md) and the design import-boundary mapping. Implement this change’s canonical entries, and verify packed ESM/CJS/types, root-versus-sync isolation, browser dependency graphs, and client-only usage without remote provider instances. Update apps/docs-site and README import examples.
+
 ## 1. Driver surface and fake substrate
 
 - [ ] 1.1 Extend `mongo-types.ts` structural types (CRUD/bulk/findOne, optional session factory) and `FakeDb` (CRUD/bulk semantics, transactional snapshot shim, standalone topology flag). Verify existing read-only provider tests pass unchanged and fake compiles under the extended surface.

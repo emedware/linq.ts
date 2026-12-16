@@ -26,4 +26,8 @@ None — `store-cache-sync` already requires atomic whole-batch push, opaque cur
 
 ## Impact
 
-New optional entry in `packages/postgrest` (`src/cache-*`, `./cache` export) depending on `add-postgrest-provider` package landing (transport/headers/errors reused), SQL assets/tests (`packages/postgrest/tests/cache-*`, live PostgreSQL+PostgREST fixture gated on env like PG cache tests), README and docs-site PostgREST/cache guidance. No changes to Knex adapters, IdB client, or wire shapes beyond existing contract.
+New optional entry in `packages/postgrest` (`src/cache-*`, `./cache` client and `./cache-server` installation exports) depending on `add-postgrest-provider` package landing (transport/headers/errors reused), SQL assets/tests (`packages/postgrest/tests/cache-*`, live PostgreSQL+PostgREST fixture gated on env like PG cache tests), README and docs-site PostgREST/cache guidance. No changes to Knex adapters, IdB client, or wire shapes beyond existing contract.
+
+## Entry-point conformance
+
+This change SHALL conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md), proposed by add-provider-entrypoint-separation. PostgREST/cache owns the fetch RPC client. PostgREST/cache-server owns SQL assets, installation/rendering helpers, and administrative maintenance tooling. Client transport utilities are imported from neutral leaves rather than the direct-provider barrel.

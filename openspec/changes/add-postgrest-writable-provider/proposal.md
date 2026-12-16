@@ -28,3 +28,7 @@ None.
 ## Impact
 
 `packages/postgrest` (new writable table/executor modules, write-request compilation, header/body handling), tests (stubbed-fetch unit + live PostgREST fixture), README and docs-site PostgREST pages. Depends on `add-postgrest-provider` landing first (same package). No changes to Knex/IDB/Mongo providers, core contracts, or the cache-sync wire format.
+
+## Entry-point conformance
+
+This change SHALL conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md), proposed by add-provider-entrypoint-separation. PostgREST default entry owns direct query/CRUD. PostgREST/cache owns fetch synchronization and cache-server owns installation assets. Extract reusable HTTP utilities into neutral leaves so either public client can load alone.

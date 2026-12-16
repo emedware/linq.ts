@@ -79,3 +79,11 @@ Writable execution SHALL reuse the injected fetch transport and execution-time h
 #### Scenario: Caller rows not mutated
 - **WHEN** rows are passed to insert/upsert
 - **THEN** caller objects are unchanged after execution, including server-generated key values remaining in returned representations only
+
+### Requirement: Independent provider entry points
+
+This adapter SHALL conform to the shared provider-entrypoints capability for independent direct-access, synchronization-client, and server import graphs. Concrete public entries SHALL follow its design import-boundary mapping and pass packed runtime, declaration, and browser dependency checks.
+
+#### Scenario: Isolated adapter consumption
+- **WHEN** a consumer imports only the supported client, direct-provider, or server entry
+- **THEN** its dependency graph contains only that role and permitted shared leaves, as defined by [provider-entrypoints](../../../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md).
