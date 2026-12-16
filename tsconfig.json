@@ -110,6 +110,12 @@
       "@linq.ts/core/cache-http-server": [
         "./packages/core/src/cache-http-server"
       ],
+      "@linq.ts/core/durable-batches": [
+        "./packages/core/src/durable-batches"
+      ],
+      "@linq.ts/idb/durable-batches": [
+        "./packages/idb/src/durable-entry"
+      ],
       "@linq.ts/idb/cache": [
         "./packages/idb/src/cache-entry"
       ],

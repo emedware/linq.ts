@@ -67,6 +67,9 @@ async function bundleInputs(entrySource: string): Promise<string[]> {
 				'@linq.ts/core/cache-http': join(root, 'src/cache-http.ts'),
 				'@linq.ts/core/cache-http-server': join(root, 'src/cache-http-server.ts'),
 				'@linq.ts/core/cache-sync': join(root, 'src/cache-sync.ts'),
+				'@linq.ts/core/durable-batches': join(root, 'src/durable-batches.ts'),
+				'@linq.ts/idb/durable-batches': join(repo, 'packages/idb/src/durable-entry.ts'),
+				'@linq.ts/idb/cache': join(repo, 'packages/idb/src/cache-entry.ts'),
 				'@linq.ts/core': join(root, 'src/index.ts'),
 				'@linq.ts/knex/cache-server': join(repo, 'packages/knex/src/cache-server-entry.ts'),
 				'@linq.ts/knex/cache': join(repo, 'packages/knex/src/cache-entry.ts'),
@@ -79,7 +82,7 @@ async function bundleInputs(entrySource: string): Promise<string[]> {
 }
 
 /** Sync-client allowlist: ONLY cache-http/cache-sync (plus the entry) may appear. */
-const CLIENT_ALLOWED = /(^|[\\/])cache-(http|sync)\.ts$/
+const CLIENT_ALLOWED = /(^|[\\/])(cache-(http|sync)|durable-batches)\.ts$/
 function clientLeaks(inputs: string[], entryMarker = 'entry.ts'): string[] {
 	return inputs.filter((p) => !p.endsWith(entryMarker) && !CLIENT_ALLOWED.test(p))
 }
@@ -151,15 +154,35 @@ describe('provider entrypoint bundle boundary (3.2)', () => {
 		).to.not.deep.equal([])
 	})
 
+	it('durable-batches client graph contains only durable-batches/cache-sync (no server/driver leak)', async () => {
+		const inputs = await bundleInputs(`
+			import { createDurableBatchExecutor } from '@linq.ts/core/durable-batches'
+			console.log(typeof createDurableBatchExecutor)
+		`)
+		expect(inputs.length).to.be.greaterThan(0)
+		expect(inputs.join('\n')).to.contain('durable-batches')
+		expect(clientLeaks(inputs), `durable graph leak: ${inputs.join(', ')}`).to.deep.equal([])
+		expect(hasLeak(inputs), `durable leak in: ${inputs.join(', ')}`).to.equal(undefined)
+	})
 	it('package exports declare canonical entries with ESM/CJS/types', () => {
 		const core = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
 			exports: Record<string, Record<string, string>>
 		}
-		for (const sub of ['./cache-sync', './cache-http', './cache-http-server']) {
+		for (const sub of [
+			'./cache-sync',
+			'./cache-http',
+			'./cache-http-server',
+			'./durable-batches',
+		]) {
 			expect(core.exports[sub]?.types, sub).to.match(/\.d\.ts$/)
 			expect(core.exports[sub]?.import, sub).to.match(/\.js$/)
 			expect(core.exports[sub]?.require, sub).to.match(/\.cjs$/)
 		}
+		const idbPkg = JSON.parse(readFileSync(join(repo, 'packages/idb/package.json'), 'utf8')) as {
+			exports: Record<string, Record<string, string>>
+		}
+		expect(idbPkg.exports['./durable-batches']?.import).to.match(/durable-entry\.js$/)
+		expect(idbPkg.exports['./cache']?.import).to.match(/cache-entry\.js$/)
 		const knexPkg = JSON.parse(readFileSync(join(repo, 'packages/knex/package.json'), 'utf8')) as {
 			exports: Record<string, Record<string, string>>
 		}

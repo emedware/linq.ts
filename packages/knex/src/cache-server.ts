@@ -15,10 +15,12 @@ import type {
 } from '@linq.ts/core/cache-sync'
 import {
 	assertCursorFor,
+	CacheSyncProtocolError,
 	CacheSyncResetError,
 	cacheSyncFieldsEqual,
 	cacheSyncKeyString,
 	cacheSyncKeyToArray,
+	cacheSyncPushFingerprint,
 	decodeCacheSyncCursor,
 	encodeCacheSyncCursor,
 	orderCacheSyncChanges,
@@ -28,6 +30,7 @@ import {
 } from '@linq.ts/core/cache-sync'
 import type { Knex } from 'knex'
 import {
+	CACHE_BATCH_RECEIPT_TABLE,
 	CACHE_CLOCK_TABLE,
 	CACHE_RECEIPT_TABLE,
 	CACHE_STORE_TABLE,
@@ -40,7 +43,7 @@ import {
 export interface CacheServerOptions extends Omit<CacheSetupOptions, 'namespace'> {
 	/** Authenticated namespace for creation receipts (host supplies per request principal). */
 	namespace?: string | ((req: unknown) => string)
-	retention?: { retainOps?: number; retainCreationReceiptsMs?: number }
+	retention?: { retainOps?: number; retainCreationReceiptsMs?: number; retainReplayEpochs?: number }
 	/** Authorize a request: return false to reject with a protocol error. */
 	authorize?: (op: 'describe' | 'pull' | 'push', storeId: string) => boolean | Promise<boolean>
 }
@@ -70,11 +73,19 @@ export class KnexCacheServer implements CacheSyncTransport {
 		if (this.options.authorize && !(await this.options.authorize(op, this.descriptor.storeId)))
 			throw new Error(`cache-sync ${op} rejected by host authorization.`)
 	}
-	private async storeRow(
-		trx: Knex.Transaction
-	): Promise<{ retention_epoch: number; oldest_boundary: number; schema_generation: string }> {
+	private async storeRow(trx: Knex.Transaction): Promise<{
+		retention_epoch: number
+		oldest_boundary: number
+		schema_generation: string
+		replay_epoch?: number
+	}> {
 		const row = (await trx(CACHE_STORE_TABLE).where('store_id', this.descriptor.storeId).first()) as
-			| { retention_epoch: number; oldest_boundary: number; schema_generation: string }
+			| {
+					retention_epoch: number
+					oldest_boundary: number
+					schema_generation: string
+					replay_epoch?: number
+			  }
 			| undefined
 		if (!row)
 			throw new Error(
@@ -102,6 +113,7 @@ export class KnexCacheServer implements CacheSyncTransport {
 		return describeCacheStore(this.knex, this.descriptor, {
 			authGeneration: this.options.authGeneration,
 			namespace: typeof this.options.namespace === 'string' ? this.options.namespace : undefined,
+			replayWindowEpochs: this.options.retention?.retainReplayEpochs ?? 1,
 		})
 	}
 	private async lockClock(trx: Knex.Transaction): Promise<number> {
@@ -310,10 +322,49 @@ export class KnexCacheServer implements CacheSyncTransport {
 			authGeneration: resolveAuth({ authGeneration: this.options.authGeneration }),
 		}
 		const ns = nsOf(this.options)
+		const batchFp = req.batchRequestId ? cacheSyncPushFingerprint(req) : null
 		try {
 			return await this.knex.transaction(async (trx) => {
 				const store = await this.storeRow(trx)
 				await this.lockClock(trx)
+				// Replay handshake (before cursor freshness: the original cursor
+				// may have aged while the receipt is still valid).
+				if (req.batchRequestId) {
+					const epochNow = Number(store.replay_epoch ?? 0)
+					const windowEpochs = this.options.retention?.retainReplayEpochs ?? 1
+					// F4: token must match the epoch it claims (when_epochs carried).
+					if (
+						req.replayToken !== undefined &&
+						req.replayEpoch !== undefined &&
+						req.replayToken !== `rpe-${req.replayEpoch}`
+					)
+						throw new CacheSyncProtocolError(
+							`cache-sync replay token '${req.replayToken}' does not match replay epoch ${req.replayEpoch}.`
+						)
+					if (req.replayEpoch !== undefined && req.replayEpoch < epochNow - windowEpochs + 1)
+						throw new CacheSyncProtocolError(
+							`cache-sync replay expired: request epoch ${req.replayEpoch} predates current issuance epoch ${epochNow}; explicit reconciliation required (never re-executed).`
+						)
+					await this.ensureBatchReceipts(trx)
+					const existing = (await trx(CACHE_BATCH_RECEIPT_TABLE)
+						.where({
+							namespace: ns,
+							store_id: this.descriptor.storeId,
+							batch_request_id: req.batchRequestId,
+						})
+						.first()) as Record<string, unknown> | undefined
+					if (existing) {
+						if (String(existing.fingerprint) !== batchFp)
+							throw new CacheSyncProtocolError(
+								`cache-sync batchRequestId '${req.batchRequestId}' was already used with a different payload (incompatible reuse).`
+							)
+						if (String(existing.schema_generation) !== this.descriptor.schemaGeneration)
+							throw new CacheSyncProtocolError(
+								`cache-sync batchRequestId '${req.batchRequestId}' belongs to schema generation '${String(existing.schema_generation)}'.`
+							)
+						return JSON.parse(String(existing.result_json)) as CacheSyncPushResult
+					}
+				}
 				let refBoundary = 0
 				if (req.referenceCursor != null) {
 					const p = assertCursorFor(req.referenceCursor, want, 'reference cursor')
@@ -586,7 +637,7 @@ export class KnexCacheServer implements CacheSyncTransport {
 				if (conflicts.length > 0)
 					throw refusedError(conflicts.sort(stableConflictOrder), prePushChanges)
 				const endBoundary = await this.lockClock(trx)
-				return {
+				const acceptedResult = {
 					status: 'accepted',
 					storeId: this.descriptor.storeId,
 					nextCursor: encodeCacheSyncCursor(
@@ -598,24 +649,76 @@ export class KnexCacheServer implements CacheSyncTransport {
 					affected,
 					noOps,
 				} as CacheSyncPushResult
+				if (req.batchRequestId && batchFp) {
+					if (new TextEncoder().encode(JSON.stringify(acceptedResult)).byteLength > 1_048_576)
+						throw new CacheSyncProtocolError(
+							'cache-sync push result exceeds replay receipt size bound (1 MiB).'
+						)
+					await this.ensureBatchReceipts(trx)
+					await trx(CACHE_BATCH_RECEIPT_TABLE).insert({
+						namespace: ns,
+						store_id: this.descriptor.storeId,
+						batch_request_id: req.batchRequestId,
+						schema_generation: this.descriptor.schemaGeneration,
+						fingerprint: batchFp,
+						replay_epoch: Number(store.replay_epoch ?? 0),
+						result_json: JSON.stringify(acceptedResult),
+						created_seq: endBoundary,
+					})
+				}
+				return acceptedResult
 			})
 		} catch (e) {
 			const err = e as Error & {
 				conflicts?: CacheSyncConflict[]
 				prePushChanges?: CacheSyncRemoteChange[]
 			}
-			if (err?.message === '__cache_push_refused__' && err.conflicts)
-				return {
+			if (err?.message === '__cache_push_refused__' && err.conflicts) {
+				const refused = {
 					status: 'refused',
 					storeId: this.descriptor.storeId,
 					conflicts: err.conflicts,
 					prePushChanges: err.prePushChanges ?? [],
 				} as CacheSyncPushResult
+				if (req.batchRequestId && batchFp) {
+					// Terminal refusals are recorded too: same ID later returns this
+					// refusal verbatim; a revised submission needs a new ID.
+					await this.knex.transaction(async (trx) => {
+						const store = await this.storeRow(trx)
+						await this.ensureBatchReceipts(trx)
+						await trx(CACHE_BATCH_RECEIPT_TABLE)
+							.insert({
+								namespace: ns,
+								store_id: this.descriptor.storeId,
+								batch_request_id: req.batchRequestId as string,
+								schema_generation: this.descriptor.schemaGeneration,
+								fingerprint: batchFp,
+								replay_epoch: Number(store.replay_epoch ?? 0),
+								result_json: JSON.stringify(refused),
+								created_seq: 0,
+							})
+							.catch(() => undefined) // concurrent identical refusal already recorded
+					})
+				}
+				return refused
+			}
 			throw e
 		}
 	}
+	private async ensureBatchReceipts(trx: Knex.Transaction): Promise<void> {
+		// Lazily install for stores set up before replay support existed.
+		const dialect = String(
+			(trx as unknown as { client?: { dialect?: string } }).client?.dialect ??
+				(this.knex as unknown as { client?: { dialect?: string } }).client?.dialect ??
+				''
+		).toLowerCase()
+		const tt = dialect.includes('pg') || dialect.includes('postgres') ? 'text' : 'TEXT'
+		await trx.raw(
+			`CREATE TABLE IF NOT EXISTS ${CACHE_BATCH_RECEIPT_TABLE} (namespace ${tt} NOT NULL, store_id ${tt} NOT NULL, batch_request_id ${tt} NOT NULL, schema_generation ${tt} NOT NULL, fingerprint ${tt} NOT NULL, replay_epoch bigint NOT NULL, result_json ${tt} NOT NULL, created_seq bigint NOT NULL DEFAULT 0, PRIMARY KEY (namespace, store_id, batch_request_id))`
+		)
+	}
 	async maintain(
-		retention: CacheSyncRetentionPolicy & { retainOps?: number }
+		retention: CacheSyncRetentionPolicy & { retainOps?: number; retainReplayEpochs?: number }
 	): Promise<CacheSyncRetentionPolicy> {
 		return this.knex.transaction(async (trx) => {
 			const store = await this.storeRow(trx)
@@ -644,10 +747,26 @@ export class KnexCacheServer implements CacheSyncTransport {
 			// a no-op maintenance run must not invalidate live cursors.
 			const advanced = floor > Number(store.oldest_boundary)
 			const epoch = advanced ? Number(store.retention_epoch) + 1 : Number(store.retention_epoch)
-			if (advanced)
+			// Replay epochs advance with retention maintenance: receipts from
+			// invalidated epochs are reclaimed, and requests carrying an old
+			// epoch are rejected as expired (never re-executed). Receipts in
+			// the valid window survive cleanup.
+			const replayEpochNow = Number(store.replay_epoch ?? 0)
+			const retainReplayEpochs =
+				retention.retainReplayEpochs ?? this.options.retention?.retainReplayEpochs ?? 1
+			if (advanced) {
+				await this.ensureBatchReceipts(trx)
+				await trx(CACHE_BATCH_RECEIPT_TABLE)
+					.where('replay_epoch', '<', replayEpochNow - retainReplayEpochs + 1)
+					.delete()
 				await trx(CACHE_STORE_TABLE)
 					.where('store_id', this.descriptor.storeId)
-					.update({ retention_epoch: epoch, oldest_boundary: floor })
+					.update({
+						retention_epoch: epoch,
+						oldest_boundary: floor,
+						replay_epoch: replayEpochNow + 1,
+					})
+			}
 			return { retentionEpoch: epoch, oldestCursorBoundary: floor, retainOps }
 		})
 	}

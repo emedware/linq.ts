@@ -11,6 +11,7 @@ export type {
 } from './cache-store'
 export {
 	BrowserCachedStore,
+	CACHE_JOURNAL_STORE,
 	CACHE_META_STORE,
 	CACHE_PENDING_STORE,
 	CACHE_ROWS_STORE,

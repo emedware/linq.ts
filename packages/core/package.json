@@ -130,6 +130,11 @@
       "types": "./dist/cache-http-server.d.ts",
       "import": "./dist/cache-http-server.js",
       "require": "./dist/cache-http-server.cjs"
+    },
+    "./durable-batches": {
+      "types": "./dist/durable-batches.d.ts",
+      "import": "./dist/durable-batches.js",
+      "require": "./dist/durable-batches.cjs"
     }
   },
   "sideEffects": [

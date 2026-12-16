@@ -131,6 +131,7 @@ export const cacheDescriptor: CacheSyncStoreDescriptor = {
 	schemaGeneration: 'v1',
 	tables: [{ table: 'items', keyColumns: ['id'], generatedKeyColumn: 'id' }],
 }
+export let dropNextAck = false
 export const remoteRows: CacheRow[] = [{ id: 1, name: 'remote-1' }]
 let remoteSeq = 2
 let boundary = 1
@@ -143,6 +144,7 @@ export const fakeTransport: CacheSyncTransport = {
 			tables: cacheDescriptor.tables,
 			authGeneration: 'demo',
 			retention: { retentionEpoch: 0, oldestCursorBoundary: 0 },
+			replay: { supported: true, replayEpoch: 0, replayToken: 'rpe-0', retentionEpoch: 0 },
 		}
 	},
 	async pull() {
@@ -164,6 +166,13 @@ export const fakeTransport: CacheSyncTransport = {
 	},
 	async push(req) {
 		const { encodeCacheSyncCursor } = await import('@linq.ts/core/cache-sync')
+		// Replay dedup (add-durable-client-batches): same batchRequestId returns
+		// the original recorded result without re-applying effects.
+		if (req.batchRequestId && replayCache.has(req.batchRequestId))
+			return structuredClone(replayCache.get(req.batchRequestId)) as never
+		const recordReplay = (out: unknown) => {
+			if (req.batchRequestId) replayCache.set(req.batchRequestId, structuredClone(out) as never)
+		}
 		for (const c of req.changes) {
 			if (c.op === 'insert') {
 				const id = remoteSeq++
@@ -182,7 +191,7 @@ export const fakeTransport: CacheSyncTransport = {
 					| undefined,
 			}))
 		boundary++
-		return {
+		const accepted = {
 			status: 'accepted',
 			storeId: 'fixture-cache',
 			nextCursor: encodeCacheSyncCursor({
@@ -198,10 +207,17 @@ export const fakeTransport: CacheSyncTransport = {
 			affected: mappings.length,
 			noOps: [],
 		}
+		recordReplay(accepted)
+		if (dropNextAck) {
+			dropNextAck = false
+			throw new Error('ack dropped (fixture)')
+		}
+		return accepted as never
 	},
 }
+export const replayCache = new Map<string, unknown>()
 export const cacheStore = new BrowserCachedStore(
-	cachedDbConfig('linq-idb-cache-fixture', 2),
+	cachedDbConfig('linq-idb-cache-fixture', 3),
 	cacheDescriptor,
 	{ pov: 'alice', transport: fakeTransport }
 )
@@ -222,6 +238,14 @@ export async function runCacheScenario(): Promise<string> {
 	log.push(`temp:${ins[0]?.id}`)
 	log.push(`push:${(await cacheStore.push()).status}`)
 	log.push(`after:${JSON.stringify(await cacheStore.from<CacheRow>('items').toArray())}`)
+	// Durable recovery (add-durable-client-batches): one lost ack, then recover.
+	dropNextAck = true
+	await cacheStore.from<CacheRow>('items').insert([{ id: 0, name: 'durable-1' }])
+	log.push(`lostPush:${(await cacheStore.push()).status}`)
+	log.push(`journal:${(await cacheStore.durableSubmission())?.state}`)
+	dropNextAck = false
+	log.push(`recover:${(await cacheStore.recoverDurable()).status}`)
+	log.push(`remote:${remoteRows.length}`)
 	cacheStore.setPOV('bob')
 	log.push(`bob:${JSON.stringify(await cacheStore.from<CacheRow>('items').toArray())}`)
 	cacheStore.setPOV('alice')

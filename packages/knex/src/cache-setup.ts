@@ -11,6 +11,8 @@ export type CacheDialect = 'sqlite' | 'pg'
 export interface CacheSetupOptions {
 	namespace?: string
 	authGeneration?: string | (() => string)
+	/** Replay retention window in epochs (advertised + enforced server-side). */
+	replayWindowEpochs?: number
 }
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/
 export function assertCacheIdentifier(name: string, what: string): string {
@@ -30,12 +32,43 @@ export function cacheDialect(knex: Knex): CacheDialect {
 		`cache tracking: unsupported dialect '${raw || 'unknown'}'. Supported dialects: sqlite3, pg.`
 	)
 }
+/**
+ * F3: migrate pre-existing tracking tables installed before replay support:
+ * add `replay_epoch` to `_linq_cache_store` (and ensure the batch receipts
+ * table exists) so `maintain()` never fails on legacy installs.
+ */
+export async function migrateCacheTracking(knex: Knex): Promise<void> {
+	const dialect = cacheDialect(knex)
+	const cols =
+		dialect === 'sqlite'
+			? ((await knex.raw(`PRAGMA table_info(${CACHE_STORE_TABLE})`)) as { name: string }[]).map(
+					(r) => r.name
+				)
+			: pgRows<{ name: string }>(
+					await knex.raw(
+						`select column_name as name from information_schema.columns where table_name = ?`,
+						[CACHE_STORE_TABLE]
+					)
+				).map((r) => r.name)
+	if (cols.length > 0 && !cols.includes('replay_epoch')) {
+		const tt = dialect === 'pg' ? 'bigint' : 'INTEGER'
+		await knex.raw(
+			`ALTER TABLE ${CACHE_STORE_TABLE} ADD COLUMN replay_epoch ${tt} NOT NULL DEFAULT 0`
+		)
+	}
+	const tt = dialect === 'pg' ? 'text' : 'TEXT'
+	const it = dialect === 'pg' ? 'bigint' : 'INTEGER'
+	await knex.raw(
+		`CREATE TABLE IF NOT EXISTS ${CACHE_BATCH_RECEIPT_TABLE} (namespace ${tt} NOT NULL, store_id ${tt} NOT NULL, batch_request_id ${tt} NOT NULL, schema_generation ${tt} NOT NULL, fingerprint ${tt} NOT NULL, replay_epoch ${it} NOT NULL, result_json ${tt} NOT NULL, created_seq ${it} NOT NULL DEFAULT 0, PRIMARY KEY (namespace, store_id, batch_request_id))`
+	)
+}
 export function metaTable(table: string): string {
 	return `_linq_cache_meta_${assertCacheIdentifier(table, 'table')}`
 }
 export const CACHE_CLOCK_TABLE = '_linq_cache_clock'
 export const CACHE_STORE_TABLE = '_linq_cache_store'
 export const CACHE_RECEIPT_TABLE = '_linq_cache_creation_receipts'
+export const CACHE_BATCH_RECEIPT_TABLE = '_linq_cache_batch_receipts'
 export interface EffectiveCacheSchema {
 	descriptor: CacheSyncStoreDescriptor
 	tables: Map<string, CacheSyncTableDescriptor & { columnTypes: Record<string, string> }>
@@ -288,6 +321,7 @@ export interface CacheSetupResult {
 	descriptor: CacheSyncStoreDescriptor
 	authGeneration: string
 	retention: CacheSyncRetentionPolicy
+	replayEpoch: number
 }
 export function resolveAuth(g: CacheSetupOptions | string | undefined): string {
 	if (typeof g === 'string') return g
@@ -309,8 +343,13 @@ export async function setupCacheTracking(
 	)
 	stmts.push(
 		dialect === 'pg'
-			? `CREATE TABLE IF NOT EXISTS ${CACHE_STORE_TABLE} (store_id text PRIMARY KEY, schema_generation text NOT NULL, retention_epoch bigint NOT NULL DEFAULT 0, oldest_boundary bigint NOT NULL DEFAULT 0, installed_at text)`
-			: `CREATE TABLE IF NOT EXISTS ${CACHE_STORE_TABLE} (store_id TEXT PRIMARY KEY, schema_generation TEXT NOT NULL, retention_epoch INTEGER NOT NULL DEFAULT 0, oldest_boundary INTEGER NOT NULL DEFAULT 0, installed_at TEXT)`
+			? `CREATE TABLE IF NOT EXISTS ${CACHE_STORE_TABLE} (store_id text PRIMARY KEY, schema_generation text NOT NULL, retention_epoch bigint NOT NULL DEFAULT 0, oldest_boundary bigint NOT NULL DEFAULT 0, replay_epoch bigint NOT NULL DEFAULT 0, installed_at text)`
+			: `CREATE TABLE IF NOT EXISTS ${CACHE_STORE_TABLE} (store_id TEXT PRIMARY KEY, schema_generation TEXT NOT NULL, retention_epoch INTEGER NOT NULL DEFAULT 0, oldest_boundary INTEGER NOT NULL DEFAULT 0, replay_epoch INTEGER NOT NULL DEFAULT 0, installed_at TEXT)`
+	)
+	stmts.push(
+		dialect === 'pg'
+			? `CREATE TABLE IF NOT EXISTS ${CACHE_BATCH_RECEIPT_TABLE} (namespace text NOT NULL, store_id text NOT NULL, batch_request_id text NOT NULL, schema_generation text NOT NULL, fingerprint text NOT NULL, replay_epoch bigint NOT NULL, result_json text NOT NULL, created_seq bigint NOT NULL DEFAULT 0, PRIMARY KEY (namespace, store_id, batch_request_id))`
+			: `CREATE TABLE IF NOT EXISTS ${CACHE_BATCH_RECEIPT_TABLE} (namespace TEXT NOT NULL, store_id TEXT NOT NULL, batch_request_id TEXT NOT NULL, schema_generation TEXT NOT NULL, fingerprint TEXT NOT NULL, replay_epoch INTEGER NOT NULL, result_json TEXT NOT NULL, created_seq INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (namespace, store_id, batch_request_id))`
 	)
 	stmts.push(
 		dialect === 'pg'
@@ -327,6 +366,7 @@ export async function setupCacheTracking(
 		)
 	}
 	const run = async (trx: Knex.Transaction): Promise<CacheSyncRetentionPolicy> => {
+		await migrateCacheTracking(trx as unknown as Knex)
 		for (const s of stmts) await trx.raw(s)
 		await trx.raw(
 			`INSERT INTO ${CACHE_CLOCK_TABLE} (store_id, seq) VALUES (?, 0) ON CONFLICT (store_id) DO NOTHING`,
@@ -379,15 +419,22 @@ export async function setupCacheTracking(
 		const fin = (await trx(CACHE_STORE_TABLE).where('store_id', storeId).first()) as {
 			retention_epoch: number
 			oldest_boundary: number
+			replay_epoch?: number
 		}
 		void ns
 		return {
 			retentionEpoch: Number(fin.retention_epoch ?? 0),
 			oldestCursorBoundary: Number(fin.oldest_boundary ?? 0),
-		}
+			replayEpoch: Number(fin.replay_epoch ?? 0),
+		} as CacheSyncRetentionPolicy & { replayEpoch: number }
 	}
 	const retention = await knex.transaction(async (trx) => run(trx as Knex.Transaction))
-	return { descriptor: eff.descriptor, authGeneration: resolveAuth(options), retention }
+	return {
+		descriptor: eff.descriptor,
+		authGeneration: resolveAuth(options),
+		retention,
+		replayEpoch: Number((retention as unknown as { replayEpoch?: number }).replayEpoch ?? 0),
+	}
 }
 export async function describeCacheStore(
 	knex: Knex,
@@ -397,10 +444,12 @@ export async function describeCacheStore(
 	const dialect = cacheDialect(knex)
 	void dialect
 	let installed: CacheSyncRetentionPolicy | null = null
+	let replayEpochNow = 0
 	try {
 		const row = (await knex(CACHE_STORE_TABLE).where('store_id', descriptor.storeId).first()) as
-			| { retention_epoch: number; oldest_boundary: number }
+			| { retention_epoch: number; oldest_boundary: number; replay_epoch?: number }
 			| undefined
+		replayEpochNow = Number(row?.replay_epoch ?? 0)
 		if (row)
 			installed = {
 				retentionEpoch: Number(row.retention_epoch ?? 0),
@@ -422,5 +471,16 @@ export async function describeCacheStore(
 		tables: effTables.map((t) => ({ ...t, installed: installed != null })),
 		retention: installed ?? undefined,
 		authGeneration: resolveAuth(options),
+		...(installed
+			? {
+					replay: {
+						supported: true as const,
+						replayEpoch: Number(replayEpochNow),
+						replayToken: `rpe-${Number(replayEpochNow)}`,
+						retentionEpoch: installed.retentionEpoch,
+						windowEpochs: options?.replayWindowEpochs ?? 1,
+					},
+				}
+			: {}),
 	}
 }

@@ -104,6 +104,7 @@ describe('knex cache tracking (live pg triggers)', () => {
 		await db.raw('DROP TABLE IF EXISTS _linq_cache_clock CASCADE')
 		await db.raw('DROP TABLE IF EXISTS _linq_cache_store CASCADE')
 		await db.raw('DROP TABLE IF EXISTS _linq_cache_creation_receipts CASCADE')
+		await db.raw('DROP TABLE IF EXISTS _linq_cache_batch_receipts CASCADE')
 		await db.schema.createTable('parents', (t: Knex.TableBuilder) => {
 			t.increments('id')
 			t.string('name')
@@ -130,5 +131,37 @@ describe('knex cache tracking (live pg triggers)', () => {
 		} finally {
 			await raw.destroy()
 		}
+	})
+	it('durable replay receipts: duplicate returns original result (pg)', async () => {
+		const server = new KnexCacheServer(db, descriptor)
+		const desc = await server.describe('fam-pg')
+		expect(desc.replay?.supported).to.equal(true)
+		const req = {
+			storeId: 'fam-pg',
+			referenceCursor: null,
+			batchRequestId: 'br-pg-1',
+			replayEpoch: desc.replay?.replayEpoch ?? 0,
+			replayToken: desc.replay?.replayToken ?? 'rpe-0',
+			changes: [
+				{
+					table: 'parents',
+					key: -1,
+					op: 'insert',
+					row: { id: -1, name: 'pg-replay' },
+					creationRequestId: 'cr-pg-1',
+					fields: ['name'],
+				},
+			],
+		} as never
+		const first = await server.push(req)
+		expect(first.status).to.equal('accepted')
+		const replay = await server.push(structuredClone(req))
+		expect(replay.status).to.equal('accepted')
+		if (first.status === 'accepted' && replay.status === 'accepted')
+			expect(replay.mappings).to.deep.equal(first.mappings)
+		const count = (await db('parents').where('name', 'pg-replay').count()) as never as {
+			count: number
+		}[]
+		expect(Number(count[0]?.count)).to.equal(1)
 	})
 })

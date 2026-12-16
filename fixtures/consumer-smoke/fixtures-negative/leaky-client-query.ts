@@ -4,6 +4,7 @@
 // contain ONLY core/cache-http + core/cache-sync, never the LINQ query
 // surface, lambda parser, or provider compiler. Do not "fix" imports here.
 import { from } from '@linq.ts/core'
+
 export { from }
 
 import { createFetchCacheTransport } from '@linq.ts/core/cache-http'

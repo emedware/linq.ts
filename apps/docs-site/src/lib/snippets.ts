@@ -1338,6 +1338,29 @@ const outcome = await cache.pull() // 'conflicted' -> resolve([...]) before push
 await cache.resolve([{ table: 'parents', key: 1, choice: 'local' }]) // or 'remote' / 'replacement'
 await cache.push()`,
 	},
+	'durable-batches': {
+		lang: 'ts',
+		code: `// Durable client batches: crash-after-commit recovery (add-durable-client-batches)
+// @linq.ts/core/durable-batches — provider-neutral journal executor; no
+// credentials are ever persisted, replay is endpoint-negotiated.
+import { createDurableBatchExecutor, DurableBatchRegistry } from '@linq.ts/core/durable-batches'
+import { createIdbDurableBatchStorage, durableJournalDbConfig } from '@linq.ts/idb/durable-batches'
+
+const registry = new DurableBatchRegistry()
+registry.register({
+	operationKind: 'sheets-append', replaySafe: true, // endpoint dedups by requestId
+	resolveAuth: () => getFreshToken(), // fresh credentials at execution time
+	dispatch: (payload, auth) => appendRows(payload, auth),
+})
+const executor = createDurableBatchExecutor({
+	storage: createIdbDurableBatchStorage(durableJournalDbConfig('app-journal')),
+	registry,
+})
+await executor.prepare({ requestId: 'br-1', operationKind: 'sheets-append', scope: { endpoint: 'sheets:app', storeId: 'app' }, payload: { rows: [[1, 'x']] } })
+const outcome = await executor.executeAndApply('br-1', (result) => applyLocally(result))
+// On reopen: await executor.recover() — prepared ops resend once, possibly-sent
+// ops replay only when replaySafe, otherwise reconciliation-required.`,
+	},
 	'sheets-setup': {
 		lang: 'ts',
 		code: `// 1. Sheets UI: headers in row 1, Format > Convert to table, name it Users

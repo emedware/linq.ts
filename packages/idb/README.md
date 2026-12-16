@@ -86,7 +86,14 @@ Synchronization is explicit: `pull()` (staged; conflicts keep candidate cursor +
 remote values in RAM only and block push), `resolve([{ table, key, choice }])`
 (`remote` | `local` | `replacement`), `push()` (whole-batch; applies canonical
 rows and ID/FK mappings atomically, clearing only submitted generations), and
-`sync()`. Expired cursors / schema-generation changes trigger a staged full
+`sync()`. Pushes are durable client batches by default: `push()` journals
+the exact request (stable `batchRequestId`, reference cursor, submitted
+generations) in IndexedDB before dispatch, so a reload after remote commit
+recovers via endpoint replay without duplicating effects; inspect with
+`durableSubmission()`, recover with `recoverDurable()`, and reconcile
+explicitly with `discardDurableSubmission()` (legacy endpoints without
+replay support surface `reconciliation-required`). Opt out with
+`durable: { enabled: false }`. Expired cursors / schema-generation changes trigger a staged full
 re-download preserving pending edits. `localStorage` may remember the POV as a
 preference; IndexedDB is the source of truth. The browser HTTP client is
 `createFetchCacheTransport` from `@linq.ts/core/cache-http` (injected fetch —

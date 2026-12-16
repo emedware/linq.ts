@@ -159,6 +159,14 @@ conflict refuses everything), desired-state no-ops, `creationRequestId` retry
 recognition with fingerprint checks, and FK-ordered temp-ID remapping.
 `maintain(...)` reclaims tombstones/receipts and expires older cursors (call it
 from your scheduler).
+
+Replay-capable durable batches: when clients send a stable `batchRequestId`
++ `replayEpoch`/`replayToken` (negotiated via `describe().replay`, additive),
+the server stores a whole-batch receipt transactionally in the same
+transaction as the accepted push (or as a terminal refusal) and returns the
+original result for duplicates. Deploy `setupCacheTracking` before enabling
+client replay; `maintain()` advances replay epochs and reclaims expired
+receipts — expired requests are rejected, never re-executed.
 `createCacheHttpHandlers(server)` (from `cache-server`, re-exported from
 `@linq.ts/core/cache-http-server`) mounts the transport behind
 framework-neutral handlers; hosts own authentication/routing and supply

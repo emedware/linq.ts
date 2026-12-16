@@ -42,6 +42,11 @@
       "types": "./dist/shared.d.ts",
       "import": "./dist/shared.js",
       "require": "./dist/shared.cjs"
+    },
+    "./durable-batches": {
+      "types": "./dist/durable-entry.d.ts",
+      "import": "./dist/durable-entry.js",
+      "require": "./dist/durable-entry.cjs"
     }
   },
   "scripts": {

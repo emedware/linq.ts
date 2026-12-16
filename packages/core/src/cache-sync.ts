@@ -269,6 +269,59 @@ export interface CacheSyncPushRequest<
 	storeId: string
 	referenceCursor: CacheSyncCursor | null
 	changes: readonly CacheSyncChange<Row>[]
+	/**
+	 * Stable whole-batch request identity for negotiated replay (optional,
+	 * additive). Generated once when a durable submission is prepared and
+	 * reused verbatim by every replay of that exact request; distinct from
+	 * per-insert `creationRequestId`s. Endpoints without replay support
+	 * ignore it (legacy behavior preserved).
+	 */
+	batchRequestId?: string
+	/** Server-issued replay epoch the batchRequestId was prepared under. */
+	replayEpoch?: number
+	/** Server-issued opaque token for `replayEpoch` (see `cacheSyncReplayToken`). */
+	replayToken?: string
+}
+/** Optional replay capability advertised by `describe` (additive; absent = legacy endpoint). */
+export interface CacheSyncReplayCapability {
+	supported: true
+	/** Current issuance epoch; prepared durable requests carry it verbatim. */
+	replayEpoch: number
+	/** Opaque token binding a request to `replayEpoch`. */
+	replayToken: string
+	/** Retention epoch at issuance (same issuance domain as `replayEpoch`). */
+	retentionEpoch: number
+	/** Server retention message: receipts are kept for this many epochs (window check server-side). */
+	windowEpochs?: number
+}
+export function cacheSyncReplayToken(epoch: number): string {
+	if (!Number.isInteger(epoch) || epoch < 0)
+		throw new Error('cache-sync replay epoch must be a non-negative integer.')
+	return `rpe-${epoch}`
+}
+function stableStringify(v: unknown): string {
+	if (v == null || typeof v !== 'object') return JSON.stringify(v) ?? 'null'
+	if (Array.isArray(v)) return `[${v.map(stableStringify).join(',')}]`
+	const rec = v as Record<string, unknown>
+	return `{${Object.keys(rec)
+		.sort()
+		.map((k) => `${JSON.stringify(k)}:${stableStringify(rec[k])}`)
+		.join(',')}}`
+}
+/**
+ * Canonical fingerprint of a push request (store scope, reference cursor,
+ * ordered changes). Replay endpoints bind a `batchRequestId` to this value:
+ * the same ID with a different fingerprint is incompatible reuse.
+ */
+export const CACHE_SYNC_PROTOCOL_VERSION = 1
+export function cacheSyncPushFingerprint(req: CacheSyncPushRequest): string {
+	return stableStringify({
+		operationKind: 'cache-push',
+		protocolVersion: CACHE_SYNC_PROTOCOL_VERSION,
+		storeId: req.storeId,
+		referenceCursor: req.referenceCursor ?? null,
+		changes: req.changes,
+	})
 }
 export interface CacheSyncPushAccepted<
 	Row extends Record<string, unknown> = Record<string, unknown>,
@@ -303,6 +356,8 @@ export interface CacheSyncDescribeResult {
 	tables: readonly (CacheSyncTableDescriptor & { installed?: boolean })[]
 	retention?: CacheSyncRetentionPolicy
 	authGeneration: string
+	/** Optional stable-request replay handshake (see `CacheSyncReplayCapability`). */
+	replay?: CacheSyncReplayCapability
 }
 export interface CacheSyncRetentionPolicy {
 	retainOps?: number
@@ -361,6 +416,25 @@ export function validateCacheSyncPushRequest(v: unknown): asserts v is CacheSync
 	if (!isRecord(v) || typeof v.storeId !== 'string' || !Array.isArray(v.changes))
 		throw new CacheSyncProtocolError('invalid push request.')
 	if (v.referenceCursor != null) decodeCacheSyncCursor(v.referenceCursor as string)
+	// Additive replay fields (add-durable-client-batches): when present they
+	// must be well-formed; absence is the legacy request shape.
+	if (v.batchRequestId !== undefined && (typeof v.batchRequestId !== 'string' || !v.batchRequestId))
+		throw new CacheSyncProtocolError(
+			'invalid push request: batchRequestId must be a non-empty string.'
+		)
+	if (
+		v.replayEpoch !== undefined &&
+		(typeof v.replayEpoch !== 'number' || !Number.isInteger(v.replayEpoch) || v.replayEpoch < 0)
+	)
+		throw new CacheSyncProtocolError(
+			'invalid push request: replayEpoch must be a non-negative integer.'
+		)
+	if (v.replayToken !== undefined && typeof v.replayToken !== 'string')
+		throw new CacheSyncProtocolError('invalid push request: replayToken must be a string.')
+	if (v.batchRequestId !== undefined && v.replayEpoch === undefined)
+		throw new CacheSyncProtocolError(
+			'invalid push request: a batchRequestId requires a replayEpoch.'
+		)
 	for (const c of v.changes as CacheSyncChange[]) {
 		if (
 			!c ||
@@ -446,6 +520,10 @@ export function remapCacheSyncKeys<T extends Record<string, unknown>>(
 		}
 	}
 	return out as T
+}
+/** Stable whole-batch request ID for durable submissions (replay-safe retries). */
+export function newBatchRequestId(): string {
+	return newCreationRequestId().replace(/^cr-/, 'br-')
 }
 export function newCreationRequestId(): string {
 	const c = (globalThis as { crypto?: Crypto }).crypto

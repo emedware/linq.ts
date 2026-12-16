@@ -18,6 +18,7 @@ export type {
 	EffectiveCacheSchema,
 } from './cache-setup'
 export {
+	CACHE_BATCH_RECEIPT_TABLE,
 	CACHE_CLOCK_TABLE,
 	CACHE_RECEIPT_TABLE,
 	CACHE_STORE_TABLE,

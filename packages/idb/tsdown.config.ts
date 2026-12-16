@@ -1,7 +1,7 @@
 import { defineConfig } from 'tsdown'
 
 export default defineConfig({
-	entry: ['src/index.ts', 'src/cache-entry.ts', 'src/shared.ts'],
+	entry: ['src/index.ts', 'src/cache-entry.ts', 'src/shared.ts', 'src/durable-entry.ts'],
 	format: ['esm', 'cjs'],
 	dts: true,
 	clean: true,

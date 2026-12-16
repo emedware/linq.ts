@@ -24,6 +24,7 @@ export default defineConfig({
 		'src/cache-sync.ts',
 		'src/cache-http.ts',
 		'src/cache-http-server.ts',
+		'src/durable-batches.ts',
 	],
 	format: ['esm', 'cjs'],
 	dts: true,

@@ -72,6 +72,17 @@ const rows = lq<string>`from u in ${users}
 `.toArray()
 ```
 
+
+## Durable client batches & cache sync
+
+Browser cached stores (`@linq.ts/idb/cache`) journal every push before dispatch
+(`@linq.ts/core/durable-batches` + `@linq.ts/idb/durable-batches`): a close after
+the remote commit but before the acknowledgement recovers by replaying the exact
+frozen submission against a replay-capable endpoint (`describe().replay`, server
+receipts in `@linq.ts/knex/cache-server`) — no duplicated effects, later local
+edits survive. Uncertain outcomes surface as `reconciliation-required` for
+explicit decisions (`recoverDurable()` / `discardDurableSubmission()`).
+
 ## Start here
 
 Two paths, one API — pick yours:

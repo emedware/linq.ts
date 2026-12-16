@@ -12,6 +12,7 @@ import {
 	CacheSyncResetError,
 	cacheSyncKeyString,
 	keyOfRow,
+	newBatchRequestId,
 	newCreationRequestId,
 	orderCacheSyncChanges,
 	remapCacheSyncKeys,
@@ -20,6 +21,7 @@ import {
 	validateCacheSyncPullResult,
 	validateCacheSyncPushResult,
 } from '@linq.ts/core/cache-sync'
+import type { DurableBatchEnvelope } from '@linq.ts/core/durable-batches'
 import {
 	type AExecutor,
 	AStore,
@@ -32,14 +34,16 @@ import {
 	type Transaction,
 	type WriteTarget,
 } from '@linq.ts/core/provide'
+import { DURABLE_JOURNAL_STORE, IdbDurableBatchStorage } from './durable-store'
 import { closeDatabase, type IdbDatabase, openDatabase } from './idb'
-import { runSharedIdbTransaction, storeDelete, storeGetAll, storePut } from './shared'
+import { runSharedIdbTransaction, storeDelete, storeGet, storeGetAll, storePut } from './shared'
 import type { IndexedDbConfig } from './types'
 
 export const CACHE_META_STORE = '__cache_meta'
 export const CACHE_ROWS_STORE = '__cache_rows'
 export const CACHE_PENDING_STORE = '__cache_pending'
 export const CACHE_STAGE_STORE = '__cache_stage'
+export const CACHE_JOURNAL_STORE = DURABLE_JOURNAL_STORE
 
 export interface CachedStoreOptions {
 	/** UI-selected point of view; partitions durable state. */
@@ -53,6 +57,18 @@ export interface CachedStoreOptions {
 	now?: () => number
 	/** Injectable fetch-free clock for lock staleness (ms). */
 	lockTtlMs?: number
+	/**
+	 * Durable submission journal (add-durable-client-batches). Enabled by
+	 * default when the config can hold the journal store (see
+	 * `cachedDbConfig`, v3+). Pass `{ enabled: false }` for the legacy
+	 * RAM-only submission behaviour.
+	 */
+	durable?: {
+		enabled?: boolean
+		batchRequestId?: () => string
+		/** Completed journal records older than this are reclaimed after a successful push (default 7 days). */
+		retentionMs?: number
+	}
 }
 export interface CacheCoordination {
 	withLock<T>(key: string, fn: () => Promise<T>): Promise<T>
@@ -151,7 +167,7 @@ function clone<T>(v: T): T {
 function recId(partition: string, table: string, keyStr: string): string {
 	return `${partition}\u0000${table}\u0000${keyStr}`
 }
-export function cachedDbConfig(dbName: string, version = 2): IndexedDbConfig {
+export function cachedDbConfig(dbName: string, version = 3): IndexedDbConfig {
 	return {
 		dbName,
 		version,
@@ -160,6 +176,7 @@ export function cachedDbConfig(dbName: string, version = 2): IndexedDbConfig {
 			[CACHE_PENDING_STORE]: { keyPath: 'id' },
 			[CACHE_META_STORE]: { keyPath: 'partition' },
 			[CACHE_STAGE_STORE]: { keyPath: 'id' },
+			[CACHE_JOURNAL_STORE]: { keyPath: 'requestId' },
 		},
 	}
 }
@@ -175,15 +192,18 @@ export interface CacheConflict {
 	reason: CacheSyncConflict['reason']
 }
 export interface PullOutcome {
-	status: 'applied' | 'conflicted' | 'reset-required'
+	status: 'applied' | 'conflicted' | 'reset-required' | 'reconciliation-required'
 	conflicts: CacheConflict[]
 	cursor: CacheSyncCursor | null
 }
 export interface PushOutcome {
-	status: 'accepted' | 'refused' | 'noop'
+	status: 'accepted' | 'refused' | 'noop' | 'reconciliation-required'
 	conflicts: CacheConflict[]
 	mappings: CacheSyncIdMapping[]
 	affected: number
+	/** Durable journal request id when this outcome involves a journaled submission. */
+	requestId?: string
+	reconciliationNote?: string
 }
 export interface Resolution {
 	table: string
@@ -204,13 +224,23 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 		decisions: Map<string, Resolution>
 	} | null = null
 	private readonly origin = newCreationRequestId()
+	/** Persisted ownership generation for journal transitions (takeover bumps it). */
+	private ownerGeneration = 1
 	private readonly coordination: CacheCoordination
+	private readonly dbConfig: IndexedDbConfig
 	constructor(
-		private readonly dbConfig: IndexedDbConfig,
+		dbConfig: IndexedDbConfig,
 		private readonly descriptor: CacheSyncStoreDescriptor,
 		private readonly options: CachedStoreOptions
 	) {
 		super()
+		// Ensure the durable journal store exists in the effective config
+		// (v3); existing databases upgrade in place, pending edits survive.
+		this.dbConfig = {
+			...dbConfig,
+			version: Math.max(dbConfig.version ?? 2, 3),
+			stores: { ...dbConfig.stores, [CACHE_JOURNAL_STORE]: { keyPath: 'requestId' } },
+		}
 		validateCacheSyncDescriptor(descriptor)
 		this.povValue = options.pov
 		this.coordination = options.coordination ?? defaultCoordination()
@@ -263,6 +293,157 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 	async rollback(): Promise<void> {
 		throw new Error(
 			'BrowserCachedStore is not itself a transaction; use store.transaction(targets, cb) for staged rollback.'
+		)
+	}
+	// ---- durable journal helpers (add-durable-client-batches) ----
+	private get durableEnabled(): boolean {
+		return this.options.durable?.enabled !== false
+	}
+	private journalStorage(): IdbDurableBatchStorage {
+		return new IdbDurableBatchStorage(this.dbConfig, { journalStore: CACHE_JOURNAL_STORE })
+	}
+	private async journalRecord(part = this.part()): Promise<DurableBatchEnvelope | null> {
+		if (!this.durableEnabled) return null
+		{
+			const all = await this.journalStorage().list({
+				storeId: this.descriptor.storeId,
+				pov: part.split('\u0000')[1] ?? this.povValue,
+			})
+			return (
+				all.find(
+					(e) =>
+						e.state === 'prepared' ||
+						e.state === 'possibly-sent' ||
+						e.state === 'acknowledged-awaiting-application' ||
+						e.state === 'reconciliation-required'
+				) ?? null
+			)
+			// Storage failures propagate: callers must not mistake them for
+			// "no unresolved submission" (persistence failure prevents dispatch).
+		}
+	}
+	/** Public: current unresolved durable submission for the active POV, if any. */
+	async durableSubmission(): Promise<DurableBatchEnvelope | null> {
+		return this.journalRecord()
+	}
+	/**
+	 * Recover an unresolved durable submission before any new push/pull
+	 * advances the reference. Replay-capable endpoints return the original
+	 * terminal result; unsupported uncertain outcomes become
+	 * reconciliation-required (never blindly resent).
+	 */
+	async recoverDurable(): Promise<PushOutcome> {
+		const part = this.part()
+		const record = await this.journalRecord(part)
+		if (!record) return { status: 'noop', conflicts: [], mappings: [], affected: 0 }
+		return this.coordination.withLock(this.lockKey(), async () => {
+			const current = await this.journalRecord(part)
+			if (!current) return { status: 'noop' as const, conflicts: [], mappings: [], affected: 0 }
+			return this.recoverDurableLocked(part, current)
+		})
+	}
+	/** Recovery body; caller MUST hold the partition lock. */
+	private async recoverDurableLocked(
+		part: string,
+		initial: DurableBatchEnvelope
+	): Promise<PushOutcome> {
+		{
+			const current = initial
+			if (current.state === 'acknowledged-awaiting-application' && current.resultJson) {
+				const result = JSON.parse(
+					current.resultJson
+				) as import('@linq.ts/core/cache-sync').CacheSyncPushResult
+				validateCacheSyncPushResult(result)
+				if (result.status === 'accepted') {
+					await this.applyAcceptedPush(part, result, current)
+					return {
+						status: 'accepted' as const,
+						conflicts: [],
+						mappings: clone(result.mappings) as CacheSyncIdMapping[],
+						affected: result.affected,
+						requestId: current.requestId,
+					}
+				}
+				await this.finishRefusedJournal(part, current)
+				return {
+					status: 'refused' as const,
+					conflicts: [],
+					mappings: [],
+					affected: 0,
+					requestId: current.requestId,
+				}
+			}
+			if (current.state === 'reconciliation-required')
+				return {
+					status: 'reconciliation-required' as const,
+					conflicts: [],
+					mappings: [],
+					affected: 0,
+					requestId: current.requestId,
+					reconciliationNote: current.reconciliationNote,
+				}
+			let replay: import('@linq.ts/core/cache-sync').CacheSyncDescribeResult['replay']
+			try {
+				replay = (await this.options.transport.describe(this.descriptor.storeId)).replay
+			} catch {
+				replay = undefined
+			}
+			const req = JSON.parse(
+				current.payloadJson
+			) as import('@linq.ts/core/cache-sync').CacheSyncPushRequest
+			if (!replay?.supported) {
+				if (current.state === 'possibly-sent') {
+					const storage = this.journalStorage()
+					await storage.transition(
+						current.requestId,
+						{ state: current.state, ownerGeneration: current.ownerGeneration },
+						{
+							state: 'reconciliation-required',
+							reconciliationNote:
+								'outcome uncertain and endpoint offers no safe replay; explicit reconciliation required.',
+						}
+					)
+					return {
+						status: 'reconciliation-required' as const,
+						conflicts: [],
+						mappings: [],
+						affected: 0,
+						requestId: current.requestId,
+						reconciliationNote:
+							'outcome uncertain and endpoint offers no safe replay; explicit reconciliation required.',
+					}
+				}
+				return this.dispatchJournaled(part, req, current, false)
+			}
+			return this.dispatchJournaled(part, req, current, true)
+		}
+	}
+	/**
+	 * Take over ownership of the unresolved submission (paused/crashed tab
+	 * recovery): bumps the persisted ownerGeneration so the previous owner
+	 * can no longer acknowledge. Returns the updated envelope.
+	 */
+	async takeoverDurable(): Promise<DurableBatchEnvelope | null> {
+		const record = await this.journalRecord()
+		if (!record) return null
+		const gen = Math.max(this.ownerGeneration, record.ownerGeneration + 1)
+		this.ownerGeneration = gen
+		return this.journalStorage().transition(
+			record.requestId,
+			{ state: record.state, ownerGeneration: record.ownerGeneration },
+			{ ownerGeneration: gen }
+		)
+	}
+	/** Explicit reconciliation after an uncertain outcome: retain local edits, drop the journal record WITHOUT claiming remote rollback. */
+	async discardDurableSubmission(
+		note = 'discarded after explicit reconciliation; remote effects are NOT rolled back by this local action.'
+	): Promise<void> {
+		const record = await this.journalRecord()
+		if (!record) return
+		await this.journalStorage().transition(
+			record.requestId,
+			{ state: record.state, ownerGeneration: record.ownerGeneration },
+			{ state: 'completed', reconciliationNote: note }
 		)
 	}
 	private async withDb<T>(fn: (db: IdbDatabase) => Promise<T>): Promise<T> {
@@ -809,6 +990,14 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 	async pull(): Promise<PullOutcome> {
 		const part = this.part()
 		return this.coordination.withLock(this.lockKey(), async () => {
+			const unresolved = await this.journalRecord(part)
+			if (unresolved && unresolved.state !== 'prepared') {
+				// Uncertain submission: reconcile it first (replay/applied-awaiting
+				// application) instead of advancing the reference baseline.
+				throw new Error(
+					`cache-sync pull blocked: durable submission '${unresolved.requestId}' is '${unresolved.state}'; call recoverDurable() or discardDurableSubmission() (explicit reconciliation) first.`
+				)
+			}
 			if (this.candidate?.partition === part && this.candidate.conflicts.length > 0)
 				return {
 					status: 'conflicted' as const,
@@ -1071,91 +1260,368 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 				affected: 0,
 			}
 		return this.coordination.withLock(this.lockKey(), async () => {
+			// F1: journal check/recovery INSIDE the partition lock. A second
+			// tab/instance racing push() must not prepare a replacement
+			// submission while one is unresolved.
+			if (this.durableEnabled) {
+				const existing = await this.journalRecord(part)
+				if (existing) {
+					const recovered = await this.recoverDurableLocked(part, existing)
+					if (recovered.status !== 'noop') return recovered
+					// recoverDurableLocked returned noop only when the record
+					// vanished (concurrent discard/completion) — re-check below.
+					const again = await this.journalRecord(part)
+					if (again)
+						return {
+							status: 'reconciliation-required' as const,
+							conflicts: [],
+							mappings: [],
+							affected: 0,
+							requestId: again.requestId,
+							reconciliationNote: `durable submission '${again.requestId}' is '${again.state}'; refusing to prepare a replacement.`,
+						}
+				}
+			}
 			const pend = await this.pending(part)
 			if (pend.length === 0)
 				return { status: 'noop' as const, conflicts: [], mappings: [], affected: 0 }
-			// Another tab may hold an unresolved candidate: re-check durable pending vs durable cursor by pulling first is caller's job; here we refuse when a RAM candidate exists in this tab.
 			const meta = await this.ensureMeta(part)
-			const submitted = pend.map((p) => ({ ...p, submittedGeneration: p.generation }))
-			for (const p of submitted) p.submittedGeneration = p.generation
+			const submitted = pend.map((x) => ({ ...x, submittedGeneration: x.generation }))
+			for (const x of submitted) x.submittedGeneration = x.generation
 			const wire: CacheSyncChange[] = orderCacheSyncChanges(
-				submitted.map((p) => ({
-					table: p.table,
-					key: p.key,
-					op: p.op,
-					...(p.row ? { row: clone(p.row) } : {}),
-					fields: [...p.fields],
-					...(p.creationRequestId ? { creationRequestId: p.creationRequestId } : {}),
-					generation: p.generation,
+				submitted.map((x) => ({
+					table: x.table,
+					key: x.key,
+					op: x.op,
+					...(x.row ? { row: clone(x.row) } : {}),
+					fields: [...x.fields],
+					...(x.creationRequestId ? { creationRequestId: x.creationRequestId } : {}),
+					generation: x.generation,
 				})),
 				this.descriptor
 			)
-			let result: import('@linq.ts/core/cache-sync').CacheSyncPushResult
-			try {
-				result = await this.options.transport.push({
-					storeId: this.descriptor.storeId,
-					referenceCursor: meta.cursor,
-					changes: wire,
-				})
-			} catch (e) {
-				if (e instanceof CacheSyncResetError) {
-					await this.redownload(part)
-					return {
-						status: 'refused' as const,
-						conflicts: this.candidateConflicts,
-						mappings: [],
-						affected: 0,
-					}
+			// Negotiate replay (additive): only journal a batchRequestId when
+			// the endpoint advertises support; legacy endpoints keep the old shape.
+			let replay: import('@linq.ts/core/cache-sync').CacheSyncDescribeResult['replay']
+			if (this.durableEnabled) {
+				try {
+					replay = (await this.options.transport.describe(this.descriptor.storeId)).replay
+				} catch {
+					replay = undefined
 				}
-				throw e
 			}
-			validateCacheSyncPushResult(result)
-			if (result.status === 'refused') {
-				const pre: CacheSyncRemoteChange[] = [...result.prePushChanges]
-				const conflicts: CacheConflict[] = result.conflicts.map((c) => ({
-					table: c.table,
-					key: c.key,
-					op: c.op,
-					localRow: c.localRow ? clone(c.localRow) : null,
-					remoteRow: c.remoteRow ? clone(c.remoteRow) : null,
-					reason: c.reason,
-				}))
-				await this.publishCandidate(
-					part,
-					meta.cursor ?? '',
-					pre,
-					new Map(),
-					conflicts.length
-						? conflicts
-						: result.conflicts.map((c) => ({
-								table: c.table,
-								key: c.key,
-								op: c.op,
-								localRow: c.localRow,
-								remoteRow: c.remoteRow,
-								reason: c.reason,
-							}))
+			const req: import('@linq.ts/core/cache-sync').CacheSyncPushRequest = {
+				storeId: this.descriptor.storeId,
+				referenceCursor: meta.cursor,
+				changes: wire,
+				...(replay?.supported
+					? {
+							batchRequestId: this.options.durable?.batchRequestId?.() ?? newBatchRequestId(),
+							replayEpoch: replay.replayEpoch,
+							replayToken: replay.replayToken,
+						}
+					: {}),
+			}
+			if (!this.durableEnabled) return this.pushLegacy(part, req, submitted, meta, wire)
+			const requestId = req.batchRequestId ?? newBatchRequestId()
+			// Legacy endpoints: journal the request id for local recovery
+			// bookkeeping but do NOT send a batchRequestId without a
+			// negotiated replay epoch (validator would reject the pairing).
+			const wireReq: import('@linq.ts/core/cache-sync').CacheSyncPushRequest = replay?.supported
+				? {
+						...req,
+						batchRequestId: requestId,
+						replayEpoch: req.replayEpoch ?? replay.replayEpoch,
+						replayToken: req.replayToken ?? replay.replayToken,
+					}
+				: req
+			const envelope: DurableBatchEnvelope = {
+				version: 1,
+				requestId,
+				operationKind: 'cache-push',
+				scope: {
+					endpoint: this.descriptor.storeId,
+					storeId: this.descriptor.storeId,
+					pov: this.povValue,
+					schemaGeneration: this.descriptor.schemaGeneration,
+					referenceCursor: meta.cursor,
+					...(replay?.supported
+						? { replayEpoch: replay.replayEpoch, replayToken: replay.replayToken }
+						: {}),
+				},
+				payloadJson: JSON.stringify(wireReq),
+				meta: {
+					submitted: submitted.map((x) => ({
+						id: x.id,
+						generation: x.submittedGeneration ?? x.generation,
+					})),
+				},
+				state: 'prepared',
+				ownerGeneration: 0,
+				attempts: 0,
+				preparedAt: Date.now(),
+				updatedAt: Date.now(),
+			}
+			// ATOMIC preparation: journal + submittedGeneration stamps commit
+			// together BEFORE any dispatch. Storage failure prevents sending.
+			await runSharedIdbTransaction(
+				this.dbConfig,
+				[CACHE_PENDING_STORE, CACHE_JOURNAL_STORE],
+				async (tx) => {
+					const pendStore = tx.objectStore(CACHE_PENDING_STORE)
+					const ops: Promise<unknown>[] = []
+					for (const x of submitted) ops.push(storePut(pendStore, clone(x)))
+					ops.push(storePut(tx.objectStore(CACHE_JOURNAL_STORE), clone(envelope)))
+					await Promise.all(ops)
+				}
+			)
+			return this.dispatchJournaled(part, wireReq, envelope, !!replay?.supported)
+		})
+	}
+	private async pushLegacy(
+		part: string,
+		req: import('@linq.ts/core/cache-sync').CacheSyncPushRequest,
+		submitted: PendingRec[],
+		meta: MetaRec,
+		wire: CacheSyncChange[]
+	): Promise<PushOutcome> {
+		void wire
+		let result: import('@linq.ts/core/cache-sync').CacheSyncPushResult
+		try {
+			result = await this.options.transport.push(req)
+		} catch (e) {
+			if (e instanceof CacheSyncResetError) {
+				await this.redownload(part)
+				return {
+					status: 'refused' as const,
+					conflicts: this.candidateConflicts,
+					mappings: [],
+					affected: 0,
+				}
+			}
+			throw e
+		}
+		validateCacheSyncPushResult(result)
+		if (result.status === 'refused') {
+			const pre: CacheSyncRemoteChange[] = [...result.prePushChanges]
+			const conflicts: CacheConflict[] = result.conflicts.map((c) => ({
+				table: c.table,
+				key: c.key,
+				op: c.op,
+				localRow: c.localRow ? clone(c.localRow) : null,
+				remoteRow: c.remoteRow ? clone(c.remoteRow) : null,
+				reason: c.reason,
+			}))
+			await this.publishCandidate(
+				part,
+				meta.cursor ?? '',
+				pre,
+				new Map(),
+				conflicts.length
+					? conflicts
+					: result.conflicts.map((c) => ({
+							table: c.table,
+							key: c.key,
+							op: c.op,
+							localRow: c.localRow,
+							remoteRow: c.remoteRow,
+							reason: c.reason,
+						}))
+			)
+			if (this.candidate && meta.cursor) this.candidate.cursor = meta.cursor
+			return { status: 'refused' as const, conflicts, mappings: [], affected: 0 }
+		}
+		await this.applyAcceptedPush(
+			part,
+			result,
+			null,
+			submitted.map((x) => ({ id: x.id, generation: x.submittedGeneration ?? x.generation }))
+		)
+		return {
+			status: 'accepted' as const,
+			conflicts: [],
+			mappings: clone(result.mappings) as CacheSyncIdMapping[],
+			affected: result.affected,
+		}
+	}
+	private async finishRefusedJournal(part: string, envelope: DurableBatchEnvelope): Promise<void> {
+		const result = JSON.parse(
+			envelope.resultJson ?? '{}'
+		) as import('@linq.ts/core/cache-sync').CacheSyncPushRefused
+		const meta = await this.ensureMeta(part)
+		const conflicts: CacheConflict[] = (result.conflicts ?? []).map((c) => ({
+			table: c.table,
+			key: c.key,
+			op: c.op,
+			localRow: c.localRow ? clone(c.localRow) : null,
+			remoteRow: c.remoteRow ? clone(c.remoteRow) : null,
+			reason: c.reason,
+		}))
+		await this.publishCandidate(
+			part,
+			meta.cursor ?? '',
+			[...(result.prePushChanges ?? [])],
+			new Map(),
+			conflicts
+		)
+		if (this.candidate && meta.cursor) this.candidate.cursor = meta.cursor
+		await this.journalStorage().transition(
+			envelope.requestId,
+			{ state: envelope.state, ownerGeneration: envelope.ownerGeneration },
+			{ state: 'completed' }
+		)
+	}
+	private async dispatchJournaled(
+		part: string,
+		req: import('@linq.ts/core/cache-sync').CacheSyncPushRequest,
+		envelope: DurableBatchEnvelope,
+		replaySupported: boolean
+	): Promise<PushOutcome> {
+		const journal = this.journalStorage()
+		let current = envelope
+		if (current.state === 'prepared') {
+			current = await journal.transition(
+				current.requestId,
+				{ state: 'prepared', ownerGeneration: current.ownerGeneration },
+				{
+					state: 'possibly-sent',
+					attempts: current.attempts + 1,
+					ownerGeneration: Math.max(this.ownerGeneration, current.ownerGeneration + 1),
+				}
+			)
+		}
+		let result: import('@linq.ts/core/cache-sync').CacheSyncPushResult
+		try {
+			result = await this.options.transport.push(req)
+		} catch (e) {
+			if (
+				e instanceof CacheSyncResetError ||
+				(e as { code?: string })?.code === 'CACHE_SYNC_RESET'
+			) {
+				// F8: reset/schema expiry preserves the journal AS
+				// reconciliation-required (never blindly replayed after reset).
+				// Transition BEFORE redownload (no swallow: a failure here must
+				// surface, otherwise the record silently stays possibly-sent).
+				await journal.transition(
+					current.requestId,
+					{ state: current.state, ownerGeneration: current.ownerGeneration },
+					{
+						state: 'reconciliation-required',
+						reconciliationNote:
+							'reset-required during push (cursor expired or schema changed); durable submission retained for explicit reconciliation.',
+					}
 				)
-				// Keep candidate cursor RAM-only: do not advance durable cursor.
-				if (this.candidate && meta.cursor) this.candidate.cursor = meta.cursor
-				return { status: 'refused' as const, conflicts, mappings: [], affected: 0 }
+				await this.redownload(part).catch(() => undefined)
+				return {
+					status: 'reconciliation-required' as const,
+					conflicts: this.candidateConflicts,
+					mappings: [],
+					affected: 0,
+					requestId: current.requestId,
+					reconciliationNote:
+						'reset-required during push; durable submission retained for explicit reconciliation.',
+				}
 			}
-			// Accepted: apply mappings + canonical rows + pre-push changes, clear only submitted generations.
-			const metaNow = await this.ensureMeta(part)
-			const pendNow = await this.pending(part)
-			const submittedGen = new Map(submitted.map((p) => [p.id, p.generation]))
-			const remaining = pendNow.filter((p) => !(submittedGen.get(p.id) === p.generation))
-			const mappings = result.mappings ?? []
-			const tempToServer = new Map<string, CacheSyncKey>()
-			for (const m of mappings)
-				tempToServer.set(`${m.table} ${cacheSyncKeyString(m.temporaryKey)}`, m.serverKey)
-			const rowsNow = await this.rows(part)
+			// Uncertain outcome: replay-safe endpoints may be retried verbatim;
+			// otherwise the journal becomes reconciliation-required (no blind resend).
+			if (!replaySupported) {
+				await journal
+					.transition(
+						current.requestId,
+						{ state: current.state, ownerGeneration: current.ownerGeneration },
+						{
+							state: 'reconciliation-required',
+							reconciliationNote: `dispatch outcome uncertain (${(e as Error)?.message ?? String(e)}); endpoint offers no safe replay.`,
+						}
+					)
+					.catch(() => undefined)
+			}
+			return {
+				status: 'reconciliation-required' as const,
+				conflicts: [],
+				mappings: [],
+				affected: 0,
+				requestId: current.requestId,
+				reconciliationNote: `dispatch outcome uncertain (${(e as Error)?.message ?? String(e)}).`,
+			}
+		}
+		validateCacheSyncPushResult(result)
+		// Persist the terminal result BEFORE local application.
+		const ackEnv = await journal.transition(
+			current.requestId,
+			{ state: current.state, ownerGeneration: current.ownerGeneration },
+			{ state: 'acknowledged-awaiting-application', resultJson: JSON.stringify(result) }
+		)
+		if (result.status === 'refused') {
+			await this.finishRefusedJournal(part, ackEnv)
+			const conflicts: CacheConflict[] = result.conflicts.map((c) => ({
+				table: c.table,
+				key: c.key,
+				op: c.op,
+				localRow: c.localRow ? clone(c.localRow) : null,
+				remoteRow: c.remoteRow ? clone(c.remoteRow) : null,
+				reason: c.reason,
+			}))
+			return {
+				status: 'refused' as const,
+				conflicts,
+				mappings: [],
+				affected: 0,
+				requestId: current.requestId,
+			}
+		}
+		await this.applyAcceptedPush(part, result, ackEnv)
+		return {
+			status: 'accepted' as const,
+			conflicts: [],
+			mappings: clone(result.mappings) as CacheSyncIdMapping[],
+			affected: result.affected,
+			requestId: current.requestId,
+		}
+	}
+	private async applyAcceptedPush(
+		part: string,
+		result: import('@linq.ts/core/cache-sync').CacheSyncPushAccepted,
+		envelope: DurableBatchEnvelope | null,
+		submittedOverride?: { id: string; generation: number }[]
+	): Promise<void> {
+		// Accepted: apply mappings + canonical rows + pre-push changes, clear
+		// only submitted generations. F6: pending/rows/meta are read INSIDE
+		// the acknowledgement transaction and only submitted generations are
+		// cleared/merged — a local edit landing mid-ack (newer generation or
+		// new pending id) survives; meta generation/nextTemp only advance.
+		const submittedList =
+			submittedOverride ??
+			(envelope?.meta as { submitted?: { id: string; generation: number }[] } | undefined)
+				?.submitted ??
+			[]
+		const submittedGen = new Map(submittedList.map((x) => [x.id, x.generation]))
+		const mappings = result.mappings ?? []
+		const tempToServer = new Map<string, CacheSyncKey>()
+		for (const m of mappings)
+			tempToServer.set(`${m.table} ${cacheSyncKeyString(m.temporaryKey)}`, m.serverKey)
+		const stores = envelope
+			? [CACHE_ROWS_STORE, CACHE_PENDING_STORE, CACHE_META_STORE, CACHE_JOURNAL_STORE]
+			: [CACHE_ROWS_STORE, CACHE_PENDING_STORE, CACHE_META_STORE]
+		await runSharedIdbTransaction(this.dbConfig, stores, async (tx) => {
+			const rowStore = tx.objectStore(CACHE_ROWS_STORE)
+			const pendStore = tx.objectStore(CACHE_PENDING_STORE)
+			const metaStore = tx.objectStore(CACHE_META_STORE)
+			const metaNow =
+				((await storeGet(metaStore, part)) as MetaRec | undefined) ?? (await this.ensureMeta(part))
+			const pendNow = ((await storeGetAll(pendStore)) as PendingRec[]).filter((x) =>
+				String(x.id).startsWith(`${part}\u0000`)
+			)
+			const remaining = pendNow.filter((x) => !(submittedGen.get(x.id) === x.generation))
+			const rowsNow = ((await storeGetAll(rowStore)) as RowRec[]).filter((r) =>
+				String(r.id).startsWith(`${part}\u0000`)
+			)
 			const finalRows = new Map<string, RowRec>()
 			for (const r of rowsNow) finalRows.set(r.id, clone(r))
 			for (const c of result.prePushChanges ?? []) {
 				const id = recId(part, c.table, cacheSyncKeyString(c.key))
 				const held = remaining.some(
-					(p) => p.table === c.table && p.keyStr === cacheSyncKeyString(c.key)
+					(x) => x.table === c.table && x.keyStr === cacheSyncKeyString(c.key)
 				)
 				if (held) continue
 				if (c.row)
@@ -1199,79 +1665,100 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 					row,
 				})
 			}
-			// Remap remaining pending rows that reference temp keys.
-			const remappedPending = remaining.map((p) => {
-				if (p.row) {
-					const r = remapCacheSyncKeys(clone(p.row), mappings, this.descriptor, p.table)
-					const t = tableDescriptor(this.descriptor, p.table)
+			const remappedPending = remaining.map((x) => {
+				if (x.row) {
+					const r = remapCacheSyncKeys(clone(x.row), mappings, this.descriptor, x.table)
+					const t = tableDescriptor(this.descriptor, x.table)
 					const nk = keyOfRow(r, t)
 					return {
-						...p,
+						...x,
 						row: r,
 						key: nk,
 						keyStr: cacheSyncKeyString(nk),
-						id: recId(part, p.table, cacheSyncKeyString(nk)),
+						id: recId(part, x.table, cacheSyncKeyString(nk)),
 					}
 				}
-				const sk = tempToServer.get(`${p.table} ${p.keyStr}`)
+				const sk = tempToServer.get(`${x.table} ${x.keyStr}`)
 				return sk
 					? {
-							...p,
+							...x,
 							key: sk,
 							keyStr: cacheSyncKeyString(sk),
-							id: recId(part, p.table, cacheSyncKeyString(sk)),
+							id: recId(part, x.table, cacheSyncKeyString(sk)),
 						}
-					: p
+					: x
 			})
-			// Reapply still-pending (newer-generation) edits over canonical server
-			// results: acknowledged values must never hide a newer local edit.
-			for (const p of remappedPending) {
-				const t = tableDescriptor(this.descriptor, p.table)
-				if (p.op === 'delete' || !p.row) {
-					const id = recId(part, p.table, p.keyStr)
-					finalRows.delete(id)
+			for (const x of remappedPending) {
+				const t = tableDescriptor(this.descriptor, x.table)
+				if (x.op === 'delete' || !x.row) {
+					finalRows.delete(recId(part, x.table, x.keyStr))
 					continue
 				}
-				const row = remapCacheSyncKeys(clone(p.row), [], this.descriptor, p.table)
+				const row = remapCacheSyncKeys(clone(x.row), [], this.descriptor, x.table)
 				const k = cacheSyncKeyString(keyOfRow(row, t))
-				finalRows.set(recId(part, p.table, k), {
-					id: recId(part, p.table, k),
-					table: p.table,
+				finalRows.set(recId(part, x.table, k), {
+					id: recId(part, x.table, k),
+					table: x.table,
 					key: keyOfRow(row, t),
 					keyStr: k,
 					row,
 				})
 			}
-			metaNow.cursor = result.nextCursor
-			await this.atomic([CACHE_ROWS_STORE, CACHE_PENDING_STORE, CACHE_META_STORE], async (tx) => {
-				const rowStore = tx.objectStore(CACHE_ROWS_STORE)
-				const pendStore = tx.objectStore(CACHE_PENDING_STORE)
-				const ops: Promise<unknown>[] = []
-				const prevRows = (await storeGetAll(rowStore)) as RowRec[]
-				for (const r of prevRows)
-					if (String(r.id).startsWith(`${part}\u0000`)) ops.push(storeDelete(rowStore, r.id))
-				for (const rec of finalRows.values()) ops.push(storePut(rowStore, clone(rec)))
-				const prevPend = (await storeGetAll(pendStore)) as PendingRec[]
-				for (const p of prevPend)
-					if (String(p.id).startsWith(`${part}\u0000`)) ops.push(storeDelete(pendStore, p.id))
-				for (const p of remappedPending) ops.push(storePut(pendStore, clone(p)))
-				ops.push(storePut(tx.objectStore(CACHE_META_STORE), clone(metaNow)))
-				await Promise.all(ops)
-			})
-			this.candidate = null
-			this.coordination.publish?.({
-				type: 'cache-sync-done',
-				partition: part,
-				pov: this.povValue,
-				origin: this.origin,
-			})
-			return {
-				status: 'accepted' as const,
-				conflicts: [],
-				mappings: clone(mappings) as CacheSyncIdMapping[],
-				affected: result.affected,
+			const ops: Promise<unknown>[] = []
+			const prevRows = (await storeGetAll(rowStore)) as RowRec[]
+			for (const r of prevRows)
+				if (String(r.id).startsWith(`${part}\u0000`)) ops.push(storeDelete(rowStore, r.id))
+			for (const rec of finalRows.values()) ops.push(storePut(rowStore, clone(rec)))
+			const prevPend = (await storeGetAll(pendStore)) as PendingRec[]
+			// F6: clear ONLY submitted generations; newer/new pending records survive.
+			for (const x of prevPend) {
+				if (!String(x.id).startsWith(`${part}\u0000`)) continue
+				if (submittedGen.get(x.id) === x.generation) ops.push(storeDelete(pendStore, x.id))
 			}
+			for (const x of remappedPending) ops.push(storePut(pendStore, clone(x)))
+			// F6: cursor advances; generation/nextTemp NEVER regress below stored.
+			const mergedMeta: MetaRec = {
+				...metaNow,
+				cursor: result.nextCursor,
+				generation: Math.max(metaNow.generation, ...remaining.map((x) => x.generation), 0),
+				nextTemp: Math.min(metaNow.nextTemp, -1),
+			}
+			ops.push(storePut(metaStore, clone(mergedMeta)))
+			if (envelope) {
+				// F7: conditional journal completion inside the SAME transaction —
+				// a stale owner (generation taken over) aborts the whole ack.
+				const jstore = tx.objectStore(CACHE_JOURNAL_STORE)
+				const cur = (await storeGet(jstore, envelope.requestId)) as DurableBatchEnvelope | undefined
+				if (!cur)
+					throw new Error(`durable-batch '${envelope.requestId}' not found during acknowledgement.`)
+				if (cur.state !== 'acknowledged-awaiting-application')
+					throw new Error(
+						`durable-batch '${envelope.requestId}' is '${cur.state}', expected 'acknowledged-awaiting-application' (stale owner?).`
+					)
+				if (cur.ownerGeneration !== envelope.ownerGeneration)
+					throw new Error(
+						`durable-batch '${envelope.requestId}' owner mismatch: expected generation ${envelope.ownerGeneration}, found ${cur.ownerGeneration} (stale owner?).`
+					)
+				ops.push(
+					storePut(jstore, clone({ ...cur, state: 'completed' as const, updatedAt: Date.now() }))
+				)
+			}
+			await Promise.all(ops)
 		})
+		this.candidate = null
+		this.coordination.publish?.({
+			type: 'cache-sync-done',
+			partition: part,
+			pov: this.povValue,
+			origin: this.origin,
+		})
+		// F10: reclaim completed journal records past retention (best-effort).
+		if (envelope) {
+			const retentionMs = this.options.durable?.retentionMs ?? 7 * 24 * 60 * 60 * 1000
+			void this.journalStorage()
+				.cleanup(Date.now() - retentionMs)
+				.catch(() => undefined)
+		}
 	}
 	async sync(): Promise<{ pull: PullOutcome; push: PushOutcome }> {
 		const p = await this.pull()

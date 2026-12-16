@@ -262,6 +262,13 @@ Target capability requirements (task 3.3):
 * Optional `@linq.ts/core/cache-http` entry (browser/Node fetch): generic
   injected-fetch push/pull client (`createFetchCacheTransport`) over the
   `cache-sync` protocol — no provider, driver, or server modules in its graph.
+* Optional `@linq.ts/core/durable-batches` entry: provider-neutral durable
+  client batch executor — persist an immutable submission before dispatch,
+  recover uncertain outcomes via negotiated replay, apply acknowledgements
+  transactionally (`prepared` -> `possibly-sent` ->
+  `acknowledged-awaiting-application` -> `completed`). Credentials are
+  resolved fresh at execution time and never persisted. IndexedDB storage
+  lives in `@linq.ts/idb/durable-batches`.
 * Optional `@linq.ts/core/cache-http-server` entry (server): framework-neutral
   HTTP handlers (`createCacheHttpHandlers` / `handleCacheHttpRequest`) over any
   `CacheSyncTransport`. Keep it out of browser bundles; providers re-export it
