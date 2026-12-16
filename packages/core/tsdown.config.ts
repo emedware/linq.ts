@@ -21,6 +21,7 @@ export default defineConfig({
 		'src/mem-merge.ts',
 		'src/mem-transaction.ts',
 		'src/join-across-entry.ts',
+		'src/cache-sync.ts',
 	],
 	format: ['esm', 'cjs'],
 	dts: true,

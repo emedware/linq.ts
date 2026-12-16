@@ -30,6 +30,10 @@ import { codeHtml } from '#lib/snippets.gen.js'
 </p>
 
 <DocsNav
-	next={{ href: '/writes', label: 'Writes' }}
-	related={[{ href: '/idb/queries', label: 'Queries & key ranges' }, { href: '/writes/verb-methods', label: 'Verb methods' }]}
+	next={{ href: '/idb/cache', label: 'Cached store & sync' }}
+	related={[
+		{ href: '/idb/queries', label: 'Queries & key ranges' },
+		{ href: '/writes', label: 'Writes' },
+		{ href: '/writes/verb-methods', label: 'Verb methods' }
+	]}
 />

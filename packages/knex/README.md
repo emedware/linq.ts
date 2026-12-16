@@ -129,3 +129,20 @@ Boolean columns travel as `CASE WHEN <cond> THEN <true-marker> ELSE <false-marke
   `Bare '__outer' has no column: use '__outer.<column>'`, `Join-scoped column '…'
   compiled outside a join: this is a provider bug`, `Unsupported expression for
   Knex: '…'`, `String operator '…' requires a literal search argument`.
+
+## Cache tracking (`@linq.ts/knex/cache`, optional entry)
+
+`setupCacheTracking(knex, descriptor)` (SQLite + PostgreSQL, idempotent)
+validates stable primary keys (composite supported), discovers or accepts
+declared foreign keys, bootstraps existing rows under a write lock, and installs
+insert/update/delete triggers that maintain companion metadata under a per-store
+transactional clock — raw SQL writers are tracked in their own transactions.
+`KnexCacheServer` implements the store-cache-sync contract: opaque-cursor
+bootstrap/incremental/paginated pulls, whole-batch conditional push (one
+conflict refuses everything), desired-state no-ops, `creationRequestId` retry
+recognition with fingerprint checks, and FK-ordered temp-ID remapping.
+`maintain(...)` reclaims tombstones/receipts and expires older cursors (call it
+from your scheduler). `createCacheHttpHandlers(server)` mounts the transport
+behind framework-neutral handlers and `createFetchCacheTransport(url)` is the
+injected-fetch client; hosts own authentication/routing and supply
+`authGeneration` so cursors are scoped to the authorized namespace.

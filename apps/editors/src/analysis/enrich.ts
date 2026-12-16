@@ -115,7 +115,7 @@ function refreshDependentFrom(
 	if (!decl) return
 	const el = decl.type.collectionElement() ?? decl.type
 	const b = graph.bindings.find((x) => x.clauseIndex === c.index && x.name === parts.rangeVar)
-	if (b && b.type.isUnknown()) replaceType(b, el)
+	if (b?.type.isUnknown()) replaceType(b, el)
 }
 
 function replaceType(b: { type: LqTypeHandle }, t: LqTypeHandle): void {

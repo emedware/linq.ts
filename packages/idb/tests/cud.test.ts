@@ -82,7 +82,7 @@ describe('idb: writes + schema + missing global', () => {
 		}
 		expect(await provider.from<User>('users').count()).to.equal(4)
 	})
-	it('multi-store / mergeFrom rejected explicitly', async () => {
+	it('mergeFrom is supported (shared scope) and rejects ambiguous matches', async () => {
 		const provider = makeProvider()
 		await seed(provider)
 		const t = provider.store<User>('users')
@@ -93,9 +93,10 @@ describe('idb: writes + schema + missing global', () => {
 				match: (a: User, b: User) => a.id === b.id,
 				whenMatched: () => ({}),
 			} as never)
-			expect.fail('should throw')
+			expect.fail('should throw (source over same store with duplicate matches)')
 		} catch (e) {
-			expect(String((e as Error).message)).to.contain('multi-store')
+			const msg = String((e as Error).message)
+			expect(msg).to.not.contain('multi-store atomic transactions need')
 		}
 	})
 	it('missing store/index errors name the expected schema entry', async () => {

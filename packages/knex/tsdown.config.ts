@@ -1,7 +1,7 @@
 import { defineConfig } from 'tsdown'
 
 export default defineConfig({
-	entry: ['src/index.ts', 'src/knex-join-across.ts'],
+	entry: ['src/index.ts', 'src/knex-join-across.ts', 'src/cache-entry.ts'],
 	format: ['esm', 'cjs'],
 	dts: true,
 	clean: true,

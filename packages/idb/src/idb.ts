@@ -32,8 +32,11 @@ export interface IdbObjectStore {
 	index(name: string): IdbIndex
 	openCursor(range?: unknown, direction?: string): IdbCursorRequest
 	getAll(range?: unknown, count?: number): IdbDataRequest
+	get(key: unknown): IdbDataRequest
 	add(value: unknown, key?: unknown): IdbDataRequest
 	put(value: unknown, key?: unknown): IdbDataRequest
+	delete(key: unknown): IdbDataRequest
+	clear(): IdbDataRequest
 	createIndex(
 		name: string,
 		keyPath: string | string[],
@@ -50,6 +53,7 @@ export interface IdbCursorRequest {
 }
 export interface IdbCursor {
 	readonly value: unknown
+	readonly primaryKey?: unknown
 	continue(): void
 	delete(): IdbDataRequest
 }

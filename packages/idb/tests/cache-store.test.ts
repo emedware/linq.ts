@@ -1,0 +1,217 @@
+import './setup'
+import type { CacheSyncStoreDescriptor } from '@linq.ts/core/cache-sync'
+import { expect } from 'chai'
+import knex, { type Knex } from 'knex'
+import { setupCacheTracking } from '../../knex/src/cache-entry'
+import { KnexCacheServer } from '../../knex/src/cache-server'
+import { BrowserCachedStore, cachedDbConfig } from '../src/cache-entry'
+import { freshDb } from './helpers'
+
+interface Parent {
+	id: number
+	name: string
+}
+const descriptor: CacheSyncStoreDescriptor = {
+	storeId: 'fam',
+	schemaGeneration: 'v1',
+	tables: [{ table: 'parents', keyColumns: ['id'], generatedKeyColumn: 'id' }],
+}
+async function makePair(pov = 'alice') {
+	const db = knex({
+		client: 'sqlite3',
+		connection: { filename: ':memory:' },
+		useNullAsDefault: true,
+	})
+	await db.schema.createTable('parents', (t: Knex.TableBuilder) => {
+		t.increments('id')
+		t.string('name')
+	})
+	await db('parents').insert([{ name: 'P1' }, { name: 'P2' }])
+	await setupCacheTracking(db, descriptor)
+	const server = new KnexCacheServer(db, descriptor)
+	const cache = new BrowserCachedStore(cachedDbConfig(freshDb()), descriptor, {
+		pov,
+		transport: server,
+	})
+	return { db, server, cache }
+}
+describe('browser cached store end-to-end', () => {
+	it('pull bootstrap, offline insert temp id, push remaps', async () => {
+		const { db, cache } = await makePair()
+		expect((await cache.pull()).status).to.equal('applied')
+		expect((await cache.from<Parent>('parents').toArray()).map((r) => r.name)).to.deep.equal([
+			'P1',
+			'P2',
+		])
+		const ins = await cache.from<Parent>('parents').insertGet([{ id: 0, name: 'offline' }])
+		expect(ins[0]?.id).to.be.lessThan(0)
+		expect((await cache.pendingChanges()).length).to.equal(1)
+		const pushed = await cache.push()
+		expect(pushed.status).to.equal('accepted')
+		expect(pushed.mappings.length).to.equal(1)
+		expect(
+			Number(((await db('parents').where('name', 'offline').count()) as any)[0]['count(*)'])
+		).to.equal(1)
+		expect(
+			(await cache.from<Parent>('parents').toArray()).find((r) => r.name === 'offline')?.id
+		).to.be.greaterThan(0)
+		expect((await cache.pendingChanges()).length).to.equal(0)
+		await db.destroy()
+	})
+	it('conflicted pull RAM-only, blocks push, reload rediscovers, keep-local push', async () => {
+		const { db, cache } = await makePair()
+		await cache.pull()
+		await cache.from<Parent>('parents').update({ id: 1 }, { name: 'local-1' })
+		await db('parents').where('id', 1).update({ name: 'remote-1' })
+		const outcome = await cache.pull()
+		expect(outcome.status).to.equal('conflicted')
+		expect(outcome.conflicts[0]?.remoteRow?.name).to.equal('remote-1')
+		const cache2 = new BrowserCachedStore(cache.__config, descriptor, {
+			pov: 'alice',
+			transport: cache.__options.transport,
+		})
+		expect(
+			(
+				await cache2
+					.from<Parent>('parents')
+					.where((r) => r.id === 1)
+					.first()
+			).name
+		).to.equal('local-1')
+		expect(cache2.hasCandidate).to.equal(false)
+		expect((await cache2.pull()).status).to.equal('conflicted')
+		expect((await cache2.push()).status).to.equal('refused')
+		expect((await cache2.resolve([{ table: 'parents', key: 1, choice: 'local' }])).status).to.equal(
+			'applied'
+		)
+		expect((await cache2.pendingChanges()).length).to.equal(1)
+		expect((await cache2.push()).status).to.equal('accepted')
+		expect((await db('parents').where('id', 1).first())?.name).to.equal('local-1')
+		await db.destroy()
+	})
+	it('accept-remote, insert+delete cancel, POV isolation', async () => {
+		const { db, cache } = await makePair()
+		await cache.pull()
+		const tmp = await cache.from<Parent>('parents').insertGet([{ id: 0, name: 'temp' }])
+		await cache.from<Parent>('parents').delete({ id: tmp[0]?.id as number })
+		expect((await cache.pendingChanges()).length).to.equal(0)
+		await cache.from<Parent>('parents').update({ id: 2 }, { name: 'loc2' })
+		await db('parents').where('id', 2).update({ name: 'rem2' })
+		expect((await cache.pull()).status).to.equal('conflicted')
+		await cache.resolve([{ table: 'parents', key: 2, choice: 'remote' }])
+		expect(
+			(
+				await cache
+					.from<Parent>('parents')
+					.where((r) => r.id === 2)
+					.first()
+			).name
+		).to.equal('rem2')
+		expect((await cache.pendingChanges()).length).to.equal(0)
+		cache.setPOV('bob')
+		expect(await cache.from<Parent>('parents').toArray()).to.deep.equal([])
+		await db.destroy()
+	})
+	it('two tabs unique temp ids and both edits push', async () => {
+		const { db, cache } = await makePair()
+		await cache.pull()
+		const tab2 = new BrowserCachedStore(cache.__config, descriptor, {
+			pov: 'alice',
+			transport: cache.__options.transport,
+		})
+		const a = await cache.from<Parent>('parents').insertGet([{ id: 0, name: 'tabA' }])
+		const b = await tab2.from<Parent>('parents').insertGet([{ id: 0, name: 'tabB' }])
+		expect(a[0]?.id).to.not.equal(b[0]?.id)
+		expect((await tab2.push()).status).to.equal('accepted')
+		expect(
+			Number(
+				((await db('parents').whereIn('name', ['tabA', 'tabB']).count()) as any)[0]['count(*)']
+			)
+		).to.equal(2)
+		await db.destroy()
+	})
+	it('expired cursor re-download preserves pending insert', async () => {
+		const { db, cache, server } = await makePair()
+		await cache.pull()
+		await cache.from<Parent>('parents').insert([{ id: 0, name: 'keepme' }])
+		await db('parents').insert([{ name: 'noise-1' }, { name: 'noise-2' }])
+		await server.maintain({ retentionEpoch: 0, oldestCursorBoundary: 0, retainOps: 1 })
+		const outcome = await cache.pull()
+		expect(['applied', 'conflicted']).to.include(outcome.status)
+		expect(
+			(await cache.pendingChanges()).some((p) => (p.row as unknown as Parent)?.name === 'keepme')
+		).to.equal(true)
+		expect((await cache.push()).status).to.equal('accepted')
+		expect(
+			Number(((await db('parents').where('name', 'keepme').count()) as any)[0]['count(*)'])
+		).to.equal(1)
+		await db.destroy()
+	})
+})
+
+describe('browser cached store review regressions', () => {
+	it('incremental resolve() accumulates earlier decisions (local + replacement survive)', async () => {
+		const { db, cache } = await makePair()
+		await cache.pull()
+		await cache.from<Parent>('parents').update({ id: 1 }, { name: 'local-1' })
+		await cache.from<Parent>('parents').update({ id: 2 }, { name: 'local-2' })
+		await db('parents')
+			.whereIn('id', [1, 2])
+			.update({ name: db.raw("name || '-remote'") })
+		const conflicted = await cache.pull()
+		expect(conflicted.status).to.equal('conflicted')
+		expect(conflicted.conflicts.length).to.equal(2)
+		// Resolve only #1 this round (keep-local); #2 stays conflicted, cursor unmoved.
+		const partial = await cache.resolve([{ table: 'parents', key: 1, choice: 'local' }])
+		expect(partial.status).to.equal('conflicted')
+		expect(partial.conflicts.length).to.equal(1)
+		expect((await cache.pendingChanges()).some((p) => p.key === 1)).to.equal(true)
+		// Resolve #2 with a replacement value. The earlier keep-local for #1 must survive.
+		const done = await cache.resolve([
+			{ table: 'parents', key: 2, choice: 'replacement', row: { id: 2, name: 'replaced-2' } },
+		])
+		expect(done.status).to.equal('applied')
+		const pend = await cache.pendingChanges()
+		expect(pend.find((p) => p.key === 1)?.row?.name).to.equal('local-1')
+		expect(pend.find((p) => p.key === 2)?.row?.name).to.equal('replaced-2')
+		// Rows visible locally already reflect both decisions.
+		const rows = await cache.from<Parent>('parents').toArray()
+		expect(rows.find((r) => r.id === 1)?.name).to.equal('local-1')
+		expect(rows.find((r) => r.id === 2)?.name).to.equal('replaced-2')
+		const pushed = await cache.push()
+		expect(pushed.status).to.equal('accepted')
+		expect((await db('parents').where('id', 1).first())?.name).to.equal('local-1')
+		expect((await db('parents').where('id', 2).first())?.name).to.equal('replaced-2')
+		await db.destroy()
+	})
+	it('push acknowledgement does not overwrite a newer local edit made mid-request', async () => {
+		const { db, cache, server } = await makePair()
+		await cache.pull()
+		await cache.from<Parent>('parents').update({ id: 1 }, { name: 'v1' })
+		// Transport wrapper: while the server push is in flight, a "second tab"
+		// edits the same row. The ack must keep the newer edit visible + pending.
+		const basePush = server.push.bind(server)
+		let edited = false
+		cache.__options.transport = {
+			describe: (s: string) => server.describe(s),
+			pull: (r: never) => server.pull(r),
+			push: async (r: never) => {
+				if (!edited) {
+					edited = true
+					await cache.from<Parent>('parents').update({ id: 1 }, { name: 'v2-newer' })
+				}
+				return basePush(r)
+			},
+		}
+		const pushed = await cache.push()
+		expect(pushed.status).to.equal('accepted')
+		const row = await cache
+			.from<Parent>('parents')
+			.where((r) => r.id === 1)
+			.first()
+		expect(row.name).to.equal('v2-newer')
+		const pend = await cache.pendingChanges()
+		expect(pend.find((p) => p.key === 1)?.row?.name).to.equal('v2-newer')
+		await db.destroy()
+	})
+})

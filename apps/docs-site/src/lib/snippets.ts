@@ -1305,6 +1305,35 @@ await provider.executeReturning(users, {
 // stores rejects explicitly — write per store instead`,
 	},
 
+	'cache-sync': {
+		lang: 'ts',
+		code: `// Server (SQLite or PostgreSQL): install tracking once — idempotent, no business columns change
+import { setupCacheTracking, KnexCacheServer } from '@linq.ts/knex/cache'
+import type { CacheSyncStoreDescriptor } from '@linq.ts/core/cache-sync'
+
+const descriptor: CacheSyncStoreDescriptor = {
+	storeId: 'fam', schemaGeneration: 'v1',
+	tables: [{ table: 'parents', keyColumns: ['id'], generatedKeyColumn: 'id' }],
+}
+await setupCacheTracking(knexDb, descriptor)
+const server = new KnexCacheServer(knexDb, descriptor, { authGeneration: 'alice' })
+
+// Schedule maintenance from your own server code:
+await server.maintain({ retentionEpoch: 0, oldestCursorBoundary: 0, retainOps: 100000 })
+
+// Browser: durable local tables + explicit sync (conflicts stay in RAM until resolved)
+import { BrowserCachedStore, cachedDbConfig } from '@linq.ts/idb/cache'
+
+const cache = new BrowserCachedStore(cachedDbConfig('app-cache'), descriptor, {
+	pov: 'alice', // UI-selected POV; server auth supplies authority
+	transport: server, // or createFetchCacheTransport(url) from '@linq.ts/knex/cache'
+})
+await cache.pull()
+await cache.from<User>('parents').insert([{ id: 0, name: 'offline' }]) // negative temp id assigned
+const outcome = await cache.pull() // 'conflicted' -> resolve([...]) before push()
+await cache.resolve([{ table: 'parents', key: 1, choice: 'local' }]) // or 'remote' / 'replacement'
+await cache.push()`,
+	},
 	'sheets-setup': {
 		lang: 'ts',
 		code: `// 1. Sheets UI: headers in row 1, Format > Convert to table, name it Users

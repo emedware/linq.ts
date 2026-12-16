@@ -2,7 +2,17 @@
   "name": "@linq.ts/core",
   "version": "0.1.1",
   "description": "Composable LINQ queries for TypeScript arrays, sets, and iterables, with synchronous and asynchronous APIs.",
-  "keywords": ["linq", "typescript", "query", "collections", "iterable", "lazy", "fluent", "functional", "data-processing"],
+  "keywords": [
+    "linq",
+    "typescript",
+    "query",
+    "collections",
+    "iterable",
+    "lazy",
+    "fluent",
+    "functional",
+    "data-processing"
+  ],
   "type": "module",
   "packageManager": "pnpm@10.7.1",
   "license": "MIT",
@@ -105,6 +115,11 @@
       "types": "./dist/join-across-entry.d.ts",
       "import": "./dist/join-across-entry.js",
       "require": "./dist/join-across-entry.cjs"
+    },
+    "./cache-sync": {
+      "types": "./dist/cache-sync.d.ts",
+      "import": "./dist/cache-sync.js",
+      "require": "./dist/cache-sync.cjs"
     }
   },
   "sideEffects": [

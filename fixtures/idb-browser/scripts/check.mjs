@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { launchIsolatedBrowser, serveStaticStrict } from '../../../scripts/browser/harness.mjs'
 import { part2 } from './check-part2.mjs'
 import { part3 } from './check-part3.mjs'
+import { part4 } from './check-part4.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const dist = join(here, '..', 'dist')
@@ -57,6 +58,7 @@ try {
 
 	await part2(browser, check)
 	await part3(browser, check, URL)
+	await part4(browser, check)
 } finally {
 	await browser.close()
 	await server.close()

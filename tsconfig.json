@@ -1,51 +1,120 @@
 {
-	"compilerOptions": {
-		"target": "ES2022",
-		"module": "ESNext",
-		"moduleResolution": "bundler",
-		"esModuleInterop": true,
-		"strict": true,
-		"skipLibCheck": true,
-		"forceConsistentCasingInFileNames": true,
-		"noEmit": true,
-		"types": ["mocha", "chai", "node"],
-		"paths": {
-			"@linq.ts/core": ["./packages/core/src/index"],
-			"@linq.ts/core/provide": ["./packages/core/src/provide"],
-			"@linq.ts/core/sync": ["./packages/core/src/sync"],
-			"@linq.ts/core/sync-read": ["./packages/core/src/sync-read"],
-			"@linq.ts/core/mem": ["./packages/core/src/mem-all"],
-			"@linq.ts/core/mem-order": ["./packages/core/src/mem-order"],
-			"@linq.ts/core/mem-set": ["./packages/core/src/mem-set"],
-			"@linq.ts/core/mem-group": ["./packages/core/src/mem-group"],
-			"@linq.ts/core/mem-join": ["./packages/core/src/mem-join"],
-			"@linq.ts/core/mem-aggregate": ["./packages/core/src/mem-aggregate"],
-			"@linq.ts/core/mem-sequence": ["./packages/core/src/mem-sequence"],
-			"@linq.ts/core/mem-insert": ["./packages/core/src/mem-insert"],
-			"@linq.ts/core/mem-update": ["./packages/core/src/mem-update"],
-			"@linq.ts/core/mem-delete": ["./packages/core/src/mem-delete"],
-			"@linq.ts/core/mem-merge": ["./packages/core/src/mem-merge"],
-			"@linq.ts/core/mem-transaction": ["./packages/core/src/mem-transaction"],
-			"@linq.ts/core/join-across": ["./packages/core/src/join-across-entry"],
-			"@linq.ts/lq": ["./packages/lq/src/index"],
-			"@linq.ts/lq/plugin": ["./packages/lq/src/plugin"],
-			"@linq.ts/lq/grammars": ["./packages/lq/src/grammars"],
-			"@linq.ts/knex": ["./packages/knex/src/index"],
-		"@linq.ts/mongodb": ["./packages/mongodb/src/index"],
-			"@linq.ts/knex/join-across": ["./packages/knex/src/knex-join-across"],
-			"@linq.ts/idb": ["./packages/idb/src/index"],
-			"@linq.ts/google-sheets": ["./packages/google-sheets/src/index"],
-			"@linq.ts/google-sheets/auth-browser": ["./packages/google-sheets/src/auth-browser"],
-			"@linq.ts/*": ["./packages/*/src"],
-			"knex": ["./node_modules/knex"]
-		}
-	},
-	"include": [
-		"packages/**/*",
-		"apps/**/*"
-	],
-	"exclude": [
-		"node_modules",
-		"dist"
-	]
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "esModuleInterop": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "noEmit": true,
+    "types": [
+      "mocha",
+      "chai",
+      "node"
+    ],
+    "paths": {
+      "@linq.ts/core": [
+        "./packages/core/src/index"
+      ],
+      "@linq.ts/core/provide": [
+        "./packages/core/src/provide"
+      ],
+      "@linq.ts/core/sync": [
+        "./packages/core/src/sync"
+      ],
+      "@linq.ts/core/sync-read": [
+        "./packages/core/src/sync-read"
+      ],
+      "@linq.ts/core/mem": [
+        "./packages/core/src/mem-all"
+      ],
+      "@linq.ts/core/mem-order": [
+        "./packages/core/src/mem-order"
+      ],
+      "@linq.ts/core/mem-set": [
+        "./packages/core/src/mem-set"
+      ],
+      "@linq.ts/core/mem-group": [
+        "./packages/core/src/mem-group"
+      ],
+      "@linq.ts/core/mem-join": [
+        "./packages/core/src/mem-join"
+      ],
+      "@linq.ts/core/mem-aggregate": [
+        "./packages/core/src/mem-aggregate"
+      ],
+      "@linq.ts/core/mem-sequence": [
+        "./packages/core/src/mem-sequence"
+      ],
+      "@linq.ts/core/mem-insert": [
+        "./packages/core/src/mem-insert"
+      ],
+      "@linq.ts/core/mem-update": [
+        "./packages/core/src/mem-update"
+      ],
+      "@linq.ts/core/mem-delete": [
+        "./packages/core/src/mem-delete"
+      ],
+      "@linq.ts/core/mem-merge": [
+        "./packages/core/src/mem-merge"
+      ],
+      "@linq.ts/core/mem-transaction": [
+        "./packages/core/src/mem-transaction"
+      ],
+      "@linq.ts/core/join-across": [
+        "./packages/core/src/join-across-entry"
+      ],
+      "@linq.ts/lq": [
+        "./packages/lq/src/index"
+      ],
+      "@linq.ts/lq/plugin": [
+        "./packages/lq/src/plugin"
+      ],
+      "@linq.ts/lq/grammars": [
+        "./packages/lq/src/grammars"
+      ],
+      "@linq.ts/knex": [
+        "./packages/knex/src/index"
+      ],
+      "@linq.ts/mongodb": [
+        "./packages/mongodb/src/index"
+      ],
+      "@linq.ts/knex/join-across": [
+        "./packages/knex/src/knex-join-across"
+      ],
+      "@linq.ts/idb": [
+        "./packages/idb/src/index"
+      ],
+      "@linq.ts/google-sheets": [
+        "./packages/google-sheets/src/index"
+      ],
+      "@linq.ts/google-sheets/auth-browser": [
+        "./packages/google-sheets/src/auth-browser"
+      ],
+      "@linq.ts/*": [
+        "./packages/*/src"
+      ],
+      "knex": [
+        "./node_modules/knex"
+      ],
+      "@linq.ts/core/cache-sync": [
+        "./packages/core/src/cache-sync"
+      ],
+      "@linq.ts/idb/cache": [
+        "./packages/idb/src/cache-entry"
+      ],
+      "@linq.ts/knex/cache": [
+        "./packages/knex/src/cache-entry"
+      ]
+    }
+  },
+  "include": [
+    "packages/**/*",
+    "apps/**/*"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist"
+  ]
 }

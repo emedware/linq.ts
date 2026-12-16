@@ -204,6 +204,13 @@ export const searchIndex: SearchEntry[] = [
 			'idb writes store execute readwrite insert update delete upsert mergeFrom transaction commit rollback',
 	},
 	{
+		href: '/idb/cache',
+		label: 'Cached store & sync',
+		group: 'IndexedDB',
+		keywords:
+			'browser cached store idb cache sync pull push resolve conflict pov indexeddb offline pending creationRequestId knex cache tracking setup maintain retention opaque cursor',
+	},
+	{
 		href: '/mongodb',
 		label: 'MongoDB provider',
 		group: 'MongoDB',

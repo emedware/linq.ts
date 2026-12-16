@@ -255,3 +255,7 @@ Target capability requirements (task 3.3):
 * Element errors: `Sequence contains no elements (first|single|last)`,
   `Sequence contains more than one element (single)`, `Index N is out of range (elementAt)`.
 * `unsupported(op)` — provider stub marker: `… is not supported by this provider: materialize with toArray() first`.
+
+* Optional `@linq.ts/core/cache-sync` entry: serializable store-sync contracts
+  (descriptors, opaque cursors, pull/push outcomes, conflicts, retention,
+  identity/FK ordering and remapping). Not imported by the default bundle.

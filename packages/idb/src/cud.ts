@@ -96,6 +96,89 @@ async function runIdbUpsert<Target extends object, Source>(
 	return runInsert(ctx.db, ctx.storeName, [command.insert], result)
 }
 
+async function runMergeFrom<Target extends object, Source>(
+	ctx: IdbCommandCtx,
+	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'mergeFrom' }>,
+	result: 'count' | 'rows'
+): Promise<number | readonly Target[]> {
+	// Materialize the source before reading the target (a source over this
+	// same store would otherwise race the write transaction).
+	closeDatabase(ctx.db)
+	const sourceRows = await materializeIdbDeleteSource<Target, Source>(command as never)
+	const db = await openDatabase(ctx.config)
+	try {
+		const current = (await readAll(db, ctx.storeName)) as Target[]
+		const claimed = new Set<number>()
+		const affected: Target[] = []
+		const puts: Target[] = []
+		for (let i = 0; i < sourceRows.length; i++) {
+			const sr = sourceRows[i] as Source
+			let hit = -1
+			for (let t = 0; t < current.length; t++) {
+				if (
+					(command.match as (a: Target, b: Source) => boolean)(
+						cloneRow(current[t]),
+						cloneRow(sr as object) as Source
+					)
+				) {
+					if (hit !== -1)
+						throw new Error(
+							`mergeFrom source row ${i} matches multiple target rows; refusing to change the target.`
+						)
+					if (claimed.has(t))
+						throw new Error(
+							'mergeFrom target row matched by multiple source rows; refusing to change the target.'
+						)
+					hit = t
+				}
+			}
+			if (hit === -1) {
+				if (command.whenNotMatched) {
+					const ins = cloneRow(command.whenNotMatched(cloneRow(sr as object) as Source))
+					puts.push(ins)
+					affected.push(cloneRow(ins))
+				}
+				continue
+			}
+			claimed.add(hit)
+			if (command.whenMatched) {
+				const patch = definedPatch(
+					command.whenMatched(cloneRow(current[hit]), cloneRow(sr as object) as Source)
+				)
+				const next = {
+					...(current[hit] as Record<string, unknown>),
+					...(patch as Record<string, unknown>),
+				} as Target
+				current[hit] = next
+				puts.push(next)
+				affected.push(cloneRow(next))
+			}
+		}
+		if (puts.length > 0) {
+			const tx = db.transaction(ctx.storeName, 'readwrite')
+			const store = tx.objectStore(ctx.storeName)
+			const done = txPromise(tx)
+			for (const row of puts) {
+				await requestToPromise<unknown>((resolve, reject) => {
+					const req =
+						ctx.decl.keyPath != null
+							? store.put(cloneRow(row))
+							: store.put(
+									cloneRow(row),
+									keyOfRow(row as Record<string, unknown>, ctx.decl.keyPath) as never
+								)
+					req.onsuccess = () => resolve(req.result)
+					req.onerror = (ev) => reject(ev.target.error ?? new Error('IndexedDB merge write failed'))
+				})
+			}
+			await done
+		}
+		return result === 'count' ? affected.length : affected
+	} finally {
+		closeDatabase(db)
+	}
+}
+
 async function runIdbDeleteFrom<Target extends object, Source>(
 	ctx: IdbCommandCtx,
 	command: Extract<WriteCommand<Target, Source>, { readonly kind: 'deleteFrom' }>,
@@ -136,11 +219,7 @@ const idbCommandHandlers: Record<WriteCommand<any, any>['kind'], IdbCommandHandl
 	delete: (ctx, command, result) =>
 		runDelete(ctx.db, ctx.storeName, command.match as Match<any>, command.expected, result),
 	upsert: (ctx, command, result) => runIdbUpsert(ctx, command, result),
-	mergeFrom: () => {
-		throw new Error(
-			'IndexedDB mergeFrom is not supported: multi-store atomic transactions need shared IDBDatabase scope the provider does not coordinate. Stage reads per store and write per-store instead.'
-		)
-	},
+	mergeFrom: (ctx, command, result) => runMergeFrom(ctx, command, result),
 	deleteFrom: (ctx, command, result) => runIdbDeleteFrom(ctx, command, result),
 }
 
@@ -247,7 +326,9 @@ async function materializeIdbDeleteSource<Target extends object, Source>(
 		const raw: unknown =
 			sync !== undefined
 				? sync.toArray()
-				: await (command.source as unknown as { toArray(): Promise<unknown> }).toArray()
+				: typeof (command.source as { toArray?: unknown }).toArray === 'function'
+					? await (command.source as unknown as { toArray(): Promise<unknown> }).toArray()
+					: command.source
 		if (
 			raw == null ||
 			typeof raw === 'string' ||

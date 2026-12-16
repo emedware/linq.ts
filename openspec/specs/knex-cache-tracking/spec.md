@@ -1,0 +1,43 @@
+# knex-cache-tracking Specification
+
+## Purpose
+
+Provides SQL-backed cache tracking and synchronization using companion metadata and database triggers for all participating writers.
+
+## Requirements
+
+### Requirement: Explicit cache installation
+
+The provider SHALL expose an idempotent callable setup operation for cacheable tables on SQLite and PostgreSQL. It SHALL validate stable keys and references, initialize existing rows, install insert/update/delete tracking, and advertise readiness only after successful installation. Business-table columns SHALL retain their existing schema.
+
+#### Scenario: Existing populated table
+- **WHEN** setup accompanies a populated table while writers are active
+- **THEN** initialization and trigger activation cover all rows without an untracked write window.
+
+#### Scenario: Unsupported backend
+- **WHEN** setup targets an unsupported dialect or incompatible identity schema
+- **THEN** it rejects explicitly before advertising the table as cacheable.
+
+### Requirement: Transactional companion metadata
+
+Companion entries SHALL retain row keys, server-managed last-change information, deletion state, and creationRequestId where applicable. Triggers SHALL track writes from every database client in the business transaction. Deleted entries SHALL preserve retry mappings until configured expiry.
+
+#### Scenario: External update
+- **WHEN** raw SQL changes a business row and commits
+- **THEN** incremental synchronization exposes that change.
+
+#### Scenario: External rollback
+- **WHEN** a transaction changes or deletes rows and rolls back
+- **THEN** its companion changes also roll back.
+
+### Requirement: Server synchronization and maintenance
+
+The provider SHALL implement the store synchronization contract with atomic conflict validation, generated-ID remapping, server cursors, and configurable retention. It SHALL expose a maintenance operation callable by application scheduling code.
+
+#### Scenario: Concurrent ordinary writer
+- **WHEN** a raw SQL transaction competes with conditional synchronization
+- **THEN** the committed result respects the reference cursor or refuses the batch without lost updates.
+
+#### Scenario: Maintenance invocation
+- **WHEN** application code invokes maintenance with a configured retention policy
+- **THEN** eligible metadata is reclaimed and earlier cursors and retry windows are invalidated consistently.

@@ -146,7 +146,8 @@
 			links: [
 				{ href: '/idb/provider', label: 'Provider setup' },
 				{ href: '/idb/queries', label: 'Queries & key ranges' },
-				{ href: '/idb/writes', label: 'Writes' }
+				{ href: '/idb/writes', label: 'Writes' },
+				{ href: '/idb/cache', label: 'Cached store & sync' }
 			]
 		},
 		{

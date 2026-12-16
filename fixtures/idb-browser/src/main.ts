@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 // Fixture entry: renders controls, seeds once, enables the app.
 
-import { deleteAllItems, ensureSeeded, resetFixture } from './store'
+import { deleteAllItems, ensureSeeded, resetFixture, runCacheScenario } from './store'
 import { refresh, setError, setStatus, wireControls } from './ui'
 
 function render(): void {
@@ -68,6 +68,11 @@ wireControls({
 	},
 })
 void ensureSeeded()
+	.then(() =>
+		runCacheScenario().then((log) => {
+			;(globalThis as unknown as { __cacheLog?: string }).__cacheLog = log
+		})
+	)
 	.then(() => refresh())
 	.then(() => setStatus('ready'))
 	.catch((e) => setError(`init failed: ${(e as Error).message}`))

@@ -75,3 +75,21 @@ adding stores or indexes.
   transaction — idempotent duplicates, `allowFullTable` whole-table guard.
 - **No global, no polyfill shipped** - runtime references `globalThis.indexedDB`
   lazily; bare Node throws an explicit error naming `fake-indexeddb`.
+
+## Browser cached store (`@linq.ts/idb/cache`, optional entry)
+
+`BrowserCachedStore` keeps complete tables durably in IndexedDB — partitioned by
+store + UI-selected POV (`setPOV`) — and journals coalesced pending writes with
+negative temporary IDs and `creationRequestId`s. Ordinary verbs/`lq` writes run
+locally via the normalized CUD dispatch (`insert`→`delete` cancels before push).
+Synchronization is explicit: `pull()` (staged; conflicts keep candidate cursor +
+remote values in RAM only and block push), `resolve([{ table, key, choice }])`
+(`remote` | `local` | `replacement`), `push()` (whole-batch; applies canonical
+rows and ID/FK mappings atomically, clearing only submitted generations), and
+`sync()`. Expired cursors / schema-generation changes trigger a staged full
+re-download preserving pending edits. `localStorage` may remember the POV as a
+preference; IndexedDB is the source of truth. Cross-tab safety uses Web Locks +
+BroadcastChannel (configurable via `coordination`). Shared multi-store native
+transactions are also available directly: `runSharedIdbTransaction(config,
+stores, fn)` from `@linq.ts/idb/shared`; the provider's `transaction()` stages
+across stores and flushes in one native transaction at commit.

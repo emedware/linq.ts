@@ -116,3 +116,114 @@ export async function deleteAllItems(): Promise<number> {
 	}
 	return rows.length
 }
+
+import type { CacheSyncStoreDescriptor, CacheSyncTransport } from '@linq.ts/core/cache-sync'
+// --- Cached-store exercise (add-browser-cached-store 6.2): in-page fake
+// transport stands in for the SQL server; two POVs, offline insert, conflict.
+import { BrowserCachedStore, cachedDbConfig } from '@linq.ts/idb/cache'
+
+export interface CacheRow {
+	id: number
+	name: string
+}
+export const cacheDescriptor: CacheSyncStoreDescriptor = {
+	storeId: 'fixture-cache',
+	schemaGeneration: 'v1',
+	tables: [{ table: 'items', keyColumns: ['id'], generatedKeyColumn: 'id' }],
+}
+export const remoteRows: CacheRow[] = [{ id: 1, name: 'remote-1' }]
+let remoteSeq = 2
+let boundary = 1
+export const fakeTransport: CacheSyncTransport = {
+	async describe(storeId) {
+		return {
+			storeId,
+			schemaGeneration: 'v1',
+			cacheable: true,
+			tables: cacheDescriptor.tables,
+			authGeneration: 'demo',
+			retention: { retentionEpoch: 0, oldestCursorBoundary: 0 },
+		}
+	},
+	async pull() {
+		const { encodeCacheSyncCursor } = await import('@linq.ts/core/cache-sync')
+		return {
+			storeId: 'fixture-cache',
+			snapshot: boundary === 1,
+			rows: remoteRows.map((row) => ({ table: 'items', row: { ...row } })),
+			deletedKeys: [],
+			nextCursor: encodeCacheSyncCursor({
+				storeId: 'fixture-cache',
+				schemaGeneration: 'v1',
+				authGeneration: 'demo',
+				retentionEpoch: 0,
+				boundary,
+			}),
+			schemaGeneration: 'v1',
+		}
+	},
+	async push(req) {
+		const { encodeCacheSyncCursor } = await import('@linq.ts/core/cache-sync')
+		for (const c of req.changes) {
+			if (c.op === 'insert') {
+				const id = remoteSeq++
+				remoteRows.push({ id, name: String((c.row as unknown as CacheRow)?.name) })
+				;(c as unknown as { _srv?: number })._srv = id
+			}
+		}
+		const mappings = req.changes
+			.filter((c) => c.op === 'insert')
+			.map((c) => ({
+				table: c.table,
+				temporaryKey: c.key,
+				serverKey: (c as unknown as { _srv: number })._srv,
+				row: remoteRows.find((r) => r.id === (c as unknown as { _srv: number })._srv) as unknown as
+					| Record<string, unknown>
+					| undefined,
+			}))
+		boundary++
+		return {
+			status: 'accepted',
+			storeId: 'fixture-cache',
+			nextCursor: encodeCacheSyncCursor({
+				storeId: 'fixture-cache',
+				schemaGeneration: 'v1',
+				authGeneration: 'demo',
+				retentionEpoch: 0,
+				boundary,
+			}),
+			prePushChanges: [],
+			mappings,
+			acceptedRows: [],
+			affected: mappings.length,
+			noOps: [],
+		}
+	},
+}
+export const cacheStore = new BrowserCachedStore(
+	cachedDbConfig('linq-idb-cache-fixture', 2),
+	cacheDescriptor,
+	{ pov: 'alice', transport: fakeTransport }
+)
+;(
+	globalThis as unknown as { __cacheStore: unknown; __remoteMutate: (name: string) => void }
+).__cacheStore = cacheStore
+;(globalThis as unknown as { __remoteMutate: (name: string) => void }).__remoteMutate = (
+	name: string
+) => {
+	remoteRows[0]!.name = name
+	boundary++
+}
+export async function runCacheScenario(): Promise<string> {
+	const log: string[] = []
+	log.push(`pull:${(await cacheStore.pull()).status}`)
+	log.push(`rows:${JSON.stringify(await cacheStore.from<CacheRow>('items').toArray())}`)
+	const ins = await cacheStore.from<CacheRow>('items').insertGet([{ id: 0, name: 'offline' }])
+	log.push(`temp:${ins[0]?.id}`)
+	log.push(`push:${(await cacheStore.push()).status}`)
+	log.push(`after:${JSON.stringify(await cacheStore.from<CacheRow>('items').toArray())}`)
+	cacheStore.setPOV('bob')
+	log.push(`bob:${JSON.stringify(await cacheStore.from<CacheRow>('items').toArray())}`)
+	cacheStore.setPOV('alice')
+	return log.join('\n')
+}
