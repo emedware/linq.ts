@@ -21,7 +21,7 @@
   },
   "private": true,
   "scripts": {
-    "check": "npm run check:resolution && npm run check:exports && npm run check:types && npm run check:examples && npm run check:minimal && npm run check:plugin && npm run check:dual-path && npm run check:readmes && npm run check:knex",
+    "check": "npm run check:resolution && npm run check:exports && npm run check:types && npm run check:examples && npm run check:minimal && npm run check:plugin && npm run check:dual-path && npm run check:readmes && npm run check:knex && npm run check:boundary",
     "check:dual-path": "node ./checks/check-dual-path.mjs",
     "check:examples": "node ./checks/check-examples.mjs",
     "check:exports": "node ./checks/check-exports.mjs",
@@ -34,7 +34,8 @@
     "typecheck:nodenext-cjs": "tsc --noEmit -p ./types/nodenext-cjs/tsconfig.json",
     "typecheck:nodenext-esm": "tsc --noEmit -p ./types/nodenext-esm/tsconfig.json",
     "check:knex": "node checks/check-knex.mjs",
-    "check:readmes": "node checks/check-readmes.mjs"
+    "check:readmes": "node checks/check-readmes.mjs",
+    "check:boundary": "node ./checks/check-boundary.mjs"
   },
   "type": "module",
   "version": "0.1.1"

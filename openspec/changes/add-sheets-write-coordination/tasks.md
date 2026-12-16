@@ -31,3 +31,7 @@
 
 - [ ] 4.1 Run package build/typecheck, focused coordination and existing Sheets tests, and applicable shared regression suites. Verify optional ESM/CJS/types and deployable script assets in packed contents.
 - [ ] 4.2 Run non-mutating Biome check, pnpm check, docs-site checks/build, and openspec validate add-sheets-write-coordination --strict. Verify all changed APIs and behavior are reflected in apps/docs-site and record live checks separately.
+
+## Entry-point conformance (add-provider-entrypoint-separation)
+
+- [ ] Verify against the landed shared layout: `@linq.ts/core/cache-sync` (protocol), `@linq.ts/core/cache-http` (browser fetch client), `@linq.ts/core/cache-http-server` (server handlers); provider `cache` = browser client where applicable, `cache-server` = server/setup — no mixed barrels, packed boundary checks per the shared change.

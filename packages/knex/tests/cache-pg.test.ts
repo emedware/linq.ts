@@ -1,7 +1,7 @@
 import type { CacheSyncStoreDescriptor } from '@linq.ts/core/cache-sync'
 import { expect } from 'chai'
 import knex, { type Knex } from 'knex'
-import { KnexCacheServer, setupCacheTracking } from '../src/cache-entry'
+import { KnexCacheServer, setupCacheTracking } from '../src/cache-server-entry'
 
 const descriptor: CacheSyncStoreDescriptor = {
 	storeId: 'fam-pg',

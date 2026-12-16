@@ -130,7 +130,23 @@ Boolean columns travel as `CASE WHEN <cond> THEN <true-marker> ELSE <false-marke
   compiled outside a join: this is a provider bug`, `Unsupported expression for
   Knex: '…'`, `String operator '…' requires a literal search argument`.
 
-## Cache tracking (`@linq.ts/knex/cache`, optional entry)
+## Cache tracking (optional entry; server-only)
+
+Canonical server entry: **`@linq.ts/knex/cache-server`** (Node + Knex driver).
+`@linq.ts/knex/cache` is a **deprecated server-only compatibility alias** of
+`cache-server` for the current compatibility window — same exports, kept so the
+previously published path keeps working. It must never be imported by browser
+clients, and it intentionally does not export the fetch client.
+
+```ts
+// Server (Node): tracking setup + synchronization server
+import { setupCacheTracking, KnexCacheServer } from '@linq.ts/knex/cache-server'
+// or the deprecated alias: '@linq.ts/knex/cache'
+
+// Browser client: generic injected-fetch transport from core — no Knex import
+import { createFetchCacheTransport } from '@linq.ts/core/cache-http'
+const transport = createFetchCacheTransport('https://sync.example/api')
+```
 
 `setupCacheTracking(knex, descriptor)` (SQLite + PostgreSQL, idempotent)
 validates stable primary keys (composite supported), discovers or accepts
@@ -142,7 +158,12 @@ bootstrap/incremental/paginated pulls, whole-batch conditional push (one
 conflict refuses everything), desired-state no-ops, `creationRequestId` retry
 recognition with fingerprint checks, and FK-ordered temp-ID remapping.
 `maintain(...)` reclaims tombstones/receipts and expires older cursors (call it
-from your scheduler). `createCacheHttpHandlers(server)` mounts the transport
-behind framework-neutral handlers and `createFetchCacheTransport(url)` is the
-injected-fetch client; hosts own authentication/routing and supply
-`authGeneration` so cursors are scoped to the authorized namespace.
+from your scheduler).
+`createCacheHttpHandlers(server)` (from `cache-server`, re-exported from
+`@linq.ts/core/cache-http-server`) mounts the transport behind
+framework-neutral handlers; hosts own authentication/routing and supply
+`authGeneration` so cursors are scoped to the authorized namespace. The browser
+client stays in `@linq.ts/core/cache-http` so Knex/driver/server code never
+enters a browser bundle. Installing this package still requires its declared
+dependencies (`knex`, `@linq.ts/core`) — entry separation governs runtime/
+bundle graphs, not package installation.

@@ -1,7 +1,34 @@
+import { createFetchCacheTransport } from '@linq.ts/core/cache-http'
 import type { CacheSyncStoreDescriptor } from '@linq.ts/core/cache-sync'
 import { expect } from 'chai'
 import knex, { type Knex } from 'knex'
-import { describeCacheStore, KnexCacheServer, setupCacheTracking } from '../src/cache-entry'
+import { describeCacheStore, KnexCacheServer, setupCacheTracking } from '../src/cache-server-entry'
+
+describe('knex cache entrypoints (2.1): canonical cache-server + fetch client', () => {
+	it('published API is available from canonical ./cache-server and deprecated ./cache alias', async () => {
+		const canonical = await import('../src/cache-server-entry')
+		const alias = await import('../src/cache-entry')
+		for (const name of [
+			'setupCacheTracking',
+			'KnexCacheServer',
+			'createKnexCacheServer',
+			'describeCacheStore',
+			'createCacheHttpHandlers',
+			'handleCacheHttpRequest',
+		] as const) {
+			expect(typeof (canonical as Record<string, unknown>)[name], `cache-server ${name}`).to.equal(
+				'function'
+			)
+			expect((alias as Record<string, unknown>)[name], `./cache alias ${name}`).to.equal(
+				(canonical as Record<string, unknown>)[name]
+			)
+		}
+		// The fetch client lives in core, never in the server-only Knex entries.
+		expect('createFetchCacheTransport' in canonical).to.equal(false)
+		expect('createFetchCacheTransport' in alias).to.equal(false)
+		expect(typeof createFetchCacheTransport).to.equal('function')
+	})
+})
 
 interface Parent {
 	id: number

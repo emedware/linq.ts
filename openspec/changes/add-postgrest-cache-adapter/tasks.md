@@ -37,3 +37,7 @@
 
 - Writable LINQ roots remain the independent `add-postgrest-writable-provider` change; this adapter must not depend on it (only on the read-provider package transport).
 - Archive after project review requirements are satisfied.
+
+## Entry-point conformance (add-provider-entrypoint-separation)
+
+- [ ] Verify against the landed shared layout: `@linq.ts/core/cache-sync` (protocol), `@linq.ts/core/cache-http` (browser fetch client), `@linq.ts/core/cache-http-server` (server handlers); provider `cache` = browser client where applicable, `cache-server` = server/setup — no mixed barrels, packed boundary checks per the shared change.

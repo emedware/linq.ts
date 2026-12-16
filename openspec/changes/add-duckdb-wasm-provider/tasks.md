@@ -31,3 +31,7 @@
 - [ ] 4.2 Run the project test suite, typecheck, workspace build, and import/publish checks; confirm no DuckDB dependency enters core/default memory or changes existing Knex behavior.
 - [ ] 4.3 Run npx biome check . and build updated apps/docs-site with provider navigation and browser setup guidance; report unrelated baseline failures separately.
 - [ ] 4.4 Run openspec validate add-duckdb-wasm-provider --strict and review every requirement against implementation/test evidence before marking tasks complete.
+
+## Entry-point conformance (add-provider-entrypoint-separation)
+
+- [ ] Verify against the landed shared layout: `@linq.ts/core/cache-sync` (protocol), `@linq.ts/core/cache-http` (browser fetch client), `@linq.ts/core/cache-http-server` (server handlers); provider `cache` = browser client where applicable, `cache-server` = server/setup — no mixed barrels, packed boundary checks per the shared change.

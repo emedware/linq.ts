@@ -1,9 +1,10 @@
 import './setup'
+import { createFetchCacheTransport } from '@linq.ts/core/cache-http'
+import { createCacheHttpHandlers } from '@linq.ts/core/cache-http-server'
 import type { CacheSyncStoreDescriptor } from '@linq.ts/core/cache-sync'
 import { expect } from 'chai'
 import knex, { type Knex } from 'knex'
-import { setupCacheTracking } from '../../knex/src/cache-entry'
-import { KnexCacheServer } from '../../knex/src/cache-server'
+import { KnexCacheServer, setupCacheTracking } from '../../knex/src/cache-server-entry'
 import { BrowserCachedStore, cachedDbConfig } from '../src/cache-entry'
 import { freshDb } from './helpers'
 
@@ -213,5 +214,64 @@ describe('browser cached store review regressions', () => {
 		const pend = await cache.pendingChanges()
 		expect(pend.find((p) => p.key === 1)?.row?.name).to.equal('v2-newer')
 		await db.destroy()
+	})
+
+	describe('browser client via core/cache-http without a Knex import in the client graph (2.2)', () => {
+		it('generic fetch transport works with the cached store over real HTTP handlers', async () => {
+			const db = knex({
+				client: 'sqlite3',
+				connection: { filename: ':memory:' },
+				useNullAsDefault: true,
+			})
+			await db.schema.createTable('parents', (t: Knex.TableBuilder) => {
+				t.increments('id')
+				t.string('name')
+			})
+			await db('parents').insert([{ name: 'P1' }])
+			await setupCacheTracking(db, descriptor)
+			const serverHandlers = createCacheHttpHandlers(new KnexCacheServer(db, descriptor))
+			// Client side below imports only core/cache-http + the local store;
+			// the loopback fetch stands in for the browser network.
+			const transport = createFetchCacheTransport('https://sync.example/api', {
+				fetch: (async (url: string | URL | Request, init?: RequestInit) =>
+					serverHandlers.fetch(
+						new Request(url, { method: init?.method, headers: init?.headers, body: init?.body })
+					)) as typeof fetch,
+			})
+			const cache = new BrowserCachedStore(cachedDbConfig(freshDb()), descriptor, {
+				pov: 'alice',
+				transport,
+			})
+			expect((await cache.pull()).status).to.equal('applied')
+			expect((await cache.from<Parent>('parents').toArray()).map((r) => r.name)).to.deep.equal([
+				'P1',
+			])
+			await cache.from<Parent>('parents').insert([{ id: 0, name: 'remote-offline' }])
+			expect((await cache.push()).status).to.equal('accepted')
+			expect(
+				Number(
+					((await db('parents').where('name', 'remote-offline').count()) as any)[0]['count(*)']
+				)
+			).to.equal(1)
+			await db.destroy()
+		})
+		it('idb/cache source imports no remote provider implementation', async () => {
+			const { readFileSync } = await import('node:fs')
+			const { dirname, join } = await import('node:path')
+			const { fileURLToPath } = await import('node:url')
+			const src = join(dirname(fileURLToPath(import.meta.url)), '..', 'src')
+			for (const file of ['cache-entry.ts', 'cache-store.ts', 'shared.ts']) {
+				let code = ''
+				try {
+					code = readFileSync(join(src, file), 'utf8')
+				} catch {
+					continue
+				}
+				expect(code, `${file} must not import knex`).to.not.match(/from\s+['"][^'"]*knex/)
+				expect(code, `${file} must not import mongodb`).to.not.match(/from\s+['"][^'"]*mongodb/)
+				expect(code, `${file} must not import cache-server`).to.not.match(/cache-server/)
+				expect(code, `${file} must not import google-sheets`).to.not.match(/google-sheets/)
+			}
+		})
 	})
 })

@@ -11,6 +11,16 @@
  * Template model: the lq pane holds a body (no backticks/tag). `${...}`
  * positions stay user-typed; bare value identifiers surface as eval-scope
  * errors with a "declare in scope" hint.
+ *
+ * Compiled chains reference the `__emit` namespace (`__emit.from(...)`,
+ * `__emit.constructLqEmitWrite(...)`): the build plugin splices
+ * `import * as __lqEmit from '<emit module>'; const __emit = __lqEmit;`
+ * into the host file (`plugin.ts`), but the playground calls `compileBody`
+ * directly, so `evalChain` must bind `__emit` itself — mirroring the
+ * compile tests (`new Function('__emit', ...)`). The namespace is
+ * flavor-aware: SQL scope gets the async emit helpers re-rooted on the
+ * playground `from` (idempotent pass-through for queryables); rows scope
+ * gets the same playground `from`.
  */
 import type { IterableRoot, Queryable } from '@linq.ts/core'
 
@@ -40,6 +50,8 @@ export interface PlaygroundModules {
 	) => unknown
 	describePlan: (plan: unknown) => string
 	compileBody: (body: string, options?: any) => string
+	/** Write-side emit helpers (`@linq.ts/lq/emit`); read emissions only need `from`. */
+	emit?: Record<string, unknown>
 	splitFromFragment: (fragment: string) => { rangeVar: string; source: string } | null
 	LqSyntaxError: new (
 		...args: never[]
@@ -60,6 +72,7 @@ export async function loadPlaygroundModules(): Promise<PlaygroundModules> {
 		{ compileBody, splitFromFragment, parseLqBody },
 		{ LqSyntaxError },
 		{ from },
+		emitModule,
 		{ parsePredicate },
 		{ KnexStore },
 		{ extractKeyRange, describePlan },
@@ -73,6 +86,7 @@ export async function loadPlaygroundModules(): Promise<PlaygroundModules> {
 		import('@linq.ts/lq/plugin'),
 		import('@linq.ts/lq'),
 		import('@linq.ts/core'),
+		import('@linq.ts/lq/emit'),
 		import('@linq.ts/core/provide'),
 		import('@linq.ts/knex'),
 		import('@linq.ts/idb'),
@@ -98,6 +112,7 @@ export async function loadPlaygroundModules(): Promise<PlaygroundModules> {
 		extractKeyRange: extractKeyRange as PlaygroundModules['extractKeyRange'],
 		describePlan: describePlan as PlaygroundModules['describePlan'],
 		compileBody,
+		emit: emitModule as Record<string, unknown>,
 		splitFromFragment,
 		LqSyntaxError: LqSyntaxError as PlaygroundModules['LqSyntaxError'],
 		parseLqBody,
@@ -130,15 +145,21 @@ function evalChain(
 	js: string,
 	table: (name: string) => unknown,
 	from: (source: unknown) => unknown,
+	emit: Record<string, unknown>,
 	scopeNames: string[],
 	scopeValues: unknown[]
 ): unknown {
 	const expr = sanitizeJsExpression(js)
-	const factory = new Function('table', 'from', ...scopeNames, `return (${expr});`) as (
+	// `__emit` before user scope names so a sample/user binding can never
+	// shadow the compiler namespace. Duplicate `Function` params would be
+	// a SyntaxError in strict mode, so filter any user `__emit` binding.
+	const userNames = scopeNames.filter((n) => n !== '__emit')
+	const userValues = userNames.map((n) => scopeValues[scopeNames.indexOf(n)])
+	const factory = new Function('table', 'from', '__emit', ...userNames, `return (${expr});`) as (
 		...args: unknown[]
 	) => unknown
 	try {
-		return factory(table, from, ...scopeValues)
+		return factory(table, from, emit, ...userValues)
 	} catch (e) {
 		const message = (e as Error).message ?? String(e)
 		if (/is not defined/.test(message)) {
@@ -149,6 +170,22 @@ function evalChain(
 		}
 		throw { message }
 	}
+}
+
+/**
+ * The `__emit` namespace bound in `evalChain`. Reads only call
+ * `__emit.from(...)`; writes call `__emit.constructLqEmitWrite` /
+ * `wrapLqWriteTarget` / `assertLq*` / `readLqEmit*Source`. `from` is the
+ * playground `from` (idempotent pass-through for queryables), so
+ * `__emit.from(knexStore.from('users'))` stays a knex queryable and
+ * `__emit.from([...rows])` a mem queryable — exactly what the compiled
+ * tests do with `{ ...lqEmitRead, from }`.
+ */
+function makeEmitNamespace(
+	mods: PlaygroundModules,
+	playgroundFrom: (source: unknown) => unknown
+): Record<string, unknown> {
+	return { ...(mods.emit ?? {}), from: playgroundFrom }
 }
 
 /** Playground `from`: pass Queryables through, else delegate to memory `from`. */
@@ -321,7 +358,11 @@ function findWhereArgs(js: string): string[] {
  * recognize). Display is the raw chain, formatted.
  */
 function displayChain(js: string): string {
-	return js
+	// `compileBody` emits `__emit.from(...)` (plugin injects the namespace);
+	// the JS pane teaches the fluent `from(...)` chain, and `JS → SQL`
+	// re-evaluates with `from` bound — so normalize for display only.
+	// Evaluation always uses the raw compiled chain.
+	return js.replace(/\b__emit\.from\b/g, 'from')
 }
 
 /** Run the lq → JS+SQL+Rows+plan pipeline. */
@@ -355,8 +396,9 @@ export async function runLq(
 		throw { message: 'Unknown source — use ${users} or ${departments}.' }
 	}
 	const playgroundFrom = makePlaygroundFrom(mods)
-	const sqlQueryable = evalChain(js, dummyTable, playgroundFrom, sqlNames, sqlValues)
-	const rowsQueryable = evalChain(js, dummyTable, playgroundFrom, rowsNames, rowsValues)
+	const emitNs = makeEmitNamespace(mods, playgroundFrom)
+	const sqlQueryable = evalChain(js, dummyTable, playgroundFrom, emitNs, sqlNames, sqlValues)
+	const rowsQueryable = evalChain(js, dummyTable, playgroundFrom, emitNs, rowsNames, rowsValues)
 	let sql = ''
 	let bindings: unknown[] = []
 	try {
@@ -410,8 +452,9 @@ export async function runJs(
 		throw { message: 'Unknown source — use ${users} or ${departments}.' }
 	}
 	const playgroundFrom = makePlaygroundFrom(mods)
-	const sqlQueryable = evalChain(js, dummyTable, playgroundFrom, sqlNames, sqlValues)
-	const rowsQueryable = evalChain(js, dummyTable, playgroundFrom, rowsNames, rowsValues)
+	const emitNs = makeEmitNamespace(mods, playgroundFrom)
+	const sqlQueryable = evalChain(js, dummyTable, playgroundFrom, emitNs, sqlNames, sqlValues)
+	const rowsQueryable = evalChain(js, dummyTable, playgroundFrom, emitNs, rowsNames, rowsValues)
 	let sql = ''
 	let bindings: unknown[] = []
 	try {

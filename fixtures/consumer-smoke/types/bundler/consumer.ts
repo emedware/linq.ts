@@ -56,3 +56,9 @@ export async function sqlConsumer(): Promise<string[]> {
 		await db.destroy()
 	}
 }
+
+// Provider-entrypoint separation: browser sync client types must resolve
+// without server-only declarations (no skipLibCheck in this tsconfig).
+import { createFetchCacheTransport } from '@linq.ts/core/cache-http'
+import type { CacheSyncTransport } from '@linq.ts/core/cache-sync'
+export const syncClient: CacheSyncTransport = createFetchCacheTransport('https://sync.example/api')

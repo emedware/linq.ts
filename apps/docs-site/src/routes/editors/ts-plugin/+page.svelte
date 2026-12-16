@@ -19,7 +19,7 @@ import { codeHtml } from '#lib/snippets.gen.js'
 	Bidirectional property rename works from LQ members and TypeScript declarations/uses: native locations first, then
 	symbol-matched LQ references (direct members, receiver shorthand, typed write target keys) across the current project,
 	with read aliases preserved, unrelated identities excluded, and conservative declines instead of partial edits.
-	No playground UI or worker wiring ships here: the browser-compatible <code>@linq.ts/lq-editors/analysis</code> entry exposes the same scope/type analysis for future playground consumers (schema adapter, no compiler), but playground UI and worker transport remain future work. No new query syntax, no arbitrary JavaScript type inference, no universal refactoring.
+	<b>How it loads:</b> `@linq.ts/lq-editors` is private and never published to npm — it ships inside the <a class="link" href="/editors/vscode">VS Code extension</a> (<code>emedware.vscode-lq</code>), whose manifest registers it via <code>typescriptServerPlugins</code>. For the default <code>lq</code> tag no tsconfig entry is needed; the entry below only pins a custom tag per repo — and it only works when the plugin module is actually resolvable (extension-bundled or locally installed), never by <code>npm install</code> alone. The browser-compatible <code>@linq.ts/lq-editors/analysis</code> entry exposes the same host-neutral scope/type analysis (schema adapter, no compiler) for playground consumers, but no playground UI uses it yet — it is <b>not</b> wired into the in-browser <a class="link" href="/playground">playground</a>, and no worker transport ships. No new query syntax, no arbitrary JavaScript type inference, no universal refactoring.
 </p>
 
 <Code snippet={codeHtml['editors-tsplugin']} />

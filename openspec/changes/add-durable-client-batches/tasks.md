@@ -29,3 +29,7 @@
 
 - [ ] 5.1 Run build/typecheck, focused journal/cache/Knex tests, shared regressions, packed ESM/CJS/types checks, and native browser fixtures. Record live PostgreSQL availability separately and verify all crash scenarios.
 - [ ] 5.2 Run non-mutating Biome check, pnpm check, docs-site checks/build, and openspec validate add-durable-client-batches --strict. Verify all modified plans and order.md are coherent and apps/docs-site documents every new API and recovery boundary.
+
+## Entry-point conformance (add-provider-entrypoint-separation)
+
+- [ ] Verify against the landed shared layout: `@linq.ts/core/cache-sync` (protocol), `@linq.ts/core/cache-http` (browser fetch client), `@linq.ts/core/cache-http-server` (server handlers); provider `cache` = browser client where applicable, `cache-server` = server/setup — no mixed barrels, packed boundary checks per the shared change.

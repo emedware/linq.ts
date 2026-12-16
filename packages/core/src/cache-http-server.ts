@@ -1,13 +1,15 @@
-import type {
-	CacheSyncPullRequest,
-	CacheSyncPushRequest,
-	CacheSyncTransport,
-} from '@linq.ts/core/cache-sync'
+// `@linq.ts/core/cache-http-server` — framework-neutral HTTP server
+// handlers over a `CacheSyncTransport`. Server entry: hosts mount these
+// behind their own routing/authentication; browser clients must import
+// `@linq.ts/core/cache-http` instead so this graph (and any server
+// implementation behind it) stays out of browser bundles.
+
+import type { CacheSyncTransport } from './cache-sync'
 import {
 	CacheSyncResetError,
 	validateCacheSyncPullResult,
 	validateCacheSyncPushResult,
-} from '@linq.ts/core/cache-sync'
+} from './cache-sync'
 
 export interface CacheHttpRequest {
 	method: string
@@ -111,51 +113,4 @@ export async function handleCacheHttpRequest(
 	req: CacheHttpRequest
 ): Promise<CacheHttpResponse> {
 	return createCacheHttpHandlers(transport).handle(req)
-}
-/** Injected-fetch client transport (browser or Node fetch). */
-export function createFetchCacheTransport(
-	baseUrl: string,
-	init?: { fetch?: typeof fetch; headers?: Record<string, string> }
-): CacheSyncTransport {
-	const doFetch = init?.fetch ?? globalThis.fetch
-	if (typeof doFetch !== 'function')
-		throw new Error('cache-sync fetch client requires a fetch implementation.')
-	const base = baseUrl.replace(/\/$/, '')
-	const call = async (path: string, payload: unknown): Promise<unknown> => {
-		const res = await doFetch(`${base}${path}`, {
-			method: path === '/describe' ? 'GET' : 'POST',
-			headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
-			body: path === '/describe' ? undefined : JSON.stringify(payload),
-		})
-		const text = await res.text()
-		let parsed: unknown
-		try {
-			parsed = text ? JSON.parse(text) : undefined
-		} catch {
-			parsed = text
-		}
-		if (!res.ok) {
-			const msg = (parsed as { message?: string })?.message ?? `cache-sync HTTP ${res.status}`
-			const code = (parsed as { code?: string })?.code
-			if (code === 'CACHE_SYNC_RESET' || (parsed as { error?: string })?.error === 'reset-required')
-				throw new CacheSyncResetError(msg)
-			throw new Error(msg)
-		}
-		return parsed
-	}
-	return {
-		async describe(storeId: string) {
-			return (await call(`/describe?storeId=${encodeURIComponent(storeId)}`, undefined)) as never
-		},
-		async pull(req: CacheSyncPullRequest) {
-			const r = await call('/pull', req)
-			validateCacheSyncPullResult(r)
-			return r
-		},
-		async push(req: CacheSyncPushRequest) {
-			const r = await call('/push', req)
-			validateCacheSyncPushResult(r)
-			return r
-		},
-	}
 }

@@ -1226,7 +1226,11 @@ npm install @linq.ts/lq`,
 	},
 	'editors-tsplugin': {
 		lang: 'json',
-		code: `{
+		code: `// Optional: pin a custom tag per repo. The VS Code extension
+// (emedware.vscode-lq) loads the plugin in-process — for the default
+// "lq" tag no tsconfig entry is needed. An explicit tagName here
+// still takes precedence over the VSCode lq.tagName setting.
+{
 	"compilerOptions": {
 		"plugins": [{ "name": "lq-editors", "tagName": "lq" }]
 	}
@@ -1308,7 +1312,7 @@ await provider.executeReturning(users, {
 	'cache-sync': {
 		lang: 'ts',
 		code: `// Server (SQLite or PostgreSQL): install tracking once — idempotent, no business columns change
-import { setupCacheTracking, KnexCacheServer } from '@linq.ts/knex/cache'
+import { setupCacheTracking, KnexCacheServer } from '@linq.ts/knex/cache-server'
 import type { CacheSyncStoreDescriptor } from '@linq.ts/core/cache-sync'
 
 const descriptor: CacheSyncStoreDescriptor = {
@@ -1326,7 +1330,7 @@ import { BrowserCachedStore, cachedDbConfig } from '@linq.ts/idb/cache'
 
 const cache = new BrowserCachedStore(cachedDbConfig('app-cache'), descriptor, {
 	pov: 'alice', // UI-selected POV; server auth supplies authority
-	transport: server, // or createFetchCacheTransport(url) from '@linq.ts/knex/cache'
+	transport: server, // or createFetchCacheTransport(url) from '@linq.ts/core/cache-http' (browser client — no Knex import)
 })
 await cache.pull()
 await cache.from<User>('parents').insert([{ id: 0, name: 'offline' }]) // negative temp id assigned

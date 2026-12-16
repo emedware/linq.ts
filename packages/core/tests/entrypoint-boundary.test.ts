@@ -1,0 +1,176 @@
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join, sep } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { expect } from 'chai'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const root = join(here, '..')
+const repo = join(root, '..', '..')
+
+/**
+ * Source-level bundle boundary (tasks 3.2): bundle real uses of each
+ * entrypoint with browser platform settings (esbuild metafile, no
+ * tree-shaking assumptions — a re-exported helper must fail even if
+ * unused) and assert the module graph. The packed-consumer gate
+ * (`fixtures/consumer-smoke/checks/check-boundary.mjs`) is the canonical
+ * packed mirror; this test catches leaks in `pnpm test` without packing.
+ *
+ * esbuild is a declared devDependency of @linq.ts/core. A failed resolve
+ * THROWS (test fails) — this gate must never silently pass without running.
+ */
+const coreRequire = createRequire(join(root, 'package.json'))
+let esbuildPath: string
+try {
+	// Resolve through core's OWN node_modules only: tsx's resolver otherwise
+	// traverses pnpm's virtual store and finds transitive esbuild copies,
+	// masking a missing declared install. A missing declared dependency
+	// must fail this gate, never silently skip.
+	const declaredDir = join(root, 'node_modules', 'esbuild')
+	if (!existsSync(join(declaredDir, 'package.json')))
+		throw new Error('declared esbuild not installed under @linq.ts/core/node_modules')
+	esbuildPath = coreRequire.resolve('esbuild', { paths: [root] })
+	// pnpm installs via a symlink into the virtual store; compare realpaths.
+	const realDeclared = realpathSync(declaredDir)
+	if (!realpathSync(esbuildPath).startsWith(realDeclared + sep) && esbuildPath !== realDeclared)
+		throw new Error(`esbuild resolved outside @linq.ts/core/node_modules: ${esbuildPath}`)
+} catch (e) {
+	throw new Error(
+		`entrypoint-boundary: cannot resolve declared devDependency "esbuild" from @linq.ts/core (${(e as Error).message}) — run \`pnpm install\`. This boundary gate must not skip.`
+	)
+}
+
+async function bundleInputs(entrySource: string): Promise<string[]> {
+	const esbuild = (await import(pathToFileURL(esbuildPath).href)) as {
+		build: (
+			opts: Record<string, unknown>
+		) => Promise<{ metafile: { inputs: Record<string, unknown> } }>
+	}
+	const dir = mkdtempSync(join(tmpdir(), 'linq-boundary-'))
+	try {
+		const entry = join(dir, 'entry.ts')
+		writeFileSync(entry, entrySource)
+		// Empty nearest tsconfig + tsconfigRaw with no paths: inherited
+		// workspace tsconfig mappings must not influence resolution.
+		writeFileSync(join(dir, 'tsconfig.json'), '{ "compilerOptions": {} }\n')
+		const result = await esbuild.build({
+			entryPoints: [entry],
+			bundle: true,
+			format: 'esm',
+			platform: 'browser',
+			metafile: true,
+			absWorkingDir: dir,
+			outfile: join(dir, 'bundle.mjs'),
+			tsconfigRaw: { compilerOptions: { paths: {} } },
+			alias: {
+				'@linq.ts/core/cache-http': join(root, 'src/cache-http.ts'),
+				'@linq.ts/core/cache-http-server': join(root, 'src/cache-http-server.ts'),
+				'@linq.ts/core/cache-sync': join(root, 'src/cache-sync.ts'),
+				'@linq.ts/core': join(root, 'src/index.ts'),
+				'@linq.ts/knex/cache-server': join(repo, 'packages/knex/src/cache-server-entry.ts'),
+				'@linq.ts/knex/cache': join(repo, 'packages/knex/src/cache-entry.ts'),
+			},
+		})
+		return Object.keys(result.metafile.inputs)
+	} finally {
+		rmSync(dir, { recursive: true, force: true })
+	}
+}
+
+/** Sync-client allowlist: ONLY cache-http/cache-sync (plus the entry) may appear. */
+const CLIENT_ALLOWED = /(^|[\\/])cache-(http|sync)\.ts$/
+function clientLeaks(inputs: string[], entryMarker = 'entry.ts'): string[] {
+	return inputs.filter((p) => !p.endsWith(entryMarker) && !CLIENT_ALLOWED.test(p))
+}
+
+function hasLeak(inputs: string[]): string | undefined {
+	return inputs.find(
+		(p) =>
+			(/cache-server|cache-setup|cache-http-server|cache-entry/.test(p) && /knex/.test(p)) ||
+			/node_modules[\\/]knex|node_modules[\\/]mongodb|node_modules[\\/]pg[\\/]/.test(p) ||
+			/packages[\\/]knex[\\/]src|packages[\\/]mongodb[\\/]src|packages[\\/]google-sheets[\\/]src/.test(
+				p
+			)
+	)
+}
+
+describe('provider entrypoint bundle boundary (3.2)', () => {
+	it('sync-client-only graph contains ONLY cache-http/cache-sync (allowlist)', async () => {
+		const inputs = await bundleInputs(`
+			import { createFetchCacheTransport } from '@linq.ts/core/cache-http'
+			const t = createFetchCacheTransport('https://sync.example/api')
+			console.log(typeof t.describe, typeof t.pull, typeof t.push)
+		`)
+		expect(inputs.length, 'graph must be non-empty (gate actually ran)').to.be.greaterThan(0)
+		expect(inputs.join('\n')).to.contain('cache-http')
+		expect(inputs.join('\n')).to.contain('cache-sync')
+		expect(
+			clientLeaks(inputs),
+			`client graph exceeds allowlist (query/compiler/provider/driver leak): ${inputs.join(', ')}`
+		).to.deep.equal([])
+		expect(hasLeak(inputs), `client leak in: ${inputs.join(', ')}`).to.equal(undefined)
+	})
+
+	it('direct-only root graph excludes synchronization modules', async () => {
+		const inputs = await bundleInputs(`
+			import { from } from '@linq.ts/core'
+			console.log(from([1, 2, 3]).toArray())
+		`)
+		expect(inputs.length).to.be.greaterThan(0)
+		const sync = inputs.filter((p) => /cache-sync|cache-http/.test(p))
+		expect(sync, `root leak: ${sync.join(', ')}`).to.deep.equal([])
+	})
+
+	it('negative fixture: a client barrel re-exporting a server helper fails', async () => {
+		const inputs = await bundleInputs(`
+			export { setupCacheTracking } from '@linq.ts/knex/cache-server'
+			import { createFetchCacheTransport } from '@linq.ts/core/cache-http'
+			console.log(createFetchCacheTransport, setupCacheTracking)
+		`)
+		expect(inputs.length).to.be.greaterThan(0)
+		expect(hasLeak(inputs), 'negative fixture must be caught by the boundary check').to.not.equal(
+			undefined
+		)
+		expect(
+			clientLeaks(inputs).length,
+			'server re-export must exceed the client allowlist'
+		).to.be.greaterThan(0)
+	})
+
+	it('negative fixture: a client barrel re-exporting the core query surface fails', async () => {
+		const inputs = await bundleInputs(`
+			export { from } from '@linq.ts/core'
+			import { createFetchCacheTransport } from '@linq.ts/core/cache-http'
+			console.log(createFetchCacheTransport, from)
+		`)
+		expect(inputs.length).to.be.greaterThan(0)
+		expect(
+			clientLeaks(inputs),
+			`query/compiler re-export must exceed the client allowlist: ${inputs.join(', ')}`
+		).to.not.deep.equal([])
+	})
+
+	it('package exports declare canonical entries with ESM/CJS/types', () => {
+		const core = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+			exports: Record<string, Record<string, string>>
+		}
+		for (const sub of ['./cache-sync', './cache-http', './cache-http-server']) {
+			expect(core.exports[sub]?.types, sub).to.match(/\.d\.ts$/)
+			expect(core.exports[sub]?.import, sub).to.match(/\.js$/)
+			expect(core.exports[sub]?.require, sub).to.match(/\.cjs$/)
+		}
+		const knexPkg = JSON.parse(readFileSync(join(repo, 'packages/knex/package.json'), 'utf8')) as {
+			exports: Record<string, Record<string, string>>
+		}
+		expect(knexPkg.exports['./cache-server']?.import).to.match(/cache-server-entry\.js$/)
+		expect(knexPkg.exports['./cache']?.import).to.match(/cache-entry\.js$/)
+	})
+
+	it('default bundle source carries no cache-sync value import', () => {
+		for (const file of ['index.ts', 'provide.ts', 'sync.ts']) {
+			const code = readFileSync(join(root, 'src', file), 'utf8')
+			expect(code, file).to.not.match(/cache-(sync|http)/)
+		}
+	})
+})

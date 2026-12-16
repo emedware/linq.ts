@@ -243,8 +243,11 @@ Limits (by design, all delegate to native TypeScript):
 
 No playground UI or worker transport ships here: the browser-compatible
 `@linq.ts/lq-editors/analysis` entry (see below) exposes the scope/type
-analysis for future playground consumers, but no playground UI or worker
-wiring is included. No universal refactoring: query-local rename covers one
+analysis for future playground consumers, but it is **not** wired into the
+in-browser playground (`apps/docs-site/src/routes/playground`) and no worker
+transport is included. The plugin itself ships inside the VS Code extension
+(`typescriptServerPlugins` contribution), never via an npm `tsconfig` entry
+alone. No universal refactoring: query-local rename covers one
 clause-local binding (continuation resets give reused names distinct
 identities); property rename follows canonical declaration identity and
 declines ambiguous targets rather than guessing. No new query syntax or

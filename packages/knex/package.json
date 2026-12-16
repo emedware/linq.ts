@@ -43,6 +43,11 @@
       "types": "./dist/cache-entry.d.ts",
       "import": "./dist/cache-entry.js",
       "require": "./dist/cache-entry.cjs"
+    },
+    "./cache-server": {
+      "types": "./dist/cache-server-entry.d.ts",
+      "import": "./dist/cache-server-entry.js",
+      "require": "./dist/cache-server-entry.cjs"
     }
   },
   "scripts": {

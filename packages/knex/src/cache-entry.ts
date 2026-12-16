@@ -1,22 +1,10 @@
-// `@linq.ts/knex/cache` — SQL tracking setup + synchronization server.
+// `@linq.ts/knex/cache` — DEPRECATED server-only compatibility alias.
+//
+// Canonical server entry is `@linq.ts/knex/cache-server`; this alias keeps
+// the previously published path working for the current compatibility
+// window. It is server-only by design and must never grow client exports:
+// browser push/pull clients use `createFetchCacheTransport` from
+// `@linq.ts/core/cache-http`. Removal requires a separately approved
+// breaking release.
 
-export type { CacheHttpHandlers, CacheHttpRequest, CacheHttpResponse } from './cache-http'
-export { createCacheHttpHandlers, handleCacheHttpRequest } from './cache-http'
-export type { CacheServerOptions } from './cache-server'
-export { createKnexCacheServer, KnexCacheServer } from './cache-server'
-export type {
-	CacheDialect,
-	CacheSetupOptions,
-	CacheSetupResult,
-	EffectiveCacheSchema,
-} from './cache-setup'
-export {
-	CACHE_CLOCK_TABLE,
-	CACHE_RECEIPT_TABLE,
-	CACHE_STORE_TABLE,
-	cacheDialect,
-	describeCacheStore,
-	inspectCacheSchema,
-	metaTable,
-	setupCacheTracking,
-} from './cache-setup'
+export * from './cache-server-entry'

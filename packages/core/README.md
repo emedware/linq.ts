@@ -259,3 +259,10 @@ Target capability requirements (task 3.3):
 * Optional `@linq.ts/core/cache-sync` entry: serializable store-sync contracts
   (descriptors, opaque cursors, pull/push outcomes, conflicts, retention,
   identity/FK ordering and remapping). Not imported by the default bundle.
+* Optional `@linq.ts/core/cache-http` entry (browser/Node fetch): generic
+  injected-fetch push/pull client (`createFetchCacheTransport`) over the
+  `cache-sync` protocol — no provider, driver, or server modules in its graph.
+* Optional `@linq.ts/core/cache-http-server` entry (server): framework-neutral
+  HTTP handlers (`createCacheHttpHandlers` / `handleCacheHttpRequest`) over any
+  `CacheSyncTransport`. Keep it out of browser bundles; providers re-export it
+  from their canonical `cache-server` entries (e.g. `@linq.ts/knex/cache-server`).

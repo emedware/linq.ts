@@ -120,6 +120,16 @@
       "types": "./dist/cache-sync.d.ts",
       "import": "./dist/cache-sync.js",
       "require": "./dist/cache-sync.cjs"
+    },
+    "./cache-http": {
+      "types": "./dist/cache-http.d.ts",
+      "import": "./dist/cache-http.js",
+      "require": "./dist/cache-http.cjs"
+    },
+    "./cache-http-server": {
+      "types": "./dist/cache-http-server.d.ts",
+      "import": "./dist/cache-http-server.js",
+      "require": "./dist/cache-http-server.cjs"
     }
   },
   "sideEffects": [
@@ -161,6 +171,7 @@
     "@types/mocha": "^10.0.10",
     "@types/node": "^26.6.11",
     "chai": "^6.3.0",
+    "esbuild": "^0.28.2",
     "mocha": "^12.0.3",
     "ts-node": "^10.9.2",
     "tsdown": "^0.23.8",

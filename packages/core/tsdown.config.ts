@@ -22,6 +22,8 @@ export default defineConfig({
 		'src/mem-transaction.ts',
 		'src/join-across-entry.ts',
 		'src/cache-sync.ts',
+		'src/cache-http.ts',
+		'src/cache-http-server.ts',
 	],
 	format: ['esm', 'cjs'],
 	dts: true,

@@ -104,11 +104,20 @@
       "@linq.ts/core/cache-sync": [
         "./packages/core/src/cache-sync"
       ],
+      "@linq.ts/core/cache-http": [
+        "./packages/core/src/cache-http"
+      ],
+      "@linq.ts/core/cache-http-server": [
+        "./packages/core/src/cache-http-server"
+      ],
       "@linq.ts/idb/cache": [
         "./packages/idb/src/cache-entry"
       ],
       "@linq.ts/knex/cache": [
         "./packages/knex/src/cache-entry"
+      ],
+      "@linq.ts/knex/cache-server": [
+        "./packages/knex/src/cache-server-entry"
       ]
     }
   },

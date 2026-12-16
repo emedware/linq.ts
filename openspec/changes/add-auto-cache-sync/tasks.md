@@ -36,3 +36,7 @@
 - Add MongoDB cache server adapter in a later change (pull-only vs writable-provider + replica-set capability decision required).
 - Add MySQL/MariaDB Knex cache dialect in a later change if prioritized.
 - Archive the change after the project's review requirements are satisfied.
+
+## Entry-point conformance (add-provider-entrypoint-separation)
+
+- [ ] Verify against the landed shared layout: `@linq.ts/core/cache-sync` (protocol), `@linq.ts/core/cache-http` (browser fetch client), `@linq.ts/core/cache-http-server` (server handlers); provider `cache` = browser client where applicable, `cache-server` = server/setup — no mixed barrels, packed boundary checks per the shared change.

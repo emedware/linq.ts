@@ -41,3 +41,9 @@ export async function sqlConsumer(): Promise<string[]> {
 		await db.destroy()
 	}
 }
+
+import { createFetchCacheTransport } from '@linq.ts/core/cache-http'
+import type { CacheSyncTransport } from '@linq.ts/core/cache-sync'
+export const syncClientEsm: CacheSyncTransport = createFetchCacheTransport(
+	'https://sync.example/api'
+)

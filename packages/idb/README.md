@@ -88,7 +88,11 @@ remote values in RAM only and block push), `resolve([{ table, key, choice }])`
 rows and ID/FK mappings atomically, clearing only submitted generations), and
 `sync()`. Expired cursors / schema-generation changes trigger a staged full
 re-download preserving pending edits. `localStorage` may remember the POV as a
-preference; IndexedDB is the source of truth. Cross-tab safety uses Web Locks +
+preference; IndexedDB is the source of truth. The browser HTTP client is
+`createFetchCacheTransport` from `@linq.ts/core/cache-http` (injected fetch —
+no remote provider, driver, or server import); `@linq.ts/idb/cache` imports no
+remote provider implementation. Its intentional local dependency is the
+cached-table LINQ execution over IndexedDB itself. Cross-tab safety uses Web Locks +
 BroadcastChannel (configurable via `coordination`). Shared multi-store native
 transactions are also available directly: `runSharedIdbTransaction(config,
 stores, fn)` from `@linq.ts/idb/shared`; the provider's `transaction()` stages

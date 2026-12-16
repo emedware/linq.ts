@@ -6,7 +6,7 @@ import knex from 'knex'
 import '../../../packages/idb/tests/setup'
 import type { CacheSyncStoreDescriptor } from '../../../packages/core/src/cache-sync'
 import { BrowserCachedStore, cachedDbConfig } from '../../../packages/idb/src/cache-entry'
-import { KnexCacheServer, setupCacheTracking } from '../../../packages/knex/src/cache-entry'
+import { KnexCacheServer, setupCacheTracking } from '../../../packages/knex/src/cache-server-entry'
 
 const descriptor: CacheSyncStoreDescriptor = {
 	storeId: 'fam',

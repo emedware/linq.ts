@@ -22,6 +22,8 @@ export {
 } from './cache-store'
 export type { SharedIdbTransaction } from './shared'
 export { IdbScopeError, runSharedIdbTransaction } from './shared'
-// `createFetchCacheTransport` lives in `@linq.ts/knex/cache` (server entry)
-// and is re-exported by the transport example; the browser client accepts any
-// injected `CacheSyncTransport`.
+// The browser HTTP client is `createFetchCacheTransport` from
+// `@linq.ts/core/cache-http` (injected fetch, no remote provider/driver/graph
+// import); this entry accepts any injected `CacheSyncTransport`. Local
+// cached-table LINQ execution is the intentional dependency here — remote
+// provider implementations are never imported.

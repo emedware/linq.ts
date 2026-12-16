@@ -35,3 +35,7 @@
 
 - `add-mongodb-cache-adapter` is independent (driver-level sessions); do not add a dependency from either change to the other.
 - Archive after project review requirements are satisfied.
+
+## Entry-point conformance (add-provider-entrypoint-separation)
+
+- [ ] Verify against the landed shared layout: `@linq.ts/core/cache-sync` (protocol), `@linq.ts/core/cache-http` (browser fetch client), `@linq.ts/core/cache-http-server` (server handlers); provider `cache` = browser client where applicable, `cache-server` = server/setup — no mixed barrels, packed boundary checks per the shared change.

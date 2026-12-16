@@ -44,3 +44,7 @@
 
 - [ ] 6.1 Run build/typecheck, focused Sheets/cache suites, and shared cache regressions. Verify packed optional entries and deployment resources, recording live-environment coverage explicitly.
 - [ ] 6.2 Run non-mutating Biome check, pnpm check, native browser checks, docs-site checks/build, and openspec validate add-sheets-cache-adapter --strict. Verify docs cover every changed API and capability boundary.
+
+## Entry-point conformance (add-provider-entrypoint-separation)
+
+- [ ] Verify against the landed shared layout: `@linq.ts/core/cache-sync` (protocol), `@linq.ts/core/cache-http` (browser fetch client), `@linq.ts/core/cache-http-server` (server handlers); provider `cache` = browser client where applicable, `cache-server` = server/setup — no mixed barrels, packed boundary checks per the shared change.
