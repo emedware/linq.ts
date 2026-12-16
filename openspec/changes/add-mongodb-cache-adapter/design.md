@@ -60,3 +60,9 @@ Additive optional entry `@linq.ts/mongodb/cache-server`; no provider behavior ch
 Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md). MongoDB/cache-server owns driver-backed synchronization, setup, handlers, and maintenance. Browser consumers use core/cache-http. Shared driver/type leaves remain independent of MongoProvider.
 
 Verify packed ESM/CJS loading, declaration isolation, and browser module graphs. Browser client entries exclude remote LINQ implementations, query compilers, drivers, and server setup/assets. Driver-backed server entries may use their driver without depending on direct provider classes. Shared low-level transport code remains reusable. The shared separation change owns common boundary tooling and canonical Knex migration. This change owns its concrete entry implementation and checks.
+
+## Durable submission integration
+
+Use [durable-client-batches](../add-durable-client-batches/specs/durable-client-batches/spec.md) as the recovery contract. Advertise replay capability only on topologies where accepted business writes and request receipts share one multi-document transaction. Retain original terminal outcomes and reject expired replay epochs. Standalone or unsupported deployments remain explicit reconciliation-required.
+
+Freeze submitted operations before dispatch and preserve later edits separately. A deliberate revised operation gets a new ID after the earlier outcome is reconciled. Existing no-blind-retry rules continue to apply to unsupported or uncertain operations, while negotiated replay sends the unchanged journaled request. Expired receipts require explicit reconciliation.

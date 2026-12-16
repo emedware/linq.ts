@@ -31,3 +31,7 @@ None.
 ## Entry-point conformance
 
 This change SHALL conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md), proposed by add-provider-entrypoint-separation. Knex/cache-server owns MySQL tracking and maintenance. Browser consumers use core/cache-http. Knex/cache remains only the documented legacy server alias during its compatibility window.
+
+## Durable execution dependency
+
+Depends on add-durable-client-batches and conforms to [durable-client-batches](../add-durable-client-batches/specs/durable-client-batches/spec.md). Extend the request receipts and replay validity introduced by add-durable-client-batches to MySQL/MariaDB within the existing transactional cache-server boundary. Verify duplicate dispatch and lost-acknowledgement recovery alongside ordinary batch behavior.

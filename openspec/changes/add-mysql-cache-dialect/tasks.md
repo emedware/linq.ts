@@ -1,5 +1,9 @@
 # Tasks
 
+## Durable execution prerequisite
+
+- [ ] 0.2 Integrate [durable-client-batches](../add-durable-client-batches/specs/durable-client-batches/spec.md) after add-durable-client-batches. Extend the request receipts and replay validity introduced by add-durable-client-batches to MySQL/MariaDB within the existing transactional cache-server boundary. Verify duplicate dispatch and lost-acknowledgement recovery alongside ordinary batch behavior. Verify closed-browser recovery, concurrent duplicate dispatch, incompatible ID reuse, receipt expiry, and atomic acknowledgement where applicable. Update docs-site and retain explicit recovery-required outcomes.
+
 ## 0. Entry-point separation
 
 - [ ] 0.1 Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md) and the design import-boundary mapping. Implement this change’s canonical entries, and verify packed ESM/CJS/types, root-versus-sync isolation, browser dependency graphs, and client-only usage without remote provider instances. Update apps/docs-site and README import examples.

@@ -51,3 +51,9 @@ Additive optional entry after `add-postgrest-provider`: hosts run installation S
 Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md). PostgREST/cache owns the fetch RPC client. PostgREST/cache-server owns SQL assets, installation/rendering helpers, and administrative maintenance tooling. Client transport utilities are imported from neutral leaves rather than the direct-provider barrel.
 
 Verify packed ESM/CJS loading, declaration isolation, and browser module graphs. Browser client entries exclude remote LINQ implementations, query compilers, drivers, and server setup/assets. Driver-backed server entries may use their driver without depending on direct provider classes. Shared low-level transport code remains reusable. The shared separation change owns common boundary tooling and canonical Knex migration. This change owns its concrete entry implementation and checks.
+
+## Durable submission integration
+
+Use [durable-client-batches](../add-durable-client-batches/specs/durable-client-batches/spec.md) as the recovery contract. Pass stable batch request IDs and replay tokens through the fetch RPC client. Server RPC commits accepted request receipts with business writes in the same PostgreSQL transaction and replays original results. Keep receipt installation and maintenance in cache-server.
+
+Freeze submitted operations before dispatch and preserve later edits separately. A deliberate revised operation gets a new ID after the earlier outcome is reconciled. Existing no-blind-retry rules continue to apply to unsupported or uncertain operations, while negotiated replay sends the unchanged journaled request. Expired receipts require explicit reconciliation.

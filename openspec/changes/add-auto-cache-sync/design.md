@@ -64,3 +64,9 @@ Additive optional entry only: existing manual `pull/push/sync/resolve` behavior 
 Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md). IDB/cache-auto owns optional automatic synchronization. IDB/cache owns explicit local caching and status. Auto-sync operates through structural lifecycle/status interfaces without importing any remote provider or server barrel.
 
 Verify packed ESM/CJS loading, declaration isolation, and browser module graphs. Browser client entries exclude remote LINQ implementations, query compilers, drivers, and server setup/assets. Driver-backed server entries may use their driver without depending on direct provider classes. Shared low-level transport code remains reusable. The shared separation change owns common boundary tooling and canonical Knex migration. This change owns its concrete entry implementation and checks.
+
+## Durable submission integration
+
+Use [durable-client-batches](../add-durable-client-batches/specs/durable-client-batches/spec.md) as the recovery contract. On startup and leader takeover, recover an existing durable submission before starting a new sync. Retain its exact request ID, payload, and cursor across backoff. Stop automatic execution on replay expiry or reconciliation-required status, and never resolve user conflicts automatically.
+
+Freeze submitted operations before dispatch and preserve later edits separately. A deliberate revised operation gets a new ID after the earlier outcome is reconciled. Existing no-blind-retry rules continue to apply to unsupported or uncertain operations, while negotiated replay sends the unchanged journaled request. Expired receipts require explicit reconciliation.

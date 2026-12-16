@@ -31,3 +31,7 @@ Optional packages/google-sheets cache entry and coordinator server handlers, com
 ## Entry-point conformance
 
 This change SHALL conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md), proposed by add-provider-entrypoint-separation. Google-sheets/cache owns browser push/pull transport. Google-sheets/cache-server owns companion setup, maintenance, trusted handlers, and server assets. It uses coordination client/contracts without importing the coordinated LINQ provider.
+
+## Durable execution dependency
+
+Depends on add-durable-client-batches and conforms to [durable-client-batches](../add-durable-client-batches/specs/durable-client-batches/spec.md). Use the cache journal supplied by add-durable-client-batches. Keep whole-batch terminal receipts alongside per-insert creation receipts, with accepted mutations and receipts in the same Sheets batch. The shared coordinator owns receipt lookup and replay validity, avoiding duplicate receipt authorities.

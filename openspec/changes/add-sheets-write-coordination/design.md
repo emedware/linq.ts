@@ -54,3 +54,9 @@ Google documents atomic batch application and concurrent collaborator changes in
 Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md). Google-sheets/coordination owns browser-capable coordinator client/contracts. Google-sheets/coordinated-provider owns explicit direct-LINQ integration. Google-sheets/coordination-server owns script implementation, setup, trusted handlers, manifest, and deployment assets.
 
 Verify packed ESM/CJS loading, declaration isolation, and browser module graphs. Browser client entries exclude remote LINQ implementations, query compilers, drivers, and server setup/assets. Driver-backed server entries may use their driver without depending on direct provider classes. Shared low-level transport code remains reusable. The shared separation change owns common boundary tooling and canonical Knex migration. This change owns its concrete entry implementation and checks.
+
+## Durable submission integration
+
+Use [durable-client-batches](../add-durable-client-batches/specs/durable-client-batches/spec.md) as the recovery contract. Opted-in durable Sheets operations use a stable batch request ID and durable terminal receipts. Receipt lookup and fingerprint validation run under the coordinator lock. Accepted business writes and receipts share one native Sheets batch. Standalone coordination setup provides a minimal receipt sheet. Multi-call shapes that cannot meet that boundary remain explicit reconciliation-required.
+
+Freeze submitted operations before dispatch and preserve later edits separately. A deliberate revised operation gets a new ID after the earlier outcome is reconciled. Existing no-blind-retry rules continue to apply to unsupported or uncertain operations, while negotiated replay sends the unchanged journaled request. Expired receipts require explicit reconciliation.

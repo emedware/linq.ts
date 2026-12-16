@@ -32,3 +32,7 @@ New optional entry in `packages/mongodb` (`src/cache-*`, `package.json` `./cache
 ## Entry-point conformance
 
 This change SHALL conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md), proposed by add-provider-entrypoint-separation. MongoDB/cache-server owns driver-backed synchronization, setup, handlers, and maintenance. Browser consumers use core/cache-http. Shared driver/type leaves remain independent of MongoProvider.
+
+## Durable execution dependency
+
+Depends on add-durable-client-batches and conforms to [durable-client-batches](../add-durable-client-batches/specs/durable-client-batches/spec.md). Advertise replay capability only on topologies where accepted business writes and request receipts share one multi-document transaction. Retain original terminal outcomes and reject expired replay epochs. Standalone or unsupported deployments remain explicit reconciliation-required.

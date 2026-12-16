@@ -1,5 +1,9 @@
 # Tasks
 
+## Durable execution prerequisite
+
+- [ ] 0.2 Integrate [durable-client-batches](../add-durable-client-batches/specs/durable-client-batches/spec.md) after add-durable-client-batches. Use the cache journal supplied by add-durable-client-batches. Keep whole-batch terminal receipts alongside per-insert creation receipts, with accepted mutations and receipts in the same Sheets batch. The shared coordinator owns receipt lookup and replay validity, avoiding duplicate receipt authorities. Verify closed-browser recovery, concurrent duplicate dispatch, incompatible ID reuse, receipt expiry, and atomic acknowledgement where applicable. Update docs-site and retain explicit recovery-required outcomes.
+
 ## 0. Entry-point separation
 
 - [ ] 0.1 Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md) and the design import-boundary mapping. Implement this change’s canonical entries, and verify packed ESM/CJS/types, root-versus-sync isolation, browser dependency graphs, and client-only usage without remote provider instances. Update apps/docs-site and README import examples.

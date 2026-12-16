@@ -97,3 +97,11 @@ This adapter SHALL conform to the shared provider-entrypoints capability for ind
 #### Scenario: Isolated adapter consumption
 - **WHEN** a consumer imports only the supported client, direct-provider, or server entry
 - **THEN** its dependency graph contains only that role and permitted shared leaves, as defined by [provider-entrypoints](../../../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md).
+
+### Requirement: Durable execution integration
+
+This change SHALL conform to the durable-client-batches recovery contract for journaled requests, replay capability, and uncertain outcomes. It SHALL preserve exact submitted identities and payloads and reject unsafe replay after expiry. Its design SHALL define the applicable server receipt or client recovery integration.
+
+#### Scenario: Interrupted durable operation
+- **WHEN** a browser closes after an operation may have committed but before local acknowledgement
+- **THEN** recovery follows [durable-client-batches](../../../add-durable-client-batches/specs/durable-client-batches/spec.md), preserves later edits, and avoids blind duplicate execution.

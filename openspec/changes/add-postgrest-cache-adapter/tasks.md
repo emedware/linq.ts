@@ -1,5 +1,9 @@
 # Tasks
 
+## Durable execution prerequisite
+
+- [ ] 0.2 Integrate [durable-client-batches](../add-durable-client-batches/specs/durable-client-batches/spec.md) after add-durable-client-batches. Pass stable batch request IDs and replay tokens through the fetch RPC client. Server RPC commits accepted request receipts with business writes in the same PostgreSQL transaction and replays original results. Keep receipt installation and maintenance in cache-server. Verify closed-browser recovery, concurrent duplicate dispatch, incompatible ID reuse, receipt expiry, and atomic acknowledgement where applicable. Update docs-site and retain explicit recovery-required outcomes.
+
 ## 0. Entry-point separation
 
 - [ ] 0.1 Conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md) and the design import-boundary mapping. Implement this change’s canonical entries, and verify packed ESM/CJS/types, root-versus-sync isolation, browser dependency graphs, and client-only usage without remote provider instances. Update apps/docs-site and README import examples.

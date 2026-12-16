@@ -31,3 +31,7 @@ New optional entry in `packages/postgrest` (`src/cache-*`, `./cache` client and 
 ## Entry-point conformance
 
 This change SHALL conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md), proposed by add-provider-entrypoint-separation. PostgREST/cache owns the fetch RPC client. PostgREST/cache-server owns SQL assets, installation/rendering helpers, and administrative maintenance tooling. Client transport utilities are imported from neutral leaves rather than the direct-provider barrel.
+
+## Durable execution dependency
+
+Depends on add-durable-client-batches and conforms to [durable-client-batches](../add-durable-client-batches/specs/durable-client-batches/spec.md). Pass stable batch request IDs and replay tokens through the fetch RPC client. Server RPC commits accepted request receipts with business writes in the same PostgreSQL transaction and replays original results. Keep receipt installation and maintenance in cache-server.

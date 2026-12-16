@@ -30,3 +30,7 @@ Optional packages/google-sheets coordination entry, deployable Apps Script asset
 ## Entry-point conformance
 
 This change SHALL conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md), proposed by add-provider-entrypoint-separation. Google-sheets/coordination owns browser-capable coordinator client/contracts. Google-sheets/coordinated-provider owns explicit direct-LINQ integration. Google-sheets/coordination-server owns script implementation, setup, trusted handlers, manifest, and deployment assets.
+
+## Durable execution dependency
+
+Depends on add-durable-client-batches and conforms to [durable-client-batches](../add-durable-client-batches/specs/durable-client-batches/spec.md). Opted-in durable Sheets operations use a stable batch request ID and durable terminal receipts. Receipt lookup and fingerprint validation run under the coordinator lock. Accepted business writes and receipts share one native Sheets batch. Standalone coordination setup provides a minimal receipt sheet. Multi-call shapes that cannot meet that boundary remain explicit reconciliation-required.

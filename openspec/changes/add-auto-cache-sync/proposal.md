@@ -33,3 +33,7 @@ Optional auto-sync entry in `@linq.ts/idb/cache-auto` with status on `@linq.ts/i
 ## Entry-point conformance
 
 This change SHALL conform to [provider-entrypoints](../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md), proposed by add-provider-entrypoint-separation. IDB/cache-auto owns optional automatic synchronization. IDB/cache owns explicit local caching and status. Auto-sync operates through structural lifecycle/status interfaces without importing any remote provider or server barrel.
+
+## Durable execution dependency
+
+Depends on add-durable-client-batches and conforms to [durable-client-batches](../add-durable-client-batches/specs/durable-client-batches/spec.md). On startup and leader takeover, recover an existing durable submission before starting a new sync. Retain its exact request ID, payload, and cursor across backoff. Stop automatic execution on replay expiry or reconciliation-required status, and never resolve user conflicts automatically.
