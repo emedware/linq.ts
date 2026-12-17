@@ -159,3 +159,51 @@ await provider.table('Users').insert([{ id: 3, name: 'Cy' }])
   endpoint writers. Human edits, formula recalculation, and direct API
   writers outside the endpoint can still race; no isolation is promised
   against them.
+
+## Cache sync (optional, offline browser tables)
+
+Sheets-backed apps can keep offline local LINQ tables (IndexedDB) over
+the coordinated spreadsheet. The server is snapshot-based: durable
+observed state lives in reserved companion sheets, every pull/push
+reconciles a full scan under the coordinator lock, whole-batch
+conflicts refuse everything, and accepted writes + receipts commit in
+one native `batchUpdate`.
+
+```ts
+import { createSheetsCacheTransport } from '@linq.ts/google-sheets/cache'
+import { BrowserCachedStore, cachedDbConfig } from '@linq.ts/idb/cache'
+
+const transport = createSheetsCacheTransport({ transport }) // authenticated endpoint seam
+const cache = new BrowserCachedStore(cachedDbConfig('fam'), descriptor, {
+	pov: 'alice',
+	transport,
+	// Required: the endpoint advertises participating-apps consistency.
+	allowParticipatingAppConsistency: true,
+})
+await cache.pull()
+await cache.from('Parents').insert([{ id: 0, name: 'offline' }]) // negative temp id
+await cache.push() // positive key allocated server-side; FK refs remapped atomically
+```
+
+- `./cache` — browser transport client only (shared cache-sync
+  contracts; no provider/server graph). `./cache-server` — companion
+  setup (`setupSheetsCache`), `SheetsCacheServer`, fixed-operation RPC
+  handler (`createSheetsCacheRpcHandler`), and callable maintenance.
+- **Consistency scope:** the endpoint advertises
+  `consistencyScope: 'participating-apps'` — exclusion covers
+  coordinator writers only. Human edits are discovered on the next
+  scan (current value/deletion), never excluded; the browser opt-in
+  above acknowledges that boundary before pushes are enabled.
+- Human-inserted keys are accounted for by rescanning before
+  allocation; formula columns are observation-only; oversized batches
+  reject before mutation. Schedule `maintainSheetsCache(...)` from
+  host code to reclaim expired snapshots/tombstones/receipts. Tombstone
+  age comes from the server's `retainTombstonesMs` option (the RPC
+  maintenance payload is ignored); age-reclaimed boundaries raise the
+  retained floor so older cursors reset-required instead of missing a
+  deletion.
+- Whole-batch `batchRequestId` replay: the terminal receipt commits in
+  the same native batch as accepted mutations, so a batched push's
+  first accepted response is the recorded planned result (byte-identical
+  to its replay); later post-commit refinements (e.g. formula outcomes)
+  arrive on the next pull from the returned cursor.

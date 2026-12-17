@@ -72,6 +72,17 @@ export async function fetchTableRows(
 	ctx: SourceCtx,
 	table: SheetsTableMeta
 ): Promise<Record<string, unknown>[]> {
+	return (await fetchTableRowsWithGrid(ctx, table)).rows
+}
+
+/**
+ * One grid read per scan: decoded rows PLUS the raw grid (formula/error
+ * positions), so callers that need both never pay a second read.
+ */
+export async function fetchTableRowsWithGrid(
+	ctx: SourceCtx,
+	table: SheetsTableMeta
+): Promise<{ rows: Record<string, unknown>[]; grid: { values: SheetsCell[][] } }> {
 	ctx.diag?.requests.push({ op: 'readGridValues', table: table.tableName })
 	let grid: { values: SheetsCell[][] }
 	try {
@@ -124,7 +135,7 @@ export async function fetchTableRows(
 		}
 		rows.push(row)
 	}
-	return rows
+	return { rows, grid }
 }
 
 export class SheetsQueryable<Entry> implements Queryable<Entry> {

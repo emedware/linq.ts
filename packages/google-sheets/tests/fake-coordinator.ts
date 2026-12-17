@@ -167,6 +167,7 @@ export function createFakeCoordinator(
 		tamperStatus?: boolean
 		receipts?: 'memory' | 'sheets'
 		maxScanRows?: number
+		handlers?: Readonly<Record<string, import('../src/coordination-engine').CoordTrustedHandler>>
 	}
 ) {
 	const lock = new FakeScriptLock()
@@ -191,6 +192,7 @@ export function createFakeCoordinator(
 		syncBatch: batch,
 		lock,
 		allowedSpreadsheetIds: [fake.spreadsheetId],
+		handlers: opts?.handlers,
 		receipts,
 		lockTimeoutMs: opts?.lockTimeoutMs ?? 50,
 		status: {

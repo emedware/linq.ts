@@ -1445,6 +1445,26 @@ import { createAppsScriptCoordinator, createAppsScriptDoPost } from '@linq.ts/go
 const coordinator = createAppsScriptCoordinator({ transport, batch })
 function doPost(e) { return createAppsScriptDoPost(coordinator)(e) }`,
 	},
+	'sheets-cache': {
+		lang: 'ts',
+		code: `// Sheets cache: offline browser tables over a coordinated spreadsheet.
+// Server: setupSheetsCache once, then createSheetsCacheRpcHandler(SheetsCacheServer).
+import { createSheetsCacheTransport } from '@linq.ts/google-sheets/cache'
+import { BrowserCachedStore, cachedDbConfig } from '@linq.ts/idb/cache'
+
+const transport = createSheetsCacheTransport({ transport }) // your authenticated endpoint seam
+const cache = new BrowserCachedStore(cachedDbConfig('fam-cache'), descriptor, {
+\\tpov: 'alice',
+\\ttransport,
+\\t// Required: the endpoint advertises participating-apps consistency.
+\\tallowParticipatingAppConsistency: true,
+})
+await cache.pull()
+await cache.from<Parent>('Parents').insert([{ id: 0, name: 'offline' }]) // negative temp id
+await cache.push() // server allocates a positive key + remaps FK refs in one batch
+// Human edits are discovered on the next scan; schedule host maintenance:
+await maintainSheetsCache(transportSeam, 'fam')`,
+	},
 	'sheets-errors': {
 		lang: 'ts',
 		code: `// blanks -> null; bad cells raise table/column/cell context

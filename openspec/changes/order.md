@@ -1,6 +1,6 @@
 V. add-provider-entrypoint-separation
 V. add-durable-client-batches
-3. add-sheets-write-coordination
+V. add-sheets-write-coordination
 4. add-sheets-cache-adapter
 5. add-auto-cache-sync
 6. add-mongodb-cache-adapter

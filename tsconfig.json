@@ -95,6 +95,12 @@
       "@linq.ts/google-sheets/auth-browser": [
         "./packages/google-sheets/src/auth-browser"
       ],
+      "@linq.ts/google-sheets/cache": [
+        "./packages/google-sheets/src/cache"
+      ],
+      "@linq.ts/google-sheets/cache-server": [
+        "./packages/google-sheets/src/cache-server-entry"
+      ],
       "@linq.ts/*": [
         "./packages/*/src"
       ],

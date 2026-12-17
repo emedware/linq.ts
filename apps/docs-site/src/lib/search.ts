@@ -335,6 +335,13 @@ export function searchDocs(query: string, limit = 8): SearchEntry[] {
 				keywords:
 					'google sheets coordination lock apps script deploy endpoint busy indeterminate receipt replay status human edits concurrent writers',
 			},
+			{
+				href: '/google-sheets/cache',
+				label: 'Sheets cache sync',
+				group: 'Sheets',
+				keywords:
+					'google sheets cache sync offline browser indexeddb snapshot companion sheets participating-apps consistency allowParticipatingAppConsistency maintenance retention tombstones pagination',
+			},
 		]
 	const terms = q.split(/\s+/)
 	const scored = searchIndex

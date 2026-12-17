@@ -51,6 +51,16 @@
 			"types": "./dist/coordination-server.d.ts",
 			"import": "./dist/coordination-server.js",
 			"require": "./dist/coordination-server.cjs"
+		},
+		"./cache": {
+			"types": "./dist/cache.d.ts",
+			"import": "./dist/cache.js",
+			"require": "./dist/cache.cjs"
+		},
+		"./cache-server": {
+			"types": "./dist/cache-server-entry.d.ts",
+			"import": "./dist/cache-server-entry.js",
+			"require": "./dist/cache-server-entry.cjs"
 		}
 	},
 	"sideEffects": false,

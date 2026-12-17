@@ -93,7 +93,13 @@ recovers via endpoint replay without duplicating effects; inspect with
 `durableSubmission()`, recover with `recoverDurable()`, and reconcile
 explicitly with `discardDurableSubmission()` (legacy endpoints without
 replay support surface `reconciliation-required`). Opt out with
-`durable: { enabled: false }`. Expired cursors / schema-generation changes trigger a staged full
+`durable: { enabled: false }`. Endpoints that advertise
+`consistencyScope: 'participating-apps'` (e.g. Google Sheets) require the
+explicit opt-in `allowParticipatingAppConsistency: true` before pushes —
+conflict exclusion then covers participating application writers only, and
+external human edits are observed rather than excluded; without the opt-in
+(or when `describe` cannot confirm the scope) `push()` fails closed.
+Expired cursors / schema-generation changes trigger a staged full
 re-download preserving pending edits. `localStorage` may remember the POV as a
 preference; IndexedDB is the source of truth. The browser HTTP client is
 `createFetchCacheTransport` from `@linq.ts/core/cache-http` (injected fetch —

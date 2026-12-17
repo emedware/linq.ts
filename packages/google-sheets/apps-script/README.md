@@ -42,3 +42,13 @@ Boundaries: human edits and direct API writers outside the endpoint can
 race coordinated writes; the advisory status range (`coordStatusCells`)
 is diagnostics only and never grants lock ownership. See
 `coordination-server` exports and the docs site coordination page.
+
+## Cache adapter (`@linq.ts/google-sheets/cache-server`)
+
+The same deployment host can serve `SheetsCacheServer` behind
+`createSheetsCacheRpcHandler(...)`: run `setupSheetsCache(...)` once
+(provisions the `linq.ts-cache-*` companion sheets and captures the
+initial snapshot), expose only the fixed `describe|pull|push|maintain`
+RPC operations, and schedule `maintain()` from host code. The cache
+server uses the same script-lock authority as the coordinator; see
+`cache-server` exports and the docs site cache page.

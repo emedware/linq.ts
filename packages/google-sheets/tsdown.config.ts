@@ -7,6 +7,8 @@ export default defineConfig({
 		'src/coordination.ts',
 		'src/coordinated-provider.ts',
 		'src/coordination-server.ts',
+		'src/cache.ts',
+		'src/cache-server-entry.ts',
 	],
 	format: ['esm', 'cjs'],
 	dts: true,

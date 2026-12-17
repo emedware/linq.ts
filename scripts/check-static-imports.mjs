@@ -1,5 +1,11 @@
 import { execSync } from 'node:child_process'
-const dirs = ['packages/core/src', 'packages/knex/src', 'packages/lq/src', 'apps/editors/src']
+const dirs = [
+	'packages/core/src',
+	'packages/knex/src',
+	'packages/lq/src',
+	'packages/google-sheets/src',
+	'apps/editors/src',
+]
 const raw = execSync('grep -rnE "import[[:space:]]*\\(" ' + dirs.join(' ') + ' || true', { encoding: 'utf8' })
 const NL = String.fromCharCode(10)
 // Type-position `import('...')` (erased at compile) passes; only

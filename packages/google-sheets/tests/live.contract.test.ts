@@ -1,4 +1,5 @@
 import { expect } from 'chai'
+import { LIVE_CACHE_SCENARIOS } from './live-cache'
 import { LIVE_COORDINATION_SCENARIOS } from './live-coordination'
 import { newRunId } from './live-resources'
 import { createLiveCtx, LIVE_SCENARIOS, setupLiveTable, teardownLiveSheet } from './live-scenarios'
@@ -24,7 +25,11 @@ describe('sheets live contract (opt-in)', () => {
 			'live run without GOOGLE_SHEETS_TEST_SPREADSHEET_ID (preflight should have failed first)'
 		)
 
-	for (const scenario of [...LIVE_SCENARIOS, ...LIVE_COORDINATION_SCENARIOS]) {
+	for (const scenario of [
+		...LIVE_SCENARIOS,
+		...LIVE_COORDINATION_SCENARIOS,
+		...LIVE_CACHE_SCENARIOS,
+	]) {
 		it(`${scenario.stage} (live)`, async function () {
 			this.timeout(300000)
 			// Quota pacing: the Sheets per-user read quota (~60/min) is shared by

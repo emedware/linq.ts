@@ -73,6 +73,11 @@ async function bundleInputs(entrySource: string): Promise<string[]> {
 				'@linq.ts/core': join(root, 'src/index.ts'),
 				'@linq.ts/knex/cache-server': join(repo, 'packages/knex/src/cache-server-entry.ts'),
 				'@linq.ts/knex/cache': join(repo, 'packages/knex/src/cache-entry.ts'),
+				'@linq.ts/google-sheets/cache': join(repo, 'packages/google-sheets/src/cache.ts'),
+				'@linq.ts/google-sheets/cache-server': join(
+					repo,
+					'packages/google-sheets/src/cache-server-entry.ts'
+				),
 			},
 		})
 		return Object.keys(result.metafile.inputs)
@@ -188,6 +193,64 @@ describe('provider entrypoint bundle boundary (3.2)', () => {
 		}
 		expect(knexPkg.exports['./cache-server']?.import).to.match(/cache-server-entry\.js$/)
 		expect(knexPkg.exports['./cache']?.import).to.match(/cache-entry\.js$/)
+	})
+
+	it('google-sheets/cache browser graph contains only cache + cache-sync (no provider/server)', async () => {
+		const inputs = await bundleInputs(`
+			import { createSheetsCacheTransport, maintainSheetsCache } from '@linq.ts/google-sheets/cache'
+			console.log(typeof createSheetsCacheTransport, typeof maintainSheetsCache)
+		`)
+		expect(inputs.length, 'graph must be non-empty (gate actually ran)').to.be.greaterThan(0)
+		expect(inputs.join('\\n')).to.contain('google-sheets')
+		const norm = (p: string) => p.split('\\').join('/')
+		const leaks = inputs.filter(
+			(p) =>
+				!p.endsWith('entry.ts') &&
+				!norm(p).endsWith('google-sheets/src/cache.ts') &&
+				!CLIENT_ALLOWED.test(p)
+		)
+		expect(leaks, `sheets cache client graph leak: ${leaks.join(', ')}`).to.deep.equal([])
+		// hasLeak() flags ANY google-sheets/src path (built for entries that
+		// must not touch google-sheets at all); here only the server/provider
+		// modules are leaks.
+		const serverLeak = inputs.find((p) =>
+			/cache-server|coordination|coordinated-provider|provider\.ts|source\.ts|cud\.ts/.test(p)
+		)
+		expect(serverLeak, `sheets cache server leak in: ${inputs.join(', ')}`).to.equal(undefined)
+	})
+
+	it('google-sheets/cache packed dist (ESM/CJS/types) load; server dist avoids the provider graph', async () => {
+		const gsRoot = join(repo, 'packages/google-sheets')
+		for (const f of [
+			'dist/cache.js',
+			'dist/cache.cjs',
+			'dist/cache.d.ts',
+			'dist/cache-server-entry.js',
+			'dist/cache-server-entry.cjs',
+			'dist/cache-server-entry.d.ts',
+		])
+			expect(existsSync(join(gsRoot, f)), f).to.equal(true)
+		const esm = (await import(pathToFileURL(join(gsRoot, 'dist/cache.js')).href)) as Record<
+			string,
+			unknown
+		>
+		expect(esm).to.have.property('createSheetsCacheTransport')
+		const cjs = coreRequire(join(gsRoot, 'dist/cache.cjs')) as Record<string, unknown>
+		expect(cjs).to.have.property('createSheetsCacheTransport')
+		const serverEsm = (await import(
+			pathToFileURL(join(gsRoot, 'dist/cache-server-entry.js')).href
+		)) as Record<string, unknown>
+		expect(serverEsm).to.have.property('SheetsCacheServer')
+		const serverCjs = coreRequire(join(gsRoot, 'dist/cache-server-entry.cjs')) as Record<
+			string,
+			unknown
+		>
+		expect(serverCjs).to.have.property('SheetsCacheServer')
+		// The packed browser bundle must not reference server/provider modules.
+		const clientBundle = readFileSync(join(gsRoot, 'dist/cache.js'), 'utf8')
+		expect(clientBundle).to.not.contain('cache-server')
+		expect(clientBundle).to.not.contain('coordinated-provider')
+		expect(clientBundle).to.not.contain('AppsScript')
 	})
 
 	it('default bundle source carries no cache-sync value import', () => {

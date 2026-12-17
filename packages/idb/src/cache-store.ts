@@ -69,6 +69,15 @@ export interface CachedStoreOptions {
 		/** Completed journal records older than this are reclaimed after a successful push (default 7 days). */
 		retentionMs?: number
 	}
+	/**
+	 * Explicitly accept an endpoint that advertises
+	 * `consistencyScope: 'participating-apps'` (e.g. Google Sheets): pushes
+	 * then rely on the shared coordinator's exclusion, and human edits
+	 * outside it are observed at scan time instead of being excluded.
+	 * Without this opt-in, `push()` rejects with an actionable capability
+	 * error before dispatch. Pulls are unaffected.
+	 */
+	allowParticipatingAppConsistency?: boolean
 }
 export interface CacheCoordination {
 	withLock<T>(key: string, fn: () => Promise<T>): Promise<T>
@@ -1303,12 +1312,37 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 			// Negotiate replay (additive): only journal a batchRequestId when
 			// the endpoint advertises support; legacy endpoints keep the old shape.
 			let replay: import('@linq.ts/core/cache-sync').CacheSyncDescribeResult['replay']
-			if (this.durableEnabled) {
-				try {
-					replay = (await this.options.transport.describe(this.descriptor.storeId)).replay
-				} catch {
-					replay = undefined
-				}
+			let describeResult: import('@linq.ts/core/cache-sync').CacheSyncDescribeResult | undefined
+			try {
+				describeResult = await this.options.transport.describe(this.descriptor.storeId)
+				replay = describeResult.replay
+			} catch {
+				replay = undefined
+			}
+			// Participating-app consistency (additive): an endpoint whose
+			// guarantees cover only coordinated writers (e.g. Sheets) must be
+			// explicitly accepted before pushes rely on that boundary.
+			// Fail closed: when describe cannot confirm the scope, an
+			// unacknowledged cache must not push (the caller may still
+			// explicitly opt in, which covers unknown-scope endpoints).
+			if (
+				(describeResult?.consistencyScope === 'participating-apps' ||
+					describeResult === undefined) &&
+				this.options.allowParticipatingAppConsistency !== true
+			) {
+				throw new Error(
+					describeResult === undefined
+						? `cache-sync push rejected: could not confirm consistency scope for endpoint '${this.descriptor.storeId}' (describe failed); refusing to push without explicit acceptance. Pass { allowParticipatingAppConsistency: true } to BrowserCachedStore options to accept unknown-scope endpoints.`
+						: `cache-sync push rejected: endpoint '${this.descriptor.storeId}' advertises consistencyScope 'participating-apps' (conflict exclusion covers participating application writers only; human edits outside the coordinator are observed, not excluded). ` +
+								`Pass { allowParticipatingAppConsistency: true } to BrowserCachedStore options to accept this boundary.`
+				)
+			}
+			// Capability gate (additive): an endpoint advertising push:false
+			// refuses pushes before dispatch.
+			if (describeResult?.capabilities?.push === false) {
+				throw new Error(
+					`cache-sync push rejected: endpoint '${this.descriptor.storeId}' advertises capabilities.push=false and cannot accept pushes with whole-batch guarantees.`
+				)
 			}
 			const req: import('@linq.ts/core/cache-sync').CacheSyncPushRequest = {
 				storeId: this.descriptor.storeId,

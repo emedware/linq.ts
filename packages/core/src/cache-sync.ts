@@ -349,6 +349,23 @@ export interface CacheSyncPushRefused {
 export type CacheSyncPushResult<Row extends Record<string, unknown> = Record<string, unknown>> =
 	| CacheSyncPushAccepted<Row>
 	| CacheSyncPushRefused
+/**
+ * Consistency scope advertised by an endpoint (additive).
+ * - `'store'`: the endpoint's guarantees cover the whole store, including
+ *   writers outside the sync protocol (legacy default when omitted).
+ * - `'participating-apps'`: exclusion covers only writers that participate
+ *   in the endpoint's shared coordination authority (e.g. Sheets). External
+ *   human edits are observed at scan time, never excluded. Browser caches
+ *   must explicitly accept this scope (`allowParticipatingAppConsistency`)
+ *   before pushing.
+ */
+export type CacheSyncConsistencyScope = 'store' | 'participating-apps'
+/** Optional capability advertisement (additive; absent = legacy defaults). */
+export interface CacheSyncCapabilities {
+	pull?: boolean
+	push?: boolean
+	pagination?: boolean
+}
 export interface CacheSyncDescribeResult {
 	storeId: string
 	schemaGeneration: string
@@ -358,6 +375,10 @@ export interface CacheSyncDescribeResult {
 	authGeneration: string
 	/** Optional stable-request replay handshake (see `CacheSyncReplayCapability`). */
 	replay?: CacheSyncReplayCapability
+	/** Advertised consistency scope; omitted = `'store'` (legacy contract). */
+	consistencyScope?: CacheSyncConsistencyScope
+	/** Advertised pull/push/pagination capabilities; omitted = legacy defaults (all supported). */
+	capabilities?: CacheSyncCapabilities
 }
 export interface CacheSyncRetentionPolicy {
 	retainOps?: number
