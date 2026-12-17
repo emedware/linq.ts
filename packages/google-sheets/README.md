@@ -75,6 +75,44 @@ const provider = new GoogleSheetsStore({ spreadsheetId, keys: [{ tableName: 'Use
 - Tokens live in memory only (module cache + `clearGoogleAccessToken()` for logout); the library never writes them to `localStorage`/cookies.
 - GIS (`https://accounts.google.com/gsi/client`) lazy-loads on first login; expired tokens surface `AUTH`/`no-retry` (re-click Login for a `prompt: ''` refresh).
 
+## Request scheduling (optional, `./scheduling`)
+
+Quota-aware dispatch with one retry owner per actual request. A scheduler
+instance promises capacity only for its participating requests: other apps
+sharing the same project/principal consume the same Google quota outside
+it (reactive 429 handling stays on).
+
+```ts
+import { createSheetsRequestScheduler } from '@linq.ts/google-sheets/scheduling'
+import { createFetchSheetsTransport } from '@linq.ts/google-sheets/auth-browser'
+
+const scheduler = createSheetsRequestScheduler({
+	quotaKeys: { project: 'my-project', principal: 'service-account' }, // stable, never token-derived
+})
+const transport = createFetchSheetsTransport(getToken, { scheduler })
+```
+
+Defaults (policy headroom, not measured Google quota): 55/min per principal
+and 275/min per project per request class, per-spreadsheet concurrency 1,
+queue 1000, 8 attempts, 1s→32s capped exponential backoff with jitter,
+120s overall deadline. Valid `Retry-After` hints (delta-seconds or HTTP
+date) are lower bounds and may exceed the cap; beyond the deadline the call
+terminates without dispatch. Tokens are acquired at dispatch. Writes retry
+only when definitely uncommitted, or when receipt-protected durable replay
+preserves the exact frozen request (same ID/payload/cursor); lost append
+responses are never blindly repeated. Compatible same-turn reads may share
+one native batch request (`readGridValuesBatch`); independent pushes never
+merge. Observe waits via `onStatus` (`queued`/`retrying`/`dispatched`/
+`settled`, no secrets). Custom transports are opaque: wrap explicitly with
+`scheduleSheetsCall` or disable their internal retry owner.
+
+Server admission: coordinate/cache endpoints reserve a conservative budget
+before the business lock (`admission` + `AppsScriptSheetsAdmissionStore`
+from `coordination-server`/`cache-server`). Synchronous Apps Script handlers
+return `{ outcome: 'quota-deferred', retryAfterMs, quotaScope }` instead of
+sleeping under the lock; browser clients given the same scheduler keep the
+original promise pending and re-send the identical frozen request.
+
 ## Broader boundaries
 
 - ID generation and cross-provider date/time policy are external (see provider-core work outside this change).

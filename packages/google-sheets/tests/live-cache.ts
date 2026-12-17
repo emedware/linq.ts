@@ -6,7 +6,9 @@
 // collection reports a skip and makes zero Google requests. When the
 // cache endpoint URL is not configured, the scenario reports an explicit
 // skip (not a pass) so missing deployment is visible.
+
 import type { LiveIsolatedIds, LiveScenarioCtx, LiveScenarioDef } from './live-scenarios'
+import { liveScheduler } from './live-scenarios'
 
 export const LIVE_CACHE_ENDPOINT_ENV = 'LINQ_SHEETS_CACHE_URL'
 
@@ -36,7 +38,7 @@ async function runCacheRoundTrip(ctx: LiveScenarioCtx, ids: LiveIsolatedIds): Pr
 			return res.json()
 		},
 	}
-	const cacheTransport = createSheetsCacheTransport({ transport })
+	const cacheTransport = createSheetsCacheTransport({ transport, scheduler: liveScheduler() })
 	const desc = await cacheTransport.describe('fam')
 	if (desc.consistencyScope !== 'participating-apps')
 		throw new Error(

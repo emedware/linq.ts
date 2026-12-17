@@ -66,7 +66,30 @@ export function findTable(meta: LiveSpreadsheetMeta, tableName: string): LiveShe
 
 export function createRawClient(getToken: () => Promise<string>): RawClient {
 	let requestCount = 0
+	const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 	async function authed(path: string, init: RequestInit, op: string): Promise<unknown> {
+		// Quota-reactive retry (add-sheets-request-scheduler): the raw live
+		// path shares the provider's per-user quota; a 429/403-rate-limit or
+		// transient 5xx waits (Retry-After lower bound, capped backoff with
+		// jitter) instead of failing the scenario. Reads and idempotent
+		// setup/teardown mutations are safe to retry here — the raw client
+		// is test-only observation/setup, never the provider transport.
+		for (let attempt = 1; ; attempt++) {
+			try {
+				return await authedOnce(path, init, op)
+			} catch (e) {
+				const status = (e as { status?: number })?.status
+				const retryable =
+					status === 429 || status === 500 || status === 502 || status === 503 || status === 504
+				if (!retryable || attempt >= 8) throw e
+				const hint = (e as { retryAfterMs?: number })?.retryAfterMs
+				const backoff = Math.min(1000 * 2 ** (attempt - 1), 32_000)
+				const jittered = backoff + Math.floor(Math.random() * backoff * 0.25)
+				await sleep(hint !== undefined ? Math.max(jittered, hint) : jittered)
+			}
+		}
+	}
+	async function authedOnce(path: string, init: RequestInit, op: string): Promise<unknown> {
 		let token: string
 		try {
 			token = await getToken()
@@ -109,11 +132,22 @@ export function createRawClient(getToken: () => Promise<string>): RawClient {
 		} catch {
 			/* status-only */
 		}
-		throw new Error(
+		const retryAfter =
+			typeof (res.headers as { get?: (n: string) => string | null })?.get === 'function'
+				? res.headers.get('Retry-After')
+				: null
+		const retryAfterSec =
+			retryAfter != null && /^\d+$/.test(retryAfter.trim())
+				? Number(retryAfter.trim()) * 1000
+				: undefined
+		const err = new Error(
 			redactLiveText(
 				`Sheets live ${op} failed: HTTP ${res.status}${detail ? `: ${detail.slice(0, 300)}` : ''}`
 			)
-		)
+		) as Error & { status: number; retryAfterMs?: number }
+		err.status = res.status
+		if (retryAfterSec !== undefined) err.retryAfterMs = retryAfterSec
+		throw err
 	}
 	return {
 		get requestCount() {

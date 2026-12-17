@@ -120,6 +120,7 @@ export interface CoordRequest {
 export type CoordOutcomeKind =
 	| 'ok'
 	| 'busy'
+	| 'quota-deferred'
 	| 'definitely-failed'
 	| 'indeterminate'
 	| 'reconciliation-required'
@@ -142,6 +143,12 @@ export interface CoordResponse {
 	message?: string
 	/** True when the caller may safely retry (quota/backoff). Distinct from lock-busy: busy means lock contention with no mutation; retryable covers quota exhaustion before mutation. */
 	retryable?: boolean
+	/** Bounded quota deferral (definite uncommitted, no business lock held):
+	 * retry after `retryAfterMs` (clamped by the client scheduler). Distinct
+	 * from lock-busy (`busy`) and indeterminate mutation outcomes. */
+	retryAfterMs?: number
+	/** Quota scope that deferred (e.g. `read-quota` / `write-quota`). */
+	quotaScope?: string
 }
 
 /** Durable terminal receipt stored beside the business writes (same native batch). */
@@ -178,6 +185,9 @@ export const SHEETS_COORD_MAX_BATCH_CELLS = 50_000
 /** Contextual coordinator failure distinguishing busy / definite / indeterminate. */
 export class SheetsCoordinationError extends Error {
 	override name = 'SheetsCoordinationError'
+	/** Bounded quota deferral hint (definite uncommitted). */
+	readonly retryAfterMs?: number
+	readonly quotaScope?: string
 	constructor(
 		readonly outcome: Exclude<CoordOutcomeKind, 'ok' | 'receipt'>,
 		message: string,
@@ -188,13 +198,22 @@ export class SheetsCoordinationError extends Error {
 			operation?: string
 		} = {},
 		/** Wire retryability for a non-busy definite failure (quota/backoff). */
-		private retryableFlag = false
+		private retryableFlag = false,
+		extra?: { retryAfterMs?: number; quotaScope?: string }
 	) {
 		super(redactTransportMessage(message))
+		this.retryAfterMs = extra?.retryAfterMs
+		this.quotaScope = extra?.quotaScope
 	}
-	/** Busy timeouts made no mutation and may be retried by the caller; quota/backoff definite failures are also retryable. */
+	/** Busy timeouts made no mutation and may be retried by the caller; quota/backoff definite failures are also retryable. Quota deferral is definite-uncommitted and retryable. */
 	get retryable(): boolean {
-		return this.outcome === 'busy' || this.retryableFlag === true
+		return (
+			this.outcome === 'busy' || this.outcome === 'quota-deferred' || this.retryableFlag === true
+		)
+	}
+	/** True for a definite quota deferral before any mutation. */
+	get quotaDeferred(): boolean {
+		return this.outcome === 'quota-deferred'
 	}
 	/** The remote mutation may have applied; never blindly retry. */
 	get indeterminate(): boolean {
@@ -214,6 +233,27 @@ export interface SheetsCoordinationClientOptions {
 	sessionLabel?: string
 	makeRequestId?: () => string
 	now?: () => number
+	/** Optional endpoint-level scheduler: keeps the caller promise pending
+	 * through bounded server quota deferrals under one deadline/retry
+	 * policy. The endpoint alone accounts for Google API usage. */
+	scheduler?: {
+		schedule<T>(
+			op: () => Promise<T>,
+			ctx: {
+				kind: 'read' | 'write'
+				operation?: string
+				replaySafe?: boolean
+				cost?: number
+				charge?: boolean
+				deadlineMs?: number
+				maxAttempts?: number
+			}
+		): Promise<T>
+	}
+	/** Overall client deadline for deferral retries in ms (default 120000). */
+	deadlineMs?: number
+	/** Max endpoint attempts inside one client call (default 8). */
+	maxEndpointAttempts?: number
 }
 
 function coordUnsupported(message: string): SheetsCoordinationError {
@@ -564,6 +604,24 @@ export class SheetsCoordinationClient {
 	}
 	private async dispatch(request: CoordRequest): Promise<CoordResponse> {
 		validateCoordRequest(request)
+		if (this.opts.scheduler) {
+			const kind = request.operation === 'sheets.receiptQuery' ? 'read' : 'write'
+			// Endpoint RPCs are not Google API calls: charge:false keeps them out
+			// of the browser Sheets ledger and its cooldowns (the endpoint
+			// accounts for its own traffic); deadline/attempt options bound the
+			// whole deferral retry policy.
+			return this.opts.scheduler.schedule(() => this.dispatchOnce(request), {
+				kind,
+				operation: request.operation,
+				replaySafe: true,
+				charge: false,
+				deadlineMs: this.opts.deadlineMs,
+				maxAttempts: this.opts.maxEndpointAttempts,
+			})
+		}
+		return this.dispatchOnce(request)
+	}
+	private async dispatchOnce(request: CoordRequest): Promise<CoordResponse> {
 		let response: CoordResponse
 		try {
 			response = await this.opts.transport.call(request)
@@ -594,6 +652,29 @@ export class SheetsCoordinationClient {
 			case 'ok':
 			case 'receipt':
 				return response
+			case 'quota-deferred':
+				// Definite uncommitted deferral. With a scheduler attached the
+				// error carries the clamped hint so the scheduler owner can
+				// retry the SAME frozen request within the original deadline;
+				// without one it surfaces as a typed retryable failure.
+				throw new SheetsCoordinationError(
+					'quota-deferred',
+					response.message ?? 'Coordinator quota deferred; no mutation was made.',
+					{
+						requestId: request.requestId,
+						spreadsheetId: request.spreadsheetId,
+						table: request.tableName,
+						operation: request.operation,
+					},
+					true,
+					{
+						retryAfterMs:
+							typeof response.retryAfterMs === 'number'
+								? Math.min(Math.max(0, response.retryAfterMs), this.opts.deadlineMs ?? 120_000)
+								: undefined,
+						quotaScope: response.quotaScope,
+					}
+				)
 			case 'busy':
 				throw new SheetsCoordinationError(
 					'busy',

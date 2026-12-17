@@ -5,6 +5,8 @@
 		appendCalls: 0,
 		uncertainAppend: false,
 		forceAuthError: false,
+		quotaFailures: 0,
+		quotaHits: 0,
 		users: [{ id: 1, name: 'Ada', total: 10 }],
 		formulaWrites: 0,
 		formulaCells: true,
@@ -127,6 +129,22 @@
 		if (isGis) return json({})
 		if (state.forceAuthError) return json({ error: { message: 'Invalid Credentials' } }, 401)
 		record('fetch', u)
+		if (state.quotaFailures > 0) {
+			state.quotaFailures--
+			state.quotaHits++
+			return new Response(
+				JSON.stringify({
+					error: {
+						message: 'Quota exceeded for quota metric requests per minute',
+						status: 'RESOURCE_EXHAUSTED',
+					},
+				}),
+				{
+					status: 429,
+					headers: { 'Content-Type': 'application/json', 'Retry-After': '0' },
+				}
+			)
+		}
 		if (u.indexOf('includeGridData=false') >= 0) {
 			return json({
 				sheets: [

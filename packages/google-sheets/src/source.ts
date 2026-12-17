@@ -55,6 +55,7 @@ import type {
 	GoogleSheetsDiagnostics,
 	SheetsCell,
 	SheetsDateCodec,
+	SheetsScheduledTransportMarker,
 	SheetsTableMeta,
 	SheetsTransport,
 } from './types'
@@ -66,6 +67,8 @@ export interface SourceCtx {
 	diag?: GoogleSheetsDiagnostics
 	owner: object
 	dateCodec?: SheetsDateCodec | null
+	/** Optional per-terminal abort signal forwarded to the transport read. */
+	signal?: AbortSignal
 }
 
 export async function fetchTableRows(
@@ -86,10 +89,15 @@ export async function fetchTableRowsWithGrid(
 	ctx.diag?.requests.push({ op: 'readGridValues', table: table.tableName })
 	let grid: { values: SheetsCell[][] }
 	try {
-		grid = await withReadBackoff(
-			() => ctx.transport.readGridValues(ctx.spreadsheetId, table.gridRange),
-			{ isSafeRead: true }
-		)
+		grid = await ((ctx.transport as SheetsTransport & SheetsScheduledTransportMarker)
+			.sheetsScheduled
+			? ctx.transport.readGridValues(ctx.spreadsheetId, table.gridRange, ctx.signal)
+			: withReadBackoff(
+					() => ctx.transport.readGridValues(ctx.spreadsheetId, table.gridRange, ctx.signal),
+					{
+						isSafeRead: true,
+					}
+				))
 	} catch (e) {
 		throw mapTransportError(e, {
 			spreadsheetId: ctx.spreadsheetId,

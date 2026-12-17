@@ -41,6 +41,26 @@ import { decodeCell } from './decode'
 import type { DiscoveryCache } from './discovery'
 import { resolveTable } from './discovery'
 import { SheetsError } from './errors'
+import type { SheetsAdmissionStore, SheetsCallBudget, SheetsRequestKind } from './scheduling'
+import {
+	chargeSheetsCall,
+	createSheetsCallBudget,
+	tryReserveSheetsAdmission,
+	withSheetsCallAdmission,
+} from './scheduling'
+
+/** Quota admission seam for the coordinator (scheduling task 4.1/4.2).
+ * `tryReserve` is synchronous and short; no quota wait ever holds the
+ * business lock. Abandoned reservations expire conservatively with the
+ * sliding window. */
+export interface SheetsCoordAdmission {
+	tryReserve(req: { kind: SheetsRequestKind; cost: number; spreadsheetId: string }): {
+		ok: boolean
+		retryAfterMs: number
+		scope?: string
+	}
+}
+
 import { keyString, prepareTable as prepareTableImpl, validateKeys, validateRowKeys } from './keys'
 import { fetchTableRows } from './source'
 import type { SheetsCell, SheetsTableMeta, SheetsTransport } from './types'
@@ -157,6 +177,19 @@ export interface SheetsCoordinatorConfig {
 	syncBatch?: CoordSyncBatchTransport
 	now?: () => number
 	makeOperationId?: () => string
+	/** Optional pre-lock quota admission (shared store across invocations).
+	 * Every actual Google call is accounted against reservations; when the
+	 * configured bound is insufficient the operation defers before mutation
+	 * (async: bounded wait outside the lock; sync: structured deferral). */
+	admission?: SheetsCoordAdmission | SheetsAdmissionStore
+	/** Conservative per-operation request budget (preflight + commit +
+	 * receipt + result capture + status). Default 8. */
+	admissionCost?: number
+	/** Effective-principal quota key (host-supplied, non-secret). A script
+	 * running as its owner shares the owner principal across POVs. */
+	admissionPrincipalKey?: string
+	/** Project quota key (host-supplied, non-secret). */
+	admissionProjectKey?: string
 }
 
 /** Operation-scoped receipt lookup + planner sharing ONE receipt-sheet scan. */
@@ -466,6 +499,13 @@ export interface CoordExecutionContext {
 	operationId: string
 	writeStatus(info: CoordStatusInfo): void
 	clearStatus(): void
+	/** Per-operation call budget when admission is configured (task 4.2):
+	 * transport/batch seams charge it per actual Google request. */
+	budget?: SheetsCallBudget
+	transport?: SheetsTransport
+	batch?: CoordBatchTransport
+	syncTransport?: CoordSyncSheetsTransport
+	syncBatch?: CoordSyncBatchTransport
 }
 
 /** In-memory receipt store (tests / single-process deployments). */
@@ -569,11 +609,197 @@ export class SheetsCoordinator {
 	private receiptTtl(): number {
 		return this.cfg.receiptTtlMs ?? SHEETS_RECEIPT_TTL_MS
 	}
-	private async tableMeta(spreadsheetId: string, tableName: string): Promise<SheetsTableMeta> {
+	private admissionStore(): SheetsAdmissionStore | null {
+		const adm = this.cfg.admission
+		if (!adm) return null
+		return (adm as SheetsAdmissionStore).reserve ? (adm as SheetsAdmissionStore) : null
+	}
+	private deferralResponse(
+		request: CoordRequest,
+		r: { retryAfterMs: number; scope?: string }
+	): CoordResponse {
+		return {
+			version: 1,
+			requestId: request.requestId,
+			outcome: 'quota-deferred',
+			message: 'Coordinator quota deferred before mutation; retry after the supplied delay.',
+			retryable: true,
+			retryAfterMs: r.retryAfterMs,
+			quotaScope: r.scope,
+		}
+	}
+	/** Wrap transport/batch seams so every actual Google call charges the
+	 * operation budget inside the critical section (task 4.2). Works for
+	 * plain admission stores and custom `tryReserve` seams alike (the budget
+	 * is validated locally, never by touching the shared ledger under lock). */
+	private wrapSeams(ctx: CoordExecutionContext): void {
+		if (!ctx.budget) return
+		const charge = (kind: SheetsRequestKind) =>
+			chargeSheetsCall(
+				this.admissionStore(),
+				ctx.budget as SheetsCallBudget,
+				this.now(),
+				undefined,
+				kind
+			)
+		ctx.transport = withSheetsCallAdmission(this.cfg.transport, charge)
+		if (this.cfg.syncTransport) {
+			const base = this.cfg.syncTransport
+			const st = Object.create(base) as CoordSyncSheetsTransport
+			const wrapSync = <K extends keyof CoordSyncSheetsTransport>(
+				name: K,
+				kind: SheetsRequestKind
+			) => {
+				const orig = base[name] as (...args: unknown[]) => unknown
+				if (typeof orig !== 'function') return
+				;(st as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => {
+					charge(kind)
+					return orig.apply(base, args)
+				}
+			}
+			for (const name of [
+				'getSpreadsheetMetadataSync',
+				'readGridValuesSync',
+				'readByMetadataSync',
+				'findRowMetadataSync',
+			] as const)
+				wrapSync(name, 'read')
+			for (const name of ['createRowMetadataSync', 'deleteRowMetadataSync'] as const)
+				wrapSync(name, 'write')
+			ctx.syncTransport = st
+		}
+		const origBatch = this.cfg.batch
+		const batch = Object.create(origBatch) as CoordBatchTransport
+		batch.batchUpdate = async (sid: string, reqs: CoordNativeRequest[]) => {
+			charge('write')
+			return origBatch.batchUpdate(sid, reqs)
+		}
+		if (typeof origBatch.readGridValuesBySheetId === 'function') {
+			const origRead = origBatch.readGridValuesBySheetId
+			batch.readGridValuesBySheetId = (...args) => {
+				charge('read')
+				return origRead.apply(origBatch, args)
+			}
+		}
+		if (typeof origBatch.batchUpdateSync === 'function') {
+			const origSync = origBatch.batchUpdateSync
+			batch.batchUpdateSync = (sid: string, reqs: CoordNativeRequest[]) => {
+				charge('write')
+				return origSync.apply(origBatch, [sid, reqs])
+			}
+		}
+		ctx.batch = batch
+		const syncBatchSource: CoordSyncBatchTransport | undefined =
+			this.cfg.syncBatch ??
+			(typeof origBatch.batchUpdateSync === 'function' &&
+			typeof (origBatch as unknown as Partial<CoordSyncBatchTransport>)
+				.readGridValuesBySheetIdSync === 'function'
+				? (origBatch as unknown as CoordSyncBatchTransport)
+				: undefined)
+		if (syncBatchSource) {
+			const sb = Object.create(syncBatchSource) as CoordSyncBatchTransport
+			const origSyncBatch = syncBatchSource.batchUpdateSync
+			sb.batchUpdateSync = (sid: string, reqs: CoordNativeRequest[]) => {
+				charge('write')
+				return origSyncBatch.call(syncBatchSource, sid, reqs)
+			}
+			const origSyncRead = syncBatchSource.readGridValuesBySheetIdSync
+			if (typeof origSyncRead === 'function') {
+				sb.readGridValuesBySheetIdSync = (...args) => {
+					charge('read')
+					return origSyncRead.apply(syncBatchSource, args)
+				}
+			}
+			ctx.syncBatch = sb
+		}
+	}
+	/** Atomic admission: reserve under the ledger lock when the store
+	 * provides one (concurrent invocations serialize; the business lock is
+	 * separate and released again before any wait). Returns null = admitted
+	 * (budget attached to ctx by the caller), or a deferral response. */
+	private reserveLocked(request: CoordRequest): {
+		deferred: CoordResponse | null
+		budget: SheetsCallBudget | null
+	} {
+		const adm = this.cfg.admission
+		if (!adm) return { deferred: null, budget: null }
+		const kind: SheetsRequestKind = request.operation === 'sheets.receiptQuery' ? 'read' : 'write'
+		const cost = this.cfg.admissionCost ?? 8
+		const budget = createSheetsCallBudget({
+			kind,
+			reserved: cost,
+			projectKey: this.cfg.admissionProjectKey,
+			principalKey: this.cfg.admissionPrincipalKey,
+		})
+		const store = this.admissionStore()
+		const doReserve = (): { ok: boolean; retryAfterMs: number; scope?: string } => {
+			if (typeof (adm as SheetsCoordAdmission).tryReserve === 'function' && !store)
+				return (adm as SheetsCoordAdmission).tryReserve({
+					kind,
+					cost,
+					spreadsheetId: request.spreadsheetId,
+				})
+			if (!store) return { ok: true, retryAfterMs: 0 }
+			return tryReserveSheetsAdmission(store, {
+				kind,
+				projectKey: this.cfg.admissionProjectKey,
+				principalKey: this.cfg.admissionPrincipalKey,
+				cost,
+				now: this.now(),
+			})
+		}
+		const withLock = (adm as { withLedgerLock?: unknown }).withLedgerLock as
+			| (<T>(fn: () => T) => T)
+			| undefined
+		let r: { ok: boolean; retryAfterMs: number; scope?: string }
+		try {
+			r = withLock ? (withLock.call(adm, doReserve) as typeof r) : doReserve()
+		} catch (e) {
+			if (e instanceof SheetsError && e.code === 'QUOTA')
+				return {
+					deferred: this.deferralResponse(request, {
+						retryAfterMs: e.retryAfterMs ?? 1000,
+						scope: `${kind}-quota`,
+					}),
+					budget: null,
+				}
+			throw e
+		}
+		if (!r.ok) return { deferred: this.deferralResponse(request, r), budget: null }
+		return { deferred: null, budget }
+	}
+	private chargeBudget(
+		ctx: CoordExecutionContext,
+		kind: SheetsRequestKind,
+		countsAsMutation: boolean = kind === 'write'
+	): void {
+		if (!ctx.budget) return
+		chargeSheetsCall(
+			this.admissionStore(),
+			ctx.budget,
+			this.now(),
+			undefined,
+			kind,
+			countsAsMutation
+		)
+	}
+	private quotaDeferralFromError(request: CoordRequest, e: unknown): CoordResponse | null {
+		if (e instanceof SheetsError && e.code === 'QUOTA' && e.details?.definiteUncommitted)
+			return this.deferralResponse(request, {
+				retryAfterMs: e.retryAfterMs ?? 1000,
+				scope: `${request.operation === 'sheets.receiptQuery' ? 'read' : 'write'}-quota`,
+			})
+		return null
+	}
+	private async tableMeta(
+		spreadsheetId: string,
+		tableName: string,
+		transport: SheetsTransport = this.cfg.transport
+	): Promise<SheetsTableMeta> {
 		return resolveTable({
 			spreadsheetId,
 			tableName,
-			transport: this.cfg.transport,
+			transport,
 			cache: this.cache,
 		})
 	}
@@ -640,6 +866,8 @@ export class SheetsCoordinator {
 		}
 		const denied = this.authorize(request)
 		if (denied) return denied
+		const reserved = this.reserveLocked(request)
+		if (reserved.deferred) return reserved.deferred
 		const lock = this.cfg.lock
 		let acquired = false
 		try {
@@ -661,6 +889,8 @@ export class SheetsCoordinator {
 			operationId,
 			writeStatus: (info) => {
 				try {
+					// Optional status updates are omitted when capacity is scarce.
+					this.chargeBudget(ctx, 'write', false)
 					this.cfg.status?.writeCells(coordStatusCells(info))
 				} catch {
 					/* advisory only */
@@ -668,12 +898,15 @@ export class SheetsCoordinator {
 			},
 			clearStatus: () => {
 				try {
+					this.chargeBudget(ctx, 'write', false)
 					this.cfg.status?.clearMatching(operationId)
 				} catch {
 					/* cleanup failure never holds the lock */
 				}
 			},
 		}
+		ctx.budget = reserved.budget ?? undefined
+		this.wrapSeams(ctx)
 		try {
 			ctx.writeStatus({
 				operationId,
@@ -714,6 +947,8 @@ export class SheetsCoordinator {
 		}
 		const denied = this.authorize(request)
 		if (denied) return denied
+		const reserved = this.reserveLocked(request)
+		if (reserved.deferred) return reserved.deferred
 		const lock = this.cfg.lock
 		let acquired = false
 		try {
@@ -735,6 +970,7 @@ export class SheetsCoordinator {
 			operationId,
 			writeStatus: (info) => {
 				try {
+					this.chargeBudget(ctx, 'write', false)
 					this.cfg.status?.writeCells(coordStatusCells(info))
 				} catch {
 					/* advisory */
@@ -742,12 +978,15 @@ export class SheetsCoordinator {
 			},
 			clearStatus: () => {
 				try {
+					this.chargeBudget(ctx, 'write', false)
 					this.cfg.status?.clearMatching(operationId)
 				} catch {
 					/* advisory */
 				}
 			},
 		}
+		ctx.budget = reserved.budget ?? undefined
+		this.wrapSeams(ctx)
 		try {
 			ctx.writeStatus({
 				operationId,
@@ -768,6 +1007,9 @@ export class SheetsCoordinator {
 		}
 	}
 
+	private chargedSyncTransport(ctx?: CoordExecutionContext): CoordSyncSheetsTransport {
+		return ctx?.syncTransport ?? this.syncTransportOrThrow()
+	}
 	private syncTransportOrThrow(): CoordSyncSheetsTransport {
 		const t = this.cfg.syncTransport
 		if (!t)
@@ -819,6 +1061,14 @@ export class SheetsCoordinator {
 	private executeLockedSync(request: CoordRequest, ctx: CoordExecutionContext): CoordResponse {
 		const receipts = this.syncReceiptsOrThrow()
 		const fingerprint = this.fingerprintOf(request)
+		// Receipt lookup is a Google read: charge before scanning (sync path).
+		try {
+			this.chargeBudget(ctx, 'read')
+		} catch (e) {
+			const daily = this.quotaDeferralFromError(request, e)
+			if (daily) return daily
+			return this.errorResponse(request, e)
+		}
 		// One scan serves lookup + receipt planning for this operation only (never
 		// cached across operations, so another instance's commits are observed).
 		let view: CoordReceiptOperationView | null = null
@@ -879,6 +1129,8 @@ export class SheetsCoordinator {
 		try {
 			planned = this.planSync(request, ctx)
 		} catch (e) {
+			const budgetDeferral = this.quotaDeferralFromError(request, e)
+			if (budgetDeferral) return budgetDeferral
 			if (e instanceof SheetsError && e.code === 'RESOURCE_LIMIT')
 				return {
 					version: 1,
@@ -942,7 +1194,10 @@ export class SheetsCoordinator {
 		}
 		if (allRequests.length > 0) {
 			try {
-				const out = this.syncBatchOrThrow().batchUpdateSync(request.spreadsheetId, allRequests)
+				const out = (ctx.syncBatch ?? this.syncBatchOrThrow()).batchUpdateSync(
+					request.spreadsheetId,
+					allRequests
+				)
 				if (
 					out !== null &&
 					typeof out === 'object' &&
@@ -950,6 +1205,9 @@ export class SheetsCoordinator {
 				)
 					throw new Error('batchUpdateSync returned a promise on the synchronous path')
 			} catch (e) {
+				// A budget denial before the native call means nothing was sent.
+				const budgetDeferral = this.quotaDeferralFromError(request, e)
+				if (budgetDeferral) return budgetDeferral
 				try {
 					receipts.invalidateSync?.(request.spreadsheetId)
 				} catch {
@@ -990,9 +1248,9 @@ export class SheetsCoordinator {
 	private planSync(request: CoordRequest, ctx: CoordExecutionContext): PlannedWrite {
 		switch (request.operation) {
 			case 'sheets.write':
-				return this.planWriteSync(request)
+				return this.planWriteSync(request, ctx)
 			case 'sheets.prepareTable':
-				return this.planPrepareSync(request)
+				return this.planPrepareSync(request, ctx)
 			case 'sheets.atomicBatch':
 				return this.planAtomicSync(request, ctx)
 			default:
@@ -1004,8 +1262,12 @@ export class SheetsCoordinator {
 		}
 	}
 
-	private tableMetaSync(spreadsheetId: string, tableName: string): SheetsTableMeta {
-		const snap = this.syncTransportOrThrow().getSpreadsheetMetadataSync(spreadsheetId)
+	private tableMetaSync(
+		spreadsheetId: string,
+		tableName: string,
+		ctx?: CoordExecutionContext
+	): SheetsTableMeta {
+		const snap = this.chargedSyncTransport(ctx).getSpreadsheetMetadataSync(spreadsheetId)
 		const found = snap.tables.find((x) => x.tableName === tableName)
 		if (!found)
 			throw new SheetsError(
@@ -1016,11 +1278,19 @@ export class SheetsCoordinator {
 		this.cache.tables.set(tableName, found)
 		return found
 	}
-	private gridSync(spreadsheetId: string, table: SheetsTableMeta): { values: SheetsCell[][] } {
-		return this.syncTransportOrThrow().readGridValuesSync(spreadsheetId, table.gridRange)
+	private gridSync(
+		spreadsheetId: string,
+		table: SheetsTableMeta,
+		ctx?: CoordExecutionContext
+	): { values: SheetsCell[][] } {
+		return this.chargedSyncTransport(ctx).readGridValuesSync(spreadsheetId, table.gridRange)
 	}
-	private decodedSync(spreadsheetId: string, table: SheetsTableMeta): Record<string, unknown>[] {
-		const grid = this.gridSync(spreadsheetId, table)
+	private decodedSync(
+		spreadsheetId: string,
+		table: SheetsTableMeta,
+		ctx?: CoordExecutionContext
+	): Record<string, unknown>[] {
+		const grid = this.gridSync(spreadsheetId, table, ctx)
 		const rows: Record<string, unknown>[] = []
 		for (let r = 0; r < grid.values.length; r++) {
 			const full = grid.values[r]
@@ -1057,8 +1327,12 @@ export class SheetsCoordinator {
 		}
 		return rows
 	}
-	private formulaColumnsSync(spreadsheetId: string, table: SheetsTableMeta): Set<string> {
-		const grid = this.gridSync(spreadsheetId, table)
+	private formulaColumnsSync(
+		spreadsheetId: string,
+		table: SheetsTableMeta,
+		ctx?: CoordExecutionContext
+	): Set<string> {
+		const grid = this.gridSync(spreadsheetId, table, ctx)
 		const out = new Set<string>()
 		for (const row of grid.values)
 			row.forEach((cell, i) => {
@@ -1070,9 +1344,10 @@ export class SheetsCoordinator {
 		spreadsheetId: string,
 		table: SheetsTableMeta,
 		keys: string[],
-		rows: Record<string, unknown>[]
+		rows: Record<string, unknown>[],
+		ctx?: CoordExecutionContext
 	): CoordTarget[] {
-		const t = this.syncTransportOrThrow()
+		const t = this.chargedSyncTransport(ctx)
 		const ids = rows.map((r) => `${table.tableId}:${keyString(r, keys)}`)
 		const found = t.findRowMetadataSync(spreadsheetId, SHEETS_ROW_METADATA_KEY, ids)
 		const byValue = new Map<string, { metadataId: number; rowIndex: number }[]>()
@@ -1103,10 +1378,11 @@ export class SheetsCoordinator {
 		spreadsheetId: string,
 		table: SheetsTableMeta,
 		keys: string[],
-		targets: CoordTarget[]
+		targets: CoordTarget[],
+		ctx?: CoordExecutionContext
 	): void {
 		if (targets.length === 0) return
-		const current = this.syncTransportOrThrow().readByMetadataSync(
+		const current = this.chargedSyncTransport(ctx).readByMetadataSync(
 			spreadsheetId,
 			targets.map((x) => x.metadataId)
 		)
@@ -1150,17 +1426,17 @@ export class SheetsCoordinator {
 				)
 		}
 	}
-	private planWriteSync(request: CoordRequest): PlannedWrite {
+	private planWriteSync(request: CoordRequest, ctx?: CoordExecutionContext): PlannedWrite {
 		const command = validateCoordCommand(request.command as CoordWriteCommand)
-		const table = this.tableMetaSync(request.spreadsheetId, request.tableName!)
+		const table = this.tableMetaSync(request.spreadsheetId, request.tableName!, ctx)
 		if (command.kind === 'insert') {
 			const keys = validateKeys(table, request.keys, 'insert')
-			const current = this.decodedSync(request.spreadsheetId, table)
-			const formulas = this.formulaColumnsSync(request.spreadsheetId, table)
+			const current = this.decodedSync(request.spreadsheetId, table, ctx)
+			const formulas = this.formulaColumnsSync(request.spreadsheetId, table, ctx)
 			return buildInsertRequests({ table, keys, rows: command.rows, current, formulas })
 		}
 		const keys = validateKeys(table, request.keys, command.kind)
-		const current = this.decodedSync(request.spreadsheetId, table)
+		const current = this.decodedSync(request.spreadsheetId, table, ctx)
 		const matched = matchRowsPure(current, command)
 		if (matched.length === 0 && command.expected === 'one')
 			throw new Error(`Expected exactly one row for ${command.kind}, but no rows matched.`)
@@ -1176,19 +1452,19 @@ export class SheetsCoordinator {
 			throw new Error(
 				'Empty match selects the whole table: pass { allowFullTable: true } to confirm.'
 			)
-		const targets = this.resolveTargetsSync(request.spreadsheetId, table, keys, matched)
-		this.verifyKeysSync(request.spreadsheetId, table, keys, targets)
+		const targets = this.resolveTargetsSync(request.spreadsheetId, table, keys, matched, ctx)
+		this.verifyKeysSync(request.spreadsheetId, table, keys, targets, ctx)
 		const formulas =
 			command.kind === 'update'
-				? this.formulaColumnsSync(request.spreadsheetId, table)
+				? this.formulaColumnsSync(request.spreadsheetId, table, ctx)
 				: new Set<string>()
 		return buildUpdateDeleteRequests({ table, keys, command, current, targets, formulas })
 	}
-	private planPrepareSync(request: CoordRequest): PlannedWrite {
-		const t = this.syncTransportOrThrow()
-		const table = this.tableMetaSync(request.spreadsheetId, request.tableName!)
+	private planPrepareSync(request: CoordRequest, ctx?: CoordExecutionContext): PlannedWrite {
+		const t = this.chargedSyncTransport(ctx)
+		const table = this.tableMetaSync(request.spreadsheetId, request.tableName!, ctx)
 		const keys = validateKeys(table, request.keys, 'prepareTable')
-		const rows = this.decodedSync(request.spreadsheetId, table)
+		const rows = this.decodedSync(request.spreadsheetId, table, ctx)
 		const seen = new Map<string, number>()
 		for (const row of rows) {
 			validateRowKeys(row, keys, { table: table.tableName })
@@ -1249,7 +1525,7 @@ export class SheetsCoordinator {
 		}
 	}
 	private planAtomicSync(request: CoordRequest, ctx: CoordExecutionContext): PlannedWrite {
-		const table = this.tableMetaSync(request.spreadsheetId, request.tableName!)
+		const table = this.tableMetaSync(request.spreadsheetId, request.tableName!, ctx)
 		const contributions = []
 		for (const [, handler] of selectHandlers(this.cfg.handlers, request)) {
 			const extra = handler.plan({ request, ctx }) as unknown
@@ -1367,8 +1643,9 @@ export class SheetsCoordinator {
 	): Promise<CoordResponse> {
 		const receipts = this.cfg.receipts!
 		const fingerprint = this.fingerprintOf(request)
-		// Receipt queries: lookup only.
+		// Receipt queries: lookup only (charged as one read when budgeted).
 		if (request.operation === 'sheets.receiptQuery') {
+			if (ctx.budget) this.chargeBudget(ctx, 'read')
 			const existingQ = await receipts.get(request.spreadsheetId, request.requestId)
 			return {
 				version: 1,
@@ -1378,6 +1655,15 @@ export class SheetsCoordinator {
 			}
 		}
 		// Fresh pre-plan lookup every operation — planning (e.g. insert duplicate-key checks) must see committed state, and dedup must never serve a stale cached scan.
+		// The lookup IS a Google read: charge it before scanning (receipt
+		// lookups consume read budget; exhaustion defers before mutation).
+		try {
+			this.chargeBudget(ctx, 'read')
+		} catch (e) {
+			const d = this.quotaDeferralFromError(request, e)
+			if (d) return d
+			return this.errorResponse(request, e)
+		}
 		let view: CoordReceiptOperationView | null = null
 		{
 			let existing: CoordReceipt | null
@@ -1411,6 +1697,8 @@ export class SheetsCoordinator {
 		try {
 			planned = await this.plan(request, ctx)
 		} catch (e) {
+			const budgetDeferral = this.quotaDeferralFromError(request, e)
+			if (budgetDeferral) return budgetDeferral
 			if (e instanceof SheetsError && e.code === 'RESOURCE_LIMIT')
 				return {
 					version: 1,
@@ -1474,8 +1762,11 @@ export class SheetsCoordinator {
 		}
 		if (allRequests.length > 0) {
 			try {
-				await this.cfg.batch.batchUpdate(request.spreadsheetId, allRequests)
+				await (ctx.batch ?? this.cfg.batch).batchUpdate(request.spreadsheetId, allRequests)
 			} catch (e) {
+				// A budget denial before the native call means nothing was sent.
+				const budgetDeferral = this.quotaDeferralFromError(request, e)
+				if (budgetDeferral) return budgetDeferral
 				// Batch outcome uncertain: invalidate only — NEVER record a receipt.
 				try {
 					receipts.invalidate?.(request.spreadsheetId)
@@ -1517,9 +1808,9 @@ export class SheetsCoordinator {
 	private async plan(request: CoordRequest, ctx: CoordExecutionContext): Promise<PlannedWrite> {
 		switch (request.operation) {
 			case 'sheets.write':
-				return this.planWrite(request)
+				return this.planWrite(request, ctx)
 			case 'sheets.prepareTable':
-				return this.planPrepare(request)
+				return this.planPrepare(request, ctx)
 			case 'sheets.atomicBatch':
 				return this.planAtomic(request, ctx)
 			default:
@@ -1540,17 +1831,19 @@ export class SheetsCoordinator {
 
 	private async currentDecoded(
 		spreadsheetId: string,
-		table: SheetsTableMeta
+		table: SheetsTableMeta,
+		transport: SheetsTransport = this.cfg.transport
 	): Promise<Record<string, unknown>[]> {
-		const ctx = { spreadsheetId, transport: this.cfg.transport, cache: this.cache, owner: this }
+		const ctx = { spreadsheetId, transport, cache: this.cache, owner: this }
 		return fetchTableRows(ctx, table)
 	}
 
 	private async formulaColumns(
 		spreadsheetId: string,
-		table: SheetsTableMeta
+		table: SheetsTableMeta,
+		transport: SheetsTransport = this.cfg.transport
 	): Promise<Set<string>> {
-		const grid = await this.cfg.transport.readGridValues(spreadsheetId, table.gridRange)
+		const grid = await transport.readGridValues(spreadsheetId, table.gridRange)
 		const out = new Set<string>()
 		for (const row of grid.values)
 			row.forEach((cell, i) => {
@@ -1559,31 +1852,38 @@ export class SheetsCoordinator {
 		return out
 	}
 
-	private async planWrite(request: CoordRequest): Promise<PlannedWrite> {
+	private async planWrite(
+		request: CoordRequest,
+		ctx?: CoordExecutionContext
+	): Promise<PlannedWrite> {
 		const command = validateCoordCommand(request.command as CoordWriteCommand)
 		return command.kind === 'insert'
-			? this.planInsert(request, command)
-			: this.planUpdateDelete(request, command)
+			? this.planInsert(request, command, ctx)
+			: this.planUpdateDelete(request, command, ctx)
 	}
 
 	private async planInsert(
 		request: CoordRequest,
-		command: Extract<CoordWriteCommand, { kind: 'insert' }>
+		command: Extract<CoordWriteCommand, { kind: 'insert' }>,
+		ctx?: CoordExecutionContext
 	): Promise<PlannedWrite> {
-		const table = await this.tableMeta(request.spreadsheetId, request.tableName!)
+		const transport = ctx?.transport ?? this.cfg.transport
+		const table = await this.tableMeta(request.spreadsheetId, request.tableName!, transport)
 		const keys = validateKeys(table, request.keys, 'insert')
-		const current = await this.currentDecoded(request.spreadsheetId, table)
-		const formulas = await this.formulaColumns(request.spreadsheetId, table)
+		const current = await this.currentDecoded(request.spreadsheetId, table, transport)
+		const formulas = await this.formulaColumns(request.spreadsheetId, table, transport)
 		return buildInsertRequests({ table, keys, rows: command.rows, current, formulas })
 	}
 
 	private async planUpdateDelete(
 		request: CoordRequest,
-		command: Extract<CoordWriteCommand, { kind: 'update' | 'delete' }>
+		command: Extract<CoordWriteCommand, { kind: 'update' | 'delete' }>,
+		ctx?: CoordExecutionContext
 	): Promise<PlannedWrite> {
-		const table = await this.tableMeta(request.spreadsheetId, request.tableName!)
+		const transport = ctx?.transport ?? this.cfg.transport
+		const table = await this.tableMeta(request.spreadsheetId, request.tableName!, transport)
 		const keys = validateKeys(table, request.keys, command.kind)
-		const current = await this.currentDecoded(request.spreadsheetId, table)
+		const current = await this.currentDecoded(request.spreadsheetId, table, transport)
 		const matched = this.matchRows(current, command)
 		if (matched.length === 0 && command.expected === 'one')
 			throw new Error(`Expected exactly one row for ${command.kind}, but no rows matched.`)
@@ -1601,7 +1901,7 @@ export class SheetsCoordinator {
 			)
 		const writeCtx = {
 			spreadsheetId: request.spreadsheetId,
-			transport: this.cfg.transport,
+			transport,
 			table,
 			keys,
 		}
@@ -1609,21 +1909,25 @@ export class SheetsCoordinator {
 		await verifyKeyStillMatches(writeCtx, targets, table)
 		const formulas =
 			command.kind === 'update'
-				? await this.formulaColumns(request.spreadsheetId, table)
+				? await this.formulaColumns(request.spreadsheetId, table, transport)
 				: new Set<string>()
 		return buildUpdateDeleteRequests({ table, keys, command, current, targets, formulas })
 	}
 
-	private async planPrepare(request: CoordRequest): Promise<PlannedWrite> {
-		const table = await this.tableMeta(request.spreadsheetId, request.tableName!)
+	private async planPrepare(
+		request: CoordRequest,
+		ctx?: CoordExecutionContext
+	): Promise<PlannedWrite> {
+		const transport = ctx?.transport ?? this.cfg.transport
+		const table = await this.tableMeta(request.spreadsheetId, request.tableName!, transport)
 		const keys = validateKeys(table, request.keys, 'prepareTable')
 		const res = await prepareTableImpl({
 			spreadsheetId: request.spreadsheetId,
-			transport: this.cfg.transport,
+			transport,
 			cache: this.cache,
 			tableName: request.tableName!,
 			keys,
-			readRows: (t) => this.currentDecoded(request.spreadsheetId, t),
+			readRows: (t) => this.currentDecoded(request.spreadsheetId, t, transport),
 		})
 		return {
 			requests: [],
@@ -1638,7 +1942,8 @@ export class SheetsCoordinator {
 		request: CoordRequest,
 		ctx: CoordExecutionContext
 	): Promise<PlannedWrite> {
-		const table = await this.tableMeta(request.spreadsheetId, request.tableName!)
+		const transport = ctx.transport ?? this.cfg.transport
+		const table = await this.tableMeta(request.spreadsheetId, request.tableName!, transport)
 		const contributions = []
 		for (const [, handler] of selectHandlers(this.cfg.handlers, request)) {
 			contributions.push(await handler.plan({ request, ctx }))

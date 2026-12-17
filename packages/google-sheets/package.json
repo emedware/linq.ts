@@ -61,6 +61,11 @@
 			"types": "./dist/cache-server-entry.d.ts",
 			"import": "./dist/cache-server-entry.js",
 			"require": "./dist/cache-server-entry.cjs"
+		},
+		"./scheduling": {
+			"types": "./dist/scheduling-entry.d.ts",
+			"import": "./dist/scheduling-entry.js",
+			"require": "./dist/scheduling-entry.cjs"
 		}
 	},
 	"sideEffects": false,

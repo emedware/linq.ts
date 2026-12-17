@@ -30,12 +30,16 @@ import {
 /** Transport failure carrying the endpoint's retry classification. */
 export class SheetsCacheTransportError extends Error {
 	override name = 'SheetsCacheTransportError'
+	/** Bounded server quota-deferral hint (definite pre-mutation), when present. */
+	readonly retryAfterMs?: number
 	constructor(
 		message: string,
 		readonly retryable: boolean,
-		readonly indeterminate: boolean
+		readonly indeterminate: boolean,
+		extra?: { retryAfterMs?: number }
 	) {
 		super(message)
+		this.retryAfterMs = extra?.retryAfterMs
 	}
 }
 
@@ -86,6 +90,10 @@ export interface SheetsCacheRpcResponse {
 	retryable?: boolean
 	/** True when a committed outcome cannot be ruled out; do not blindly retry. */
 	indeterminate?: boolean
+	/** Bounded quota deferral hint (definite pre-mutation). */
+	retryAfterMs?: number
+	/** Quota scope that deferred. */
+	quotaScope?: string
 }
 
 /** Injected authenticated transport to the deployed cache endpoint. */
@@ -98,6 +106,25 @@ export interface SheetsCacheTransportOptions {
 	transport: SheetsCacheTransportSeam
 	makeRequestId?: () => string
 	now?: () => number
+	/** Optional endpoint-level scheduler: bounded server deferrals retry the
+	 * SAME frozen request (same durable batch ID/payload) under one deadline.
+	 * Acknowledged cursor and pending edits are untouched during deferral. */
+	scheduler?: {
+		schedule<T>(
+			op: () => Promise<T>,
+			ctx: {
+				kind: 'read' | 'write'
+				operation?: string
+				replaySafe?: boolean
+				cost?: number
+				charge?: boolean
+				deadlineMs?: number
+				maxAttempts?: number
+			}
+		): Promise<T>
+	}
+	/** Clamp for server deferral hints in ms (default 120000). */
+	deadlineMs?: number
 }
 
 let cacheSeq = 0
@@ -121,7 +148,28 @@ export function createSheetsCacheTransport(opts: SheetsCacheTransportOptions): C
 		storeId: string,
 		payload?: unknown
 	): Promise<unknown> {
+		// ONE requestId for the whole logical call: scheduled retries resend
+		// the identical frozen request (identity + payload preserved).
 		const requestId = nextId()
+		if (!opts.scheduler) return callOnce(operation, storeId, payload, requestId)
+		const kind = operation === 'pull' || operation === 'describe' ? 'read' : 'write'
+		// Endpoint RPC calls are NOT Google API calls: charge:false keeps them
+		// out of the browser Sheets ledger and its cooldowns; the endpoint
+		// accounts for its own Google traffic server-side.
+		return opts.scheduler.schedule(() => callOnce(operation, storeId, payload, requestId), {
+			kind,
+			operation,
+			replaySafe: true,
+			charge: false,
+			deadlineMs: opts.deadlineMs,
+		})
+	}
+	async function callOnce(
+		operation: SheetsCacheRpcOperation,
+		storeId: string,
+		payload?: unknown,
+		requestId: string = nextId()
+	): Promise<unknown> {
 		let response: SheetsCacheRpcResponse
 		try {
 			response = await opts.transport.call({
@@ -157,7 +205,15 @@ export function createSheetsCacheTransport(opts: SheetsCacheTransportOptions): C
 				throw new SheetsCacheTransportError(
 					response.message ?? `Sheets cache endpoint rejected the ${operation} operation.`,
 					response.retryable === true,
-					response.indeterminate === true
+					response.indeterminate === true,
+					typeof response.retryAfterMs === 'number'
+						? {
+								retryAfterMs: Math.min(
+									Math.max(0, response.retryAfterMs),
+									opts.deadlineMs ?? 120_000
+								),
+							}
+						: undefined
 				)
 		}
 	}

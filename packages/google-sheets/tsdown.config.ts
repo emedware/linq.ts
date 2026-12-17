@@ -9,6 +9,7 @@ export default defineConfig({
 		'src/coordination-server.ts',
 		'src/cache.ts',
 		'src/cache-server-entry.ts',
+		'src/scheduling-entry.ts',
 	],
 	format: ['esm', 'cjs'],
 	dts: true,

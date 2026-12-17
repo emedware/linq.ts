@@ -54,7 +54,12 @@ import {
 	type SheetsCoordinatorConfig,
 	SheetsCoordReceiptStore,
 } from './coordination-engine'
+import { AppsScriptSheetsAdmissionStore, tryReserveSheetsAdmission } from './scheduling'
 import type { SheetsTransport } from './types'
+
+export type { SheetsCoordAdmission } from './coordination-engine'
+export type { SheetsLedgerHost } from './scheduling'
+export { AppsScriptSheetsAdmissionStore, tryReserveSheetsAdmission }
 
 /** Apps Script LockService lock shape (script lock). */
 export interface AppsScriptLock {
@@ -167,6 +172,11 @@ export function createAppsScriptCoordinator(opts: {
 	handlers?: Readonly<Record<string, CoordTrustedHandler>>
 	receiptSheetId?: (spreadsheetId: string) => Promise<number>
 	receiptSheetIdSync?: (spreadsheetId: string) => number
+	/** Optional shared quota admission (summary: see SheetsCoordinatorConfig.admission). */
+	admission?: SheetsCoordinatorConfig['admission']
+	admissionCost?: number
+	admissionPrincipalKey?: string
+	admissionProjectKey?: string
 	spreadsheetAccessor?: {
 		getSpreadsheet(id: string): { getSheetByName(title: string): { getSheetId(): number } | null }
 	}
@@ -189,18 +199,29 @@ export function createAppsScriptCoordinator(opts: {
 						'No receipt sheet resolver configured; pass receiptSheetId/receiptSheetIdSync or spreadsheetAccessor (see receiptSheetIdResolverSync).'
 					)
 				})
+	const scriptLock = h.LockService.getScriptLock()
+	// A deployment that passes the shared admission store without a lock gets
+	// the same script lock automatically (atomic ledger update + business lock).
+	const attach = (
+		opts.admission as { attachLedgerLock?: (lock: AppsScriptLock) => void } | undefined
+	)?.attachLedgerLock
+	if (attach) attach.call(opts.admission, scriptLock)
 	const cfg: SheetsCoordinatorConfig = {
 		transport: opts.transport,
 		batch: opts.batch,
 		syncTransport: opts.syncTransport,
 		syncBatch,
 		handlers: opts.handlers,
-		lock: h.LockService.getScriptLock(),
+		lock: scriptLock,
 		allowedSpreadsheetIds: opts.allowedSpreadsheetIds?.length
 			? opts.allowedSpreadsheetIds
 			: fromProps.spreadsheetIds,
 		allowedTables: opts.allowedTables?.length ? opts.allowedTables : fromProps.tables,
 		lockTimeoutMs: opts.lockTimeoutMs ?? SHEETS_COORD_DEFAULT_LOCK_TIMEOUT_MS,
+		admission: opts.admission,
+		admissionCost: opts.admissionCost,
+		admissionPrincipalKey: opts.admissionPrincipalKey,
+		admissionProjectKey: opts.admissionProjectKey,
 		receipts: new SheetsCoordReceiptStore({
 			transport: opts.transport,
 			batch: opts.batch as CoordBatchTransport & CoordSyncBatchTransport,
@@ -259,7 +280,21 @@ export function createAppsScriptDoPost(
 			})
 		}
 		const payload = coordinator.handleSync(request)
-		return textOutput(h, payload)
+		const out = textOutput(h, payload)
+		// Structured quota deferral also surfaces as a bounded HTTP hint for
+		// hosts that wrap doPost in HTTP (Apps Script TextOutput has no
+		// headers; the JSON body carries retryAfterMs/quotaScope).
+		if (payload.outcome === 'quota-deferred') {
+			try {
+				;(out as unknown as { _quotaDeferred?: unknown })._quotaDeferred = {
+					retryAfterMs: payload.retryAfterMs,
+					quotaScope: payload.quotaScope,
+				}
+			} catch {
+				/* advisory metadata only */
+			}
+		}
+		return out
 	}
 }
 

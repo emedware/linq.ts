@@ -42,4 +42,23 @@ export async function part2(browser, check, ack) {
   check('no replacement write for formula attempt', Number(writesAfter) === Number(writesBefore), 'before=' + writesBefore + ' after=' + writesAfter)
   const redacted = redactBrowserText('Bearer synthetic-token-trace')
   check('failure artifacts carry no bearer material', redacted.indexOf('synthetic-token-trace') < 0, redacted)
+  // Scheduling scenarios (task 5.2): queued abort, two transports sharing one
+  // scheduler, server quota-deferral, journal recovery after close/reopen.
+  await browser.evalPage("window.__schedulingPromise = window.__runSchedulingScenarios()")
+  let schedResult = null
+  // evalPage awaits promises (awaitPromise), so one eval drives the whole
+  // scenario to completion and returns the JSON result by value.
+  try {
+    const j = await browser.evalPage('window.__schedulingPromise')
+    if (j && String(j).indexOf('{') >= 0) schedResult = JSON.parse(String(j))
+  } catch (e) {
+    check('scheduling scenarios ran', false, String(e).slice(0, 300))
+  }
+  check('scheduling scenarios ran', !!schedResult, JSON.stringify(schedResult).slice(0, 300))
+  if (schedResult) {
+    check('queued abort never dispatched', schedResult.abortOutcome === 'SheetsScheduleCancelledError' && schedResult.abortDispatched === 1, JSON.stringify(schedResult))
+    check('shared scheduler absorbed quota burst across transports', schedResult.sharedProbeTables === 1 && schedResult.quotaHits >= 1, JSON.stringify(schedResult))
+    check('server deferral kept promise and resent same requestId', schedResult.deferOutcome === 'ok' && Array.isArray(schedResult.deferIds) && schedResult.deferIds.length === 2 && schedResult.deferIds[0] === 'browser-defer-1' && schedResult.deferIds[1] === 'browser-defer-1', JSON.stringify(schedResult))
+    check('journal envelope recovered after close/reopen with identity intact', !!schedResult.journalRecovered && schedResult.journalRecovered.requestId === 'browser-journal-1' && String(schedResult.journalRecovered.payloadJson || '').indexOf('browser-journal-1') >= 0 && (schedResult.journalSecond === 'completed' || schedResult.journalSecond === 'acknowledged') && Array.isArray(schedResult.journalDispatchIds) && schedResult.journalDispatchIds.every((id) => id === 'browser-journal-1'), JSON.stringify(schedResult))
+  }
 }

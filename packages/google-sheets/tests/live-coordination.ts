@@ -5,7 +5,9 @@
 // collection reports a skip and makes zero Google requests. When the
 // coordination endpoint URL is not configured, the scenario reports an
 // explicit skip (not a pass) so missing deployment is visible.
+
 import type { LiveIsolatedIds, LiveScenarioCtx, LiveScenarioDef } from './live-scenarios'
+import { liveScheduler } from './live-scenarios'
 
 export const LIVE_COORDINATION_ENDPOINT_ENV = 'LINQ_SHEETS_COORDINATION_URL'
 
@@ -40,11 +42,13 @@ async function runConcurrentCallers(ctx: LiveScenarioCtx, ids: LiveIsolatedIds):
 		spreadsheetId: ctx.spreadsheetId,
 		transport,
 		sessionLabel: 'live-a',
+		scheduler: liveScheduler(),
 	})
 	const callerB = new SheetsCoordinationClient({
 		spreadsheetId: ctx.spreadsheetId,
 		transport,
 		sessionLabel: 'live-b',
+		scheduler: liveScheduler(),
 	})
 	const [a, b] = await Promise.allSettled([
 		callerA.executeWrite({

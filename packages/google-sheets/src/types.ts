@@ -90,8 +90,24 @@ export interface SheetsRowMetadata {
 export interface SheetsTransport {
 	/** Native table metadata for the whole spreadsheet (`spreadsheets.get`). */
 	getSpreadsheetMetadata(spreadsheetId: string): Promise<SheetsSpreadsheetMetadata>
-	/** Raw grid values for a table range (effective + formatted + formulas). */
-	readGridValues(spreadsheetId: string, range: SheetsGridRange): Promise<{ values: SheetsCell[][] }>
+	/** Raw grid values for a table range (effective + formatted + formulas).
+	 * Optional per-call abort signal (last param): transports that support
+	 * cancellation forward it to fetch; others may ignore it. */
+	readGridValues(
+		spreadsheetId: string,
+		range: SheetsGridRange,
+		signal?: AbortSignal
+	): Promise<{ values: SheetsCell[][] }>
+	/**
+	 * Optional native multi-range read batch (`getByDataFilter` with several
+	 * data filters): one read admission, per-range results in order. Only
+	 * for compatible same-spreadsheet ranges in the same dispatch turn;
+	 * never across a write/freshness barrier.
+	 */
+	readGridValuesBatch?(
+		spreadsheetId: string,
+		ranges: readonly SheetsGridRange[]
+	): Promise<{ values: SheetsCell[][] }[]>
 	/** Rows addressed through row-identity developer metadata. */
 	readByMetadata(
 		spreadsheetId: string,
@@ -122,6 +138,13 @@ export interface SheetsTransport {
 		key: string,
 		values: readonly string[]
 	): Promise<SheetsRowMetadata[]>
+}
+
+/** Optional marker a transport sets when a scheduler already owns retries
+ * for every actual request, so provider helpers must not add a second
+ * retry loop (one retry owner per request). */
+export interface SheetsScheduledTransportMarker {
+	readonly sheetsScheduled?: true
 }
 
 /** Spreadsheet-level metadata snapshot returned by the transport. */

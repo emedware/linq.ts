@@ -38,6 +38,22 @@ Explicit host actions (never automated by the library):
    One deployment = the single authority for its spreadsheet/store;
    every participating app must use the same deployment.
 
+Optional quota admission (`add-sheets-request-scheduler`): pass
+`admission: new AppsScriptSheetsAdmissionStore(<Script Properties host seam>, undefined, { lock: LockService.getScriptLock() })`
+with `admissionCost` (default 8) and a stable non-secret
+`admissionPrincipalKey` to `createAppsScriptCoordinator`. The store reloads
+the persisted ledger before every mutation and fails closed on persist
+errors; the supplied lock serializes the short reserve across invocations
+(without it, sequential invocations still cannot double-spend, but truly
+simultaneous ones can race). The coordinator then takes the business
+critical section separately and charges every actual Google call —
+discovery, preflight reads, receipt lookup, commit batch, status writes —
+against the per-operation budget; exhaustion mid-preflight exits the lock
+and returns a structured `quota-deferred` response (definite, pre-plan
+discarded). The ledger is bounded (expired entries/scopes prune on every
+reload). It covers this one deployment; external quota consumers remain
+invisible.
+
 Boundaries: human edits and direct API writers outside the endpoint can
 race coordinated writes; the advisory status range (`coordStatusCells`)
 is diagnostics only and never grants lock ownership. See

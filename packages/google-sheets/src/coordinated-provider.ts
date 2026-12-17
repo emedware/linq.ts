@@ -102,6 +102,13 @@ export class CoordinatedGoogleSheetsStore extends GoogleSheetsStore {
 						ctx,
 						'safe-retry'
 					)
+				case 'quota-deferred':
+					// Definite-uncommitted quota deferral: retryable quota with
+					// the bounded server hint preserved — never MISSING_TARGET.
+					throw new SheetsError('QUOTA', e.message, ctx, 'safe-retry', {
+						retryAfterMs: e.retryAfterMs,
+						definiteUncommitted: true,
+					})
 				case 'indeterminate':
 				case 'reconciliation-required':
 					throw new SheetsError(

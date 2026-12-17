@@ -78,6 +78,12 @@ import type {
 import { createDiscoveryCache, type DiscoveryCache, fetchDiscovery } from './discovery'
 import { SheetsError } from './errors'
 import { keyString, validateKeys, validateRowKeys } from './keys'
+import {
+	chargeSheetsCall,
+	createSheetsCallBudget,
+	tryReserveSheetsAdmission,
+	withSheetsCallAdmission,
+} from './scheduling'
 import { fetchTableRowsWithGrid } from './source'
 import type { SheetsCell, SheetsTableMeta, SheetsTransport } from './types'
 import { SHEETS_ROW_METADATA_KEY } from './types'
@@ -163,6 +169,13 @@ export interface SheetsCacheServerOptions {
 	) => boolean | Promise<boolean>
 	discoveryCache?: DiscoveryCache
 	dateCodec?: import('./types').SheetsDateCodec | null
+	/** Optional shared quota admission: pull scans + push preflight/commit
+	 * charge their actual Google requests; insufficient budget defers the
+	 * RPC (definite pre-mutation) without advancing cursor/journal. */
+	admission?: import('./scheduling').SheetsAdmissionStore
+	admissionCost?: number
+	admissionPrincipalKey?: string
+	admissionProjectKey?: string
 }
 
 /** Input-only maintenance retention overrides (outputs live on the result). */
@@ -373,6 +386,97 @@ export class SheetsCacheServer implements CacheSyncTransport {
 	private lockTimeout(): number {
 		return this.opts.options?.lockTimeoutMs ?? 30_000
 	}
+	/** Per-operation call budget while a locked cache operation runs
+	 * (task 4.2): every actual Google call charges it. Set by
+	 * `withAdmission` around each locked operation; null = no admission. */
+	private activeBudget: ReturnType<typeof createSheetsCallBudget> | null = null
+	private cacheBatch(): SheetsCacheBatchTransport {
+		const base = this.opts.batch
+		if (!this.activeBudget || !this.opts.options?.admission) return base
+		const wrapped = Object.create(base) as SheetsCacheBatchTransport
+		wrapped.batchUpdate = async (sid: string, reqs: CoordNativeRequest[]) => {
+			this.chargeActive('write')
+			return base.batchUpdate(sid, reqs)
+		}
+		if (typeof base.readGridValuesBySheetId === 'function') {
+			const orig = base.readGridValuesBySheetId
+			wrapped.readGridValuesBySheetId = async (...args) => {
+				this.chargeActive('read')
+				return orig.apply(base, args)
+			}
+		}
+		if (typeof base.batchUpdateSync === 'function') {
+			const orig = base.batchUpdateSync
+			wrapped.batchUpdateSync = (sid: string, reqs: CoordNativeRequest[]) => {
+				this.chargeActive('write')
+				return orig.call(base, sid, reqs)
+			}
+		}
+		if (typeof base.readGridValuesBySheetIdSync === 'function') {
+			const orig = base.readGridValuesBySheetIdSync
+			wrapped.readGridValuesBySheetIdSync = (...args) => {
+				this.chargeActive('read')
+				return orig.apply(base, args)
+			}
+		}
+		return wrapped
+	}
+	private cacheTransport(): SheetsTransport {
+		const base = this.opts.transport
+		if (!this.activeBudget || !this.opts.options?.admission) return base
+		return withSheetsCallAdmission(base, (kind) => this.chargeActive(kind))
+	}
+	private chargeActive(kind: 'read' | 'write'): void {
+		const store = this.opts.options?.admission
+		if (!store || !this.activeBudget) return
+		chargeSheetsCall(store, this.activeBudget, this.now(), undefined, kind)
+	}
+	/** Pre-lock admission for one RPC (serialized by the ledger lock when
+	 * the store provides one). Throws definite-uncommitted QUOTA with the
+	 * bounded delay when capacity is unavailable — callers (RPC handler /
+	 * direct transport) surface it as a deferral without advancing any
+	 * cursor or journal state. */
+	async admitCacheOperation(kind: 'read' | 'write', cost?: number): Promise<void> {
+		const store = this.opts.options?.admission
+		if (!store) return
+		const c = cost ?? this.opts.options?.admissionCost ?? 8
+		const doReserve = () =>
+			tryReserveSheetsAdmission(store, {
+				kind,
+				projectKey: this.opts.options?.admissionProjectKey,
+				principalKey: this.opts.options?.admissionPrincipalKey,
+				cost: c,
+				now: this.now(),
+			})
+		const withLock = (store as { withLedgerLock?: unknown }).withLedgerLock as
+			| (<T>(fn: () => T) => T)
+			| undefined
+		let r: ReturnType<typeof doReserve>
+		try {
+			r = withLock ? (withLock.call(store, doReserve) as typeof r) : doReserve()
+		} catch (e) {
+			if (e instanceof SheetsError && e.code === 'QUOTA') throw e
+			throw e
+		}
+		if (!r.ok) {
+			throw new SheetsError(
+				'QUOTA',
+				'Sheets cache quota deferred before mutation; retry after the supplied delay.',
+				{ spreadsheetId: this.opts.spreadsheetId, operation: 'cache-admission' },
+				'safe-retry',
+				{ retryAfterMs: r.retryAfterMs, definiteUncommitted: true }
+			)
+		}
+		this.activeBudget = createSheetsCallBudget({
+			kind,
+			reserved: c,
+			projectKey: this.opts.options?.admissionProjectKey,
+			principalKey: this.opts.options?.admissionPrincipalKey,
+		})
+	}
+	private clearAdmission(): void {
+		this.activeBudget = null
+	}
 	private maxRequests(): number {
 		return this.opts.options?.limits?.maxBatchRequests ?? SHEETS_COORD_MAX_BATCH_REQUESTS
 	}
@@ -406,7 +510,22 @@ export class SheetsCacheServer implements CacheSyncTransport {
 			)
 	}
 
+	private pendingAdmissionKind: 'read' | 'write' | null = null
 	private async withLock<T>(fn: () => Promise<T>): Promise<T> {
+		// Admission BEFORE the business lock (task 4.2/4.4): kind is set by
+		// the public operation wrappers below. Direct calls that never set it
+		// still admit by default class of the operation in progress.
+		try {
+			if (this.opts.options?.admission && this.pendingAdmissionKind) {
+				await this.admitCacheOperation(this.pendingAdmissionKind)
+			}
+			return await this.withLockInner(fn)
+		} finally {
+			this.clearAdmission()
+			this.pendingAdmissionKind = null
+		}
+	}
+	private async withLockInner<T>(fn: () => Promise<T>): Promise<T> {
 		const lock = this.opts.lock
 		let acquired = false
 		try {
@@ -449,7 +568,7 @@ export class SheetsCacheServer implements CacheSyncTransport {
 			throw new Error(
 				'SheetsCacheServer requires batch.readGridValuesBySheetId (companion reads); refusing to guess.'
 			)
-		const grid = await this.opts.batch.readGridValuesBySheetId(
+		const grid = await this.cacheBatch().readGridValuesBySheetId!(
 			this.opts.spreadsheetId,
 			sheetId,
 			0,
@@ -616,7 +735,7 @@ export class SheetsCacheServer implements CacheSyncTransport {
 	private async discover(): Promise<Map<string, SheetsTableMeta>> {
 		return fetchDiscovery({
 			spreadsheetId: this.opts.spreadsheetId,
-			transport: this.opts.transport,
+			transport: this.cacheTransport(),
 			cache: this.cache,
 		})
 	}
@@ -868,7 +987,7 @@ export class SheetsCacheServer implements CacheSyncTransport {
 			newBoundary,
 		})
 		this.assertBatchLimits(requests, 'cache-observe')
-		await this.opts.batch.batchUpdate(this.opts.spreadsheetId, requests)
+		await this.cacheBatch().batchUpdate(this.opts.spreadsheetId, requests)
 		return {
 			meta: { ...meta, boundary: newBoundary },
 			prevObserved,
@@ -974,6 +1093,7 @@ export class SheetsCacheServer implements CacheSyncTransport {
 		ensureSheet(title: string, headers: readonly string[]): string
 	}): Promise<SheetsCacheSetupResult> {
 		await this.authorize('setup')
+		this.pendingAdmissionKind = 'write'
 		return this.withLock(async () => {
 			const scan = await this.scanAll()
 			for (const t of this.opts.descriptor.tables) {
@@ -1081,7 +1201,7 @@ export class SheetsCacheServer implements CacheSyncTransport {
 				newBoundary,
 			})
 			this.assertBatchLimits(requests, 'cache-setup-publish')
-			await this.opts.batch.batchUpdate(this.opts.spreadsheetId, requests)
+			await this.cacheBatch().batchUpdate(this.opts.spreadsheetId, requests)
 			// Attach row-identity developer metadata for existing rows so the
 			// metadata-addressed CRUD surface (coordinated provider) can
 			// target them without a separate prepareTable pass. Idempotent:
@@ -1094,7 +1214,7 @@ export class SheetsCacheServer implements CacheSyncTransport {
 				const identities = entries.map(
 					(en) => `${metaT.tableId}:${keyString(en.row, [...t.keyColumns])}`
 				)
-				const existing = await this.opts.transport.findRowMetadata(
+				const existing = await this.cacheTransport().findRowMetadata(
 					this.opts.spreadsheetId,
 					SHEETS_CACHE_ROW_METADATA_KEY,
 					identities
@@ -1103,14 +1223,14 @@ export class SheetsCacheServer implements CacheSyncTransport {
 					entries.find((_en, i) => identities[i] === id)?.rowIndex ?? -1
 				const misplaced = existing.filter((e) => e.rowIndex !== expectedRow(e.value))
 				if (misplaced.length > 0)
-					await this.opts.transport.deleteRowMetadata(
+					await this.cacheTransport().deleteRowMetadata(
 						this.opts.spreadsheetId,
 						misplaced.map((e) => e.metadataId)
 					)
 				const have = new Set(existing.filter((e) => !misplaced.includes(e)).map((e) => e.value))
 				const need = entries.filter((_, i) => !have.has(identities[i] as string))
 				if (need.length > 0)
-					await this.opts.transport.createRowMetadata(
+					await this.cacheTransport().createRowMetadata(
 						this.opts.spreadsheetId,
 						need.map((en) => ({
 							rowIndex: en.rowIndex,
@@ -1137,44 +1257,50 @@ export class SheetsCacheServer implements CacheSyncTransport {
 		if (storeId !== this.opts.descriptor.storeId)
 			throw new Error(`cache-sync store '${storeId}' is not served by this adapter.`)
 		await this.authorize('describe')
-		let installed = false
-		let meta: CacheMeta | null = null
 		try {
-			meta = await this.loadMeta()
-			installed = true
-		} catch {
-			installed = false
-		}
-		let tables = this.opts.descriptor.tables
-		try {
-			const discovered = await this.discover()
-			tables = this.opts.descriptor.tables.filter((t) => discovered.has(t.table))
-		} catch {
-			/* not installed or invalid: report declared tables */
-		}
-		return {
-			storeId: this.opts.descriptor.storeId,
-			schemaGeneration: this.opts.descriptor.schemaGeneration,
-			cacheable: installed,
-			tables: tables.map((t) => ({ ...t, installed })),
-			...(installed && meta
-				? {
-						retention: {
-							retentionEpoch: meta.retentionEpoch,
-							oldestCursorBoundary: meta.oldestBoundary,
-						} satisfies CacheSyncRetentionPolicy,
-						replay: {
-							supported: true as const,
-							replayEpoch: meta.replayEpoch,
-							replayToken: cacheSyncReplayToken(meta.replayEpoch),
-							retentionEpoch: meta.retentionEpoch,
-							windowEpochs: this.opts.options?.retention?.retainReplayEpochs ?? 1,
-						},
-					}
-				: {}),
-			authGeneration: this.authGeneration(),
-			consistencyScope: 'participating-apps' as const,
-			capabilities: { pull: true, push: true, pagination: true },
+			await this.admitCacheOperation('read')
+			let installed = false
+			let meta: CacheMeta | null = null
+			try {
+				meta = await this.loadMeta()
+				installed = true
+			} catch {
+				installed = false
+			}
+			let tables = this.opts.descriptor.tables
+			try {
+				const discovered = await this.discover()
+				tables = this.opts.descriptor.tables.filter((t) => discovered.has(t.table))
+			} catch {
+				/* not installed or invalid: report declared tables */
+			}
+			return {
+				storeId: this.opts.descriptor.storeId,
+				schemaGeneration: this.opts.descriptor.schemaGeneration,
+				cacheable: installed,
+				tables: tables.map((t) => ({ ...t, installed })),
+				...(installed && meta
+					? {
+							retention: {
+								retentionEpoch: meta.retentionEpoch,
+								oldestCursorBoundary: meta.oldestBoundary,
+							} satisfies CacheSyncRetentionPolicy,
+							replay: {
+								supported: true as const,
+								replayEpoch: meta.replayEpoch,
+								replayToken: cacheSyncReplayToken(meta.replayEpoch),
+								retentionEpoch: meta.retentionEpoch,
+								windowEpochs: this.opts.options?.retention?.retainReplayEpochs ?? 1,
+							},
+						}
+					: {}),
+				authGeneration: this.authGeneration(),
+				consistencyScope: 'participating-apps' as const,
+				capabilities: { pull: true, push: true, pagination: true },
+			}
+		} finally {
+			this.clearAdmission()
+			this.pendingAdmissionKind = null
 		}
 	}
 
@@ -1182,6 +1308,7 @@ export class SheetsCacheServer implements CacheSyncTransport {
 		if (req.storeId !== this.opts.descriptor.storeId)
 			throw new Error(`cache-sync store '${req.storeId}' is not served by this adapter.`)
 		await this.authorize('pull')
+		this.pendingAdmissionKind = 'read'
 		const want = {
 			storeId: this.opts.descriptor.storeId,
 			schemaGeneration: this.opts.descriptor.schemaGeneration,
@@ -1330,13 +1457,14 @@ export class SheetsCacheServer implements CacheSyncTransport {
 			gridRangeRequest(sheetId, 1, 1 + lines.length, 0, SNAPSHOT_COLUMNS.length, lines),
 		]
 		this.assertBatchLimits(requests, 'cache-snapshot')
-		await this.opts.batch.batchUpdate(this.opts.spreadsheetId, requests)
+		await this.cacheBatch().batchUpdate(this.opts.spreadsheetId, requests)
 	}
 
 	async push(req: CacheSyncPushRequest): Promise<CacheSyncPushResult> {
 		if (req.storeId !== this.opts.descriptor.storeId)
 			throw new Error(`cache-sync store '${req.storeId}' is not served by this adapter.`)
 		await this.authorize('push')
+		this.pendingAdmissionKind = 'write'
 		validateCacheSyncPushRequest(req)
 		const want = {
 			storeId: this.opts.descriptor.storeId,
@@ -1511,7 +1639,7 @@ export class SheetsCacheServer implements CacheSyncTransport {
 			}
 			if (plan.requests.length > 0) {
 				try {
-					await this.opts.batch.batchUpdate(this.opts.spreadsheetId, plan.requests)
+					await this.cacheBatch().batchUpdate(this.opts.spreadsheetId, plan.requests)
 				} catch (e) {
 					throw Object.assign(
 						new Error(
@@ -2032,11 +2160,12 @@ export class SheetsCacheServer implements CacheSyncTransport {
 			gridRangeRequest(sheetId, 1, 1 + lines.length, 0, BATCH_COLUMNS.length, lines),
 		]
 		this.assertBatchLimits(requests, 'cache-batch-receipt')
-		await this.opts.batch.batchUpdate(this.opts.spreadsheetId, requests)
+		await this.cacheBatch().batchUpdate(this.opts.spreadsheetId, requests)
 	}
 
 	async maintain(retention?: SheetsCacheMaintainOptions): Promise<CacheSyncRetentionPolicy> {
 		await this.authorize('maintain')
+		this.pendingAdmissionKind = 'write'
 		return this.withLock(async () => {
 			const { meta } = await this.observeLocked()
 			const retainOps = retention?.retainOps ?? this.opts.options?.retention?.retainOps ?? 100_000
@@ -2059,7 +2188,7 @@ export class SheetsCacheServer implements CacheSyncTransport {
 					gridRangeRequest(sheetId, 1, 1 + lines.length, 0, SNAPSHOT_COLUMNS.length, lines),
 				]
 				this.assertBatchLimits(requests, 'cache-maintain-snapshots')
-				await this.opts.batch.batchUpdate(this.opts.spreadsheetId, requests)
+				await this.cacheBatch().batchUpdate(this.opts.spreadsheetId, requests)
 			}
 			// Reclaim tombstones at/below the retained floor or older than
 			// the tombstone retention window, so deletion history cannot
@@ -2096,7 +2225,7 @@ export class SheetsCacheServer implements CacheSyncTransport {
 					gridRangeRequest(sheetId, 1, 1 + lines.length, 0, TOMBSTONE_COLUMNS.length, lines),
 				]
 				this.assertBatchLimits(requests, 'cache-maintain-tombstones')
-				await this.opts.batch.batchUpdate(this.opts.spreadsheetId, requests)
+				await this.cacheBatch().batchUpdate(this.opts.spreadsheetId, requests)
 			}
 			const receipts = await this.loadReceipts()
 			const keepReceipts = receipts.filter((r) => r.expiresAt > now)
@@ -2117,7 +2246,7 @@ export class SheetsCacheServer implements CacheSyncTransport {
 					gridRangeRequest(sheetId, 1, 1 + lines.length, 0, RECEIPT_COLUMNS.length, lines),
 				]
 				this.assertBatchLimits(requests, 'cache-maintain-receipts')
-				await this.opts.batch.batchUpdate(this.opts.spreadsheetId, requests)
+				await this.cacheBatch().batchUpdate(this.opts.spreadsheetId, requests)
 			}
 
 			const retainReplayEpochs =
@@ -2143,7 +2272,7 @@ export class SheetsCacheServer implements CacheSyncTransport {
 					gridRangeRequest(sheetId, 1, 1 + lines.length, 0, BATCH_COLUMNS.length, lines),
 				]
 				this.assertBatchLimits(requests, 'cache-maintain-batches')
-				await this.opts.batch.batchUpdate(this.opts.spreadsheetId, requests)
+				await this.cacheBatch().batchUpdate(this.opts.spreadsheetId, requests)
 			}
 			const reclaimed =
 				keepSnaps.length !== snaps.length ||
@@ -2175,7 +2304,7 @@ export class SheetsCacheServer implements CacheSyncTransport {
 					),
 				]
 				this.assertBatchLimits(requests, 'cache-maintain-meta')
-				await this.opts.batch.batchUpdate(this.opts.spreadsheetId, requests)
+				await this.cacheBatch().batchUpdate(this.opts.spreadsheetId, requests)
 			}
 			return {
 				retentionEpoch: newMeta.retentionEpoch,
@@ -2219,6 +2348,9 @@ export function createSheetsCacheRpcHandler(
 					outcome: 'error',
 					message: 'Sheets cache RPC rejected by host authorization.',
 				}
+			// Pre-lock quota admission lives in SheetsCacheServer (per-call
+			// budgets inside the lock); the RPC layer only maps its definite
+			// deferral (caught below) onto retryAfterMs/quotaScope fields.
 			switch (req.operation) {
 				case 'describe':
 					return {
@@ -2268,10 +2400,15 @@ export function createSheetsCacheRpcHandler(
 					message: e.message,
 				}
 			const msg = e instanceof Error ? e.message : String(e)
+			const indeterminate =
+				(e as { indeterminate?: boolean })?.indeterminate === true ||
+				(e instanceof SheetsError && e.code === 'INDETERMINATE')
 			const retryable =
-				(e as { retryable?: boolean })?.retryable === true ||
-				(e instanceof SheetsError && (e.code === 'QUOTA' || e.retryability === 'safe-retry'))
-			const indeterminate = (e as { indeterminate?: boolean })?.indeterminate === true
+				!indeterminate &&
+				((e as { retryable?: boolean })?.retryable === true ||
+					(e instanceof SheetsError && (e.code === 'QUOTA' || e.retryability === 'safe-retry')))
+			const retryAfterMs =
+				e instanceof SheetsError ? e.retryAfterMs : (e as { retryAfterMs?: number })?.retryAfterMs
 			return {
 				version: 1,
 				requestId: req.requestId,
@@ -2279,6 +2416,7 @@ export function createSheetsCacheRpcHandler(
 				message: msg,
 				retryable: retryable === true,
 				indeterminate,
+				...(typeof retryAfterMs === 'number' ? { retryAfterMs } : {}),
 			}
 		}
 	}

@@ -2,7 +2,14 @@
 // Import from '@linq.ts/google-sheets/auth-browser' — never from core entry.
 // Core (index.ts) stays credential-free and never imports this file.
 // Tokens live in memory only; never written to storage by the library.
-import { mapTransportError, SheetsError, withReadBackoff } from './errors'
+import { mapTransportError, parseRetryAfterMs, SheetsError, withReadBackoff } from './errors'
+import {
+	canBatchGridRanges,
+	createSheetsRequestScheduler,
+	type SheetsQuotaKeys,
+	type SheetsRequestScheduler,
+	SheetsScheduleCancelledError,
+} from './scheduling'
 import type {
 	SheetsCell,
 	SheetsGridRange,
@@ -137,8 +144,19 @@ export type TokenSupplier = () => Promise<string> | string
 export interface FetchSheetsTransportOptions {
 	/** Fetch implementation (defaults to global fetch). Tests inject a stub. */
 	fetchFn?: typeof fetch
-	/** Base backoff between quota retries on safe reads (ms). */
+	/** Base backoff between quota retries on safe reads (ms). When a
+	 * scheduler is active it owns backoff; this seeds its base when no
+	 * explicit scheduler is supplied. */
 	backoffBaseMs?: number
+	/** Shared request scheduler (one retry owner for every actual request).
+	 * Defaults to a scheduler created for this transport instance; pass one
+	 * shared instance to coordinate several transports/clients. */
+	scheduler?: SheetsRequestScheduler
+	/** Stable non-secret quota keys (never token-derived). */
+	quotaKeys?: SheetsQuotaKeys
+	/** Disable scheduling (retains the legacy withReadBackoff read owner). */
+	scheduling?: boolean
+	signal?: AbortSignal
 }
 
 function errStatus(err: unknown): number | null {
@@ -146,13 +164,39 @@ function errStatus(err: unknown): number | null {
 	return typeof s === 'number' ? s : null
 }
 
-/** Throw a transport-level failure without credential material. */
-function httpError(status: number, op: string, detail?: string): never {
+/** Throw a transport-level failure without credential material, preserving
+ * HTTP status, Google reason, and Retry-After metadata. */
+function httpError(
+	status: number,
+	op: string,
+	detail?: string,
+	extra?: { googleReason?: string; retryAfterMs?: number; definiteUncommitted?: boolean }
+): never {
 	const e = new Error(`Sheets HTTP ${status}${detail ? `: ${detail}` : ''}`) as Error & {
 		status: number
+		googleReason?: string
+		retryAfterMs?: number
+		definiteUncommitted?: boolean
 	}
 	e.status = status
+	if (extra?.googleReason) e.googleReason = extra.googleReason
+	if (extra?.retryAfterMs !== undefined) e.retryAfterMs = extra.retryAfterMs
+	if (extra?.definiteUncommitted) e.definiteUncommitted = true
 	throw mapTransportError(e, { operation: op })
+}
+
+/** Extract the structured Google reason from an error response body. */
+function googleReasonFromBody(parsed: unknown): string | undefined {
+	const err = (parsed as { error?: { status?: string; details?: { reason?: string }[] } })?.error
+	if (typeof err?.status === 'string' && err.status) return err.status
+	const detail = err?.details?.find((d) => typeof d?.reason === 'string')
+	return detail?.reason
+}
+
+function definiteUncommittedForStatus(status: number): boolean {
+	// A structured 4xx rejection before dispatch to Google's mutation path
+	// establishes no mutation; 429/403 quota reasons are handled separately.
+	return status === 400 || status === 404 || status === 409 || status === 422
 }
 
 function cellFromApi(raw: any): SheetsCell {
@@ -277,8 +321,209 @@ export function createFetchSheetsTransport(
 		})
 	}
 	const backoffBaseMs = options.backoffBaseMs ?? 150
+	const schedulingEnabled = options.scheduling !== false
+	const scheduler: SheetsRequestScheduler | null = schedulingEnabled
+		? (options.scheduler ??
+			createSheetsRequestScheduler({
+				backoffBaseMs,
+				quotaKeys: options.quotaKeys,
+			}))
+		: null
+	// Same-turn read batching + identical-read coalescing (task 3.1):
+	// reads arriving in the same microtask turn for one spreadsheet fold
+	// into ONE native getByDataFilter batch (one admission) when the
+	// bounds allow; identical ranges share one waiter slot. Each waiter
+	// owns its promise (its own abort rejects only itself). A write bumps
+	// the epoch barrier: reads after a write never join a pre-write batch,
+	// and identical reads never coalesce across the barrier.
+	let writeEpoch = 0
+	interface PendingRead {
+		range: SheetsGridRange
+		spreadsheetId: string
+		epoch: number
+		resolve: (v: { values: SheetsCell[][] }) => void
+		reject: (e: unknown) => void
+		signal?: AbortSignal
+		onAbort?: () => void
+		done?: boolean
+	}
+	const pendingReads = new Map<string, PendingRead[]>()
+	let batchFlushQueued = false
+	const rangeKey = (r: SheetsGridRange) =>
+		`${r.sheetId}:${r.startRowIndex}:${r.startColumnIndex}:${r.endRowIndex}:${r.endColumnIndex}`
+	const settleWaiter = (w: PendingRead, ok: boolean, value?: unknown): void => {
+		if (w.done) return
+		w.done = true
+		if (w.signal && w.onAbort) w.signal.removeEventListener('abort', w.onAbort)
+		if (ok) w.resolve(value as { values: SheetsCell[][] })
+		else w.reject(value)
+	}
+	function flushReadBatch(spreadsheetId: string): void {
+		const waiters = pendingReads.get(spreadsheetId) ?? []
+		pendingReads.delete(spreadsheetId)
+		if (waiters.length === 0) return
+		// Group by write epoch: reads submitted on opposite sides of a write
+		// barrier never join one native batch or coalesced slot; each epoch
+		// group dispatches on its own (no waiter is discarded).
+		const byEpoch = new Map<number, PendingRead[]>()
+		for (const w of waiters) {
+			const arr = byEpoch.get(w.epoch) ?? []
+			arr.push(w)
+			byEpoch.set(w.epoch, arr)
+		}
+		for (const group of byEpoch.values()) dispatchReadGroup(spreadsheetId, group)
+	}
+	function dispatchReadGroup(spreadsheetId: string, live: PendingRead[]): void {
+		const dispatch = async () => {
+			// Dedupe identical ranges within the turn (coalescing).
+			const byRange = new Map<string, PendingRead[]>()
+			for (const w of live) {
+				const k = rangeKey(w.range)
+				const arr = byRange.get(k) ?? []
+				arr.push(w)
+				byRange.set(k, arr)
+			}
+			const unique = [...byRange.values()].map((ws) => ws[0])
+			const ranges = unique.map((w) => w.range)
+			// Shared fetch signal: aborts only when every waiter in this group
+			// has aborted, so one cancelled waiter leaves the others active.
+			const controller = new AbortController()
+			const onAnyAbort = () => {
+				if (live.every((w) => w.done || w.signal?.aborted)) controller.abort()
+			}
+			for (const w of live)
+				if (w.signal) w.signal.addEventListener('abort', onAnyAbort, { once: true })
+			onAnyAbort()
+			const cleanupGroup = () => {
+				for (const w of live) if (w.signal) w.signal.removeEventListener('abort', onAnyAbort)
+			}
+			const settleRange = (key: string, ok: boolean, v?: unknown) => {
+				for (const w of byRange.get(key) ?? []) settleWaiter(w, ok, v)
+			}
+			try {
+				if (ranges.length === 1) {
+					const key = rangeKey(ranges[0])
+					if (scheduler) {
+						try {
+							const one = await safeRead(
+								() => readGridValuesDirect(spreadsheetId, ranges[0], controller.signal),
+								{
+									operation: 'readGridValues',
+									spreadsheetId,
+									signal: controller.signal,
+								}
+							)
+							settleRange(key, true, one)
+						} catch (e) {
+							settleRange(key, false, e)
+						}
+					} else {
+						try {
+							const one = await readGridValuesDirect(spreadsheetId, ranges[0], controller.signal)
+							settleRange(key, true, one)
+						} catch (e) {
+							settleRange(key, false, e)
+						}
+					}
+					return
+				}
+				if (!canBatchGridRanges(ranges)) {
+					// Bounds exceeded: independent fallback dispatch per range.
+					await Promise.all(
+						unique.map(async (w) => {
+							const key = rangeKey(w.range)
+							try {
+								const one = scheduler
+									? await safeRead(
+											() => readGridValuesDirect(spreadsheetId, w.range, controller.signal),
+											{
+												operation: 'readGridValues',
+												spreadsheetId,
+												signal: controller.signal,
+											}
+										)
+									: await readGridValuesDirect(spreadsheetId, w.range, controller.signal)
+								settleRange(key, true, one)
+							} catch (e) {
+								settleRange(key, false, e)
+							}
+						})
+					)
+					return
+				}
+				try {
+					const results = await safeRead(
+						() => readGridValuesBatchDirect(spreadsheetId, ranges, controller.signal),
+						{
+							operation: 'readGridValuesBatch',
+							spreadsheetId,
+							signal: controller.signal,
+						}
+					)
+					for (let i = 0; i < unique.length; i++) settleRange(rangeKey(ranges[i]), true, results[i])
+				} catch (e) {
+					for (const k of byRange.keys()) settleRange(k, false, e)
+				}
+			} finally {
+				cleanupGroup()
+			}
+		}
+		void dispatch()
+	}
+	function queueRead(
+		spreadsheetId: string,
+		range: SheetsGridRange,
+		signal?: AbortSignal
+	): Promise<{ values: SheetsCell[][] }> {
+		return new Promise((resolve, reject) => {
+			const waiter: PendingRead = {
+				range,
+				spreadsheetId,
+				epoch: writeEpoch,
+				resolve,
+				reject,
+				signal,
+			}
+			if (signal) {
+				if (signal.aborted) {
+					reject(
+						new SheetsScheduleCancelledError('read cancelled before dispatch', 'readGridValues')
+					)
+					return
+				}
+				waiter.onAbort = () => {
+					const arr = pendingReads.get(spreadsheetId)
+					if (arr) {
+						const i = arr.indexOf(waiter)
+						if (i >= 0) arr.splice(i, 1)
+					}
+					settleWaiter(
+						waiter,
+						false,
+						new SheetsScheduleCancelledError('read cancelled before dispatch', 'readGridValues')
+					)
+				}
+				signal.addEventListener('abort', waiter.onAbort, { once: true })
+			}
+			const arr = pendingReads.get(spreadsheetId) ?? []
+			arr.push(waiter)
+			pendingReads.set(spreadsheetId, arr)
+			if (!batchFlushQueued) {
+				batchFlushQueued = true
+				queueMicrotask(() => {
+					batchFlushQueued = false
+					for (const sid of [...pendingReads.keys()]) flushReadBatch(sid)
+				})
+			}
+		})
+	}
 
-	async function authed(path: string, init: RequestInit, op: string): Promise<any> {
+	async function authed(
+		path: string,
+		init: RequestInit & { signal?: AbortSignal },
+		op: string,
+		signal?: AbortSignal
+	): Promise<any> {
 		let token: string
 		try {
 			token = await getToken()
@@ -292,7 +537,11 @@ export function createFetchSheetsTransport(
 		headers.Authorization = `Bearer ${token}`
 		let res: Response
 		try {
-			res = await fetchFn(path, { ...init, headers })
+			res = await fetchFn(path, {
+				...init,
+				headers,
+				...((signal ?? init.signal) ? { signal: signal ?? init.signal } : {}),
+			})
 		} catch (err) {
 			throw mapTransportError(err, { operation: op })
 		}
@@ -307,22 +556,119 @@ export function createFetchSheetsTransport(
 			}
 		}
 		let detail = ''
+		let googleReason: string | undefined
 		try {
 			const body = await res.text()
 			try {
 				const parsed = JSON.parse(body) as { error?: { message?: string } }
 				detail = (parsed?.error?.message ?? body).slice(0, 200)
+				googleReason = googleReasonFromBody(parsed)
 			} catch {
 				detail = body.slice(0, 200)
 			}
 		} catch {
 			// status-only
 		}
-		httpError(res.status, op, detail)
+		const retryAfterMs = parseRetryAfterMs(
+			typeof (res.headers as { get?: (n: string) => string | null })?.get === 'function'
+				? res.headers.get('Retry-After')
+				: null,
+			Date.now()
+		)
+		httpError(res.status, op, detail, {
+			googleReason,
+			retryAfterMs,
+			definiteUncommitted:
+				definiteUncommittedForStatus(res.status) ||
+				(res.status === 429 && googleReason !== undefined) ||
+				res.status === 403,
+		})
 	}
 
-	const safeRead = <T>(op: () => Promise<T>): Promise<T> =>
-		withReadBackoff(op, { isSafeRead: true, baseMs: backoffBaseMs })
+	// One retry owner per actual request. When scheduling is enabled the
+	// scheduler owns admission + retries (inner calls are single-attempt);
+	// otherwise the legacy withReadBackoff owner covers safe reads only.
+	const safeRead = <T>(
+		op: () => Promise<T>,
+		ctx: { operation: string; spreadsheetId?: string; signal?: AbortSignal }
+	): Promise<T> => {
+		if (!scheduler) return withReadBackoff(op, { isSafeRead: true, baseMs: backoffBaseMs })
+		return scheduler.schedule(op, {
+			kind: 'read',
+			operation: ctx.operation,
+			spreadsheetId: ctx.spreadsheetId,
+			project: options.quotaKeys?.project,
+			principal: options.quotaKeys?.principal,
+			signal: ctx.signal ?? options.signal,
+		})
+	}
+	const scheduledWrite = <T>(
+		op: () => Promise<T>,
+		ctx: { operation: string; spreadsheetId?: string; signal?: AbortSignal }
+	): Promise<T> => {
+		// Write barrier: reads queued before this write must not batch or
+		// coalesce with reads after it (freshness boundary).
+		writeEpoch++
+		if (!scheduler) return op()
+		return scheduler.schedule(op, {
+			kind: 'write',
+			operation: ctx.operation,
+			spreadsheetId: ctx.spreadsheetId,
+			project: options.quotaKeys?.project,
+			principal: options.quotaKeys?.principal,
+			signal: ctx.signal ?? options.signal,
+		})
+	}
+
+	async function readGridValuesDirect(
+		spreadsheetId: string,
+		range: SheetsGridRange,
+		signal?: AbortSignal
+	): Promise<{ values: SheetsCell[][] }> {
+		const json = await authed(
+			`${API_BASE}/${encodeURIComponent(spreadsheetId)}:getByDataFilter`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ dataFilters: [{ gridRange: range }], includeGridData: true }),
+			},
+			'readGridValues',
+			signal
+		)
+		const sheets = json?.sheets ?? []
+		const first = Array.isArray(sheets) ? sheets[0] : null
+		const rowData = first?.data?.[0]?.rowData ?? []
+		const values: SheetsCell[][] = []
+		for (const row of rowData) values.push(((row?.values ?? []) as any[]).map(cellFromApi))
+		return { values }
+	}
+	async function readGridValuesBatchDirect(
+		spreadsheetId: string,
+		ranges: readonly SheetsGridRange[],
+		signal?: AbortSignal
+	): Promise<{ values: SheetsCell[][] }[]> {
+		const json = await authed(
+			`${API_BASE}/${encodeURIComponent(spreadsheetId)}:getByDataFilter`,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					dataFilters: ranges.map((gridRange) => ({ gridRange })),
+					includeGridData: true,
+				}),
+			},
+			'readGridValuesBatch',
+			signal
+		)
+		const sheets = json?.sheets ?? []
+		const dataBlocks: any[] = Array.isArray(sheets?.[0]?.data) ? sheets[0].data : []
+		return ranges.map((_, i) => {
+			const rowData = dataBlocks[i]?.rowData ?? []
+			const values: SheetsCell[][] = []
+			for (const row of rowData) values.push(((row?.values ?? []) as any[]).map(cellFromApi))
+			return { values }
+		})
+	}
 
 	async function ensureColumnProperties(spreadsheetId: string, json: any): Promise<any> {
 		// Live spreadsheets.get may omit columnProperties (or return []).
@@ -342,10 +688,14 @@ export function createFetchSheetsTransport(
 				if (!r) continue
 				const a1 = `R${(r.startRowIndex ?? 0) + 1}C${(r.startColumnIndex ?? 0) + 1}:R${(r.startRowIndex ?? 0) + 1}C${Math.max(r.startColumnIndex ?? 0, (r.endColumnIndex ?? 1) - 1) + 1}`
 				try {
-					const values = await authed(
-						`${API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(a1)}?majorDimension=ROWS`,
-						{ method: 'GET' },
-						'getSpreadsheetMetadata'
+					const values = await safeRead(
+						() =>
+							authed(
+								`${API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(a1)}?majorDimension=ROWS`,
+								{ method: 'GET' },
+								'getSpreadsheetMetadata'
+							),
+						{ operation: 'getSpreadsheetMetadata:headers', spreadsheetId, signal: options.signal }
 					)
 					const headers: unknown[] = values?.values?.[0] ?? []
 					t.columnProperties = headers.map((h, i) => ({
@@ -361,237 +711,257 @@ export function createFetchSheetsTransport(
 	}
 
 	return {
+		...(scheduler ? { sheetsScheduled: true as const } : {}),
 		async getSpreadsheetMetadata(spreadsheetId: string) {
-			return safeRead(async () => {
-				// NOTE: columnProperties may be absent from spreadsheets.get;
-				// missing columns are recovered from the table header row (see below).
-				const json = await authed(
-					`${API_BASE}/${encodeURIComponent(spreadsheetId)}?includeGridData=false&fields=spreadsheetId,properties.title,sheets.properties,sheets.tables`,
-					{ method: 'GET' },
-					'getSpreadsheetMetadata'
-				)
-				const withCols = await ensureColumnProperties(spreadsheetId, json)
-				try {
-					return parseTablesResponse(withCols, spreadsheetId)
-				} catch (err) {
-					throw mapTransportError(err, { spreadsheetId, operation: 'discover' })
-				}
-			})
+			// One scheduled read for the discovery request itself; header-row
+			// recovery issues its own scheduled reads (one admission each).
+			const json = await safeRead(
+				() =>
+					authed(
+						`${API_BASE}/${encodeURIComponent(spreadsheetId)}?includeGridData=false&fields=spreadsheetId,properties.title,sheets.properties,sheets.tables`,
+						{ method: 'GET' },
+						'getSpreadsheetMetadata'
+					),
+				{ operation: 'getSpreadsheetMetadata', spreadsheetId, signal: options.signal }
+			)
+			const withCols = await ensureColumnProperties(spreadsheetId, json)
+			try {
+				return parseTablesResponse(withCols, spreadsheetId)
+			} catch (err) {
+				throw mapTransportError(err, { spreadsheetId, operation: 'discover' })
+			}
 		},
-		async readGridValues(spreadsheetId: string, range: SheetsGridRange) {
-			return safeRead(async () => {
-				const json = await authed(
-					`${API_BASE}/${encodeURIComponent(spreadsheetId)}:getByDataFilter`,
+		async readGridValues(spreadsheetId: string, range: SheetsGridRange, signal?: AbortSignal) {
+			// Same-turn batching: compatible ranges arriving in one microtask
+			// turn fold into one native batch request (one admission); the
+			// scheduler owns retries for that single actual request.
+			if (!scheduler) {
+				return withReadBackoff(
+					() => readGridValuesDirect(spreadsheetId, range, signal ?? options.signal),
 					{
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify({
-							dataFilters: [
-								{
-									gridRange: range,
-								},
-							],
-							includeGridData: true,
-						}),
-					},
-					'readGridValues'
+						isSafeRead: true,
+						baseMs: backoffBaseMs,
+					}
 				)
-				const sheets = json?.sheets ?? []
-				const first = Array.isArray(sheets) ? sheets[0] : null
-				const rowData = first?.data?.[0]?.rowData ?? []
-				const values: SheetsCell[][] = []
-				for (const row of rowData) values.push(((row?.values ?? []) as any[]).map(cellFromApi))
-				return { values }
+			}
+			return queueRead(spreadsheetId, range, signal ?? options.signal)
+		},
+		async readGridValuesBatch(spreadsheetId: string, ranges: readonly SheetsGridRange[]) {
+			// Explicit native batch: one scheduled request (one admission).
+			return safeRead(() => readGridValuesBatchDirect(spreadsheetId, ranges, options.signal), {
+				operation: 'readGridValuesBatch',
+				spreadsheetId,
+				signal: options.signal,
 			})
 		},
 		async readByMetadata(spreadsheetId: string, metadataIds: readonly number[]) {
-			return safeRead(async () => {
-				// One request per metadata id. A single multi-filter
-				// getByDataFilter lets the API pair metadata to grid rows by
-				// position, which misaligns when rows shift (sticky headers,
-				// hidden/filtered rows). Per-id responses are self-pairing.
-				const rows: { metadataId: number; cells: SheetsCell[]; rowIndex: number }[] = []
-				for (const metadataId of metadataIds) {
+			// One scheduled read PER metadata id (one admission each): a single
+			// multi-filter getByDataFilter lets the API pair metadata to grid
+			// rows by position, which misaligns when rows shift. Per-id
+			// responses are self-pairing; retries re-issue only the failed id.
+			const rows: { metadataId: number; cells: SheetsCell[]; rowIndex: number }[] = []
+			for (const metadataId of metadataIds) {
+				const json = await safeRead(
+					() =>
+						authed(
+							`${API_BASE}/${encodeURIComponent(spreadsheetId)}:getByDataFilter`,
+							{
+								method: 'POST',
+								headers: { 'Content-Type': 'application/json' },
+								body: JSON.stringify({
+									dataFilters: [{ developerMetadataLookup: { metadataId } }],
+									includeGridData: true,
+								}),
+							},
+							'readByMetadata'
+						),
+					{ operation: 'readByMetadata', spreadsheetId, signal: options.signal }
+				)
+				const sheets = json?.sheets ?? []
+				const dev = (json?.matchedDeveloperMetadata as any[])?.[0]?.developerMetadata
+				const locStart = dev?.location?.dimensionRange?.startIndex
+				const gridRows: { cells: SheetsCell[]; sheetRow: number }[] = []
+				for (const s of sheets) {
+					for (const d of s?.data ?? []) {
+						const base = d?.startRow ?? 0
+						const list = d?.rowData ?? []
+						for (let i = 0; i < list.length; i++) {
+							gridRows.push({
+								cells: ((list[i]?.values ?? []) as any[]).map(cellFromApi),
+								sheetRow: base + i + 1,
+							})
+						}
+					}
+				}
+				if (gridRows.length > 0) {
+					const wantRow = typeof locStart === 'number' ? locStart + 1 : gridRows[0].sheetRow
+					const hit = gridRows.find((g) => g.sheetRow === wantRow) ?? gridRows[0]
+					rows.push({ metadataId, cells: hit.cells, rowIndex: hit.sheetRow })
+				}
+			}
+			return { rows }
+		},
+		async updateByMetadata(spreadsheetId, updates) {
+			return scheduledWrite(
+				async () => {
 					const json = await authed(
-						`${API_BASE}/${encodeURIComponent(spreadsheetId)}:getByDataFilter`,
+						`${API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchUpdateByDataFilter`,
 						{
 							method: 'POST',
 							headers: { 'Content-Type': 'application/json' },
 							body: JSON.stringify({
-								dataFilters: [{ developerMetadataLookup: { metadataId } }],
-								includeGridData: true,
+								valueInputOption: 'USER_ENTERED',
+								data: updates.map((u) => ({
+									dataFilter: { developerMetadataLookup: { metadataId: u.metadataId } },
+									majorDimension: 'ROWS',
+									values: [u.values],
+								})),
 							}),
 						},
-						'readByMetadata'
+						'updateByMetadata'
 					)
-					const sheets = json?.sheets ?? []
-					// Sheet rows are 1-based: grid rowData[i] in a block with
-					// startRow s sits at sheet row s + i + 1. The metadata's own
-					// dimensionRange selects within the response: offset the
-					// response block start by (loc - blockStart).
-					const dev = (json?.matchedDeveloperMetadata as any[])?.[0]?.developerMetadata
-					const locStart = dev?.location?.dimensionRange?.startIndex
-					// Collect every grid row with its 1-based sheet row, then pick by the
-					// metadata location (locStart is 0-based).
-					const gridRows: { cells: SheetsCell[]; sheetRow: number }[] = []
-					for (const s of sheets) {
-						for (const d of s?.data ?? []) {
-							const base = d?.startRow ?? 0
-							const list = d?.rowData ?? []
-							for (let i = 0; i < list.length; i++) {
-								gridRows.push({
-									cells: ((list[i]?.values ?? []) as any[]).map(cellFromApi),
-									sheetRow: base + i + 1,
-								})
-							}
-						}
-					}
-					if (gridRows.length > 0) {
-						const wantRow = typeof locStart === 'number' ? locStart + 1 : gridRows[0].sheetRow
-						const hit = gridRows.find((g) => g.sheetRow === wantRow) ?? gridRows[0]
-						rows.push({ metadataId, cells: hit.cells, rowIndex: hit.sheetRow })
-					}
-				}
-				return { rows }
-			})
-		},
-		async updateByMetadata(spreadsheetId, updates) {
-			const json = await authed(
-				`${API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchUpdateByDataFilter`,
-				{
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						valueInputOption: 'USER_ENTERED',
-						data: updates.map((u) => ({
-							dataFilter: { developerMetadataLookup: { metadataId: u.metadataId } },
-							majorDimension: 'ROWS',
-							values: [u.values],
-						})),
-					}),
+					return { updated: json?.totalUpdatedRows ?? updates.length }
 				},
-				'updateByMetadata'
+				{ operation: 'updateByMetadata', spreadsheetId }
 			)
-			return { updated: json?.totalUpdatedRows ?? updates.length }
 		},
 		async appendToTable(spreadsheetId, tableId, values, sheetId?: number) {
-			let json: any
-			try {
-				json = await authed(
-					`${API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
-					{
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify({
-							requests: [
-								{
-									appendCells: {
-										...(typeof sheetId === 'number' ? { sheetId } : null),
-										tableId,
-										rows: [{ values: values.map(toCellValue) }],
-										fields: 'userEnteredValue',
-									},
-								},
-							],
-							includeSpreadsheetInResponse: false,
-						}),
-					},
-					'appendToTable'
-				)
-			} catch (err) {
-				const status = errStatus(err)
-				if (err instanceof SheetsError && err.code === 'INDETERMINATE') throw err
-				if (
-					err instanceof SheetsError &&
-					(err.code === 'NETWORK' || err.code === 'QUOTA' || status === 500 || status === 503)
-				) {
-					throw new SheetsError(
-						'INDETERMINATE',
-						`Append may have completed but confirmation was lost (${err.message}); recover with prepareTable (do not re-append).`,
-						{ spreadsheetId, operation: 'appendToTable' }
-					)
-				}
-				throw err
-			}
-			const updatedRange: string | undefined =
-				json?.replies?.[0]?.appendCells?.updates?.updatedRange ??
-				json?.replies?.[0]?.appendCells?.tableRange
-			return { appendedRowIndex: updatedRange ? parseA1Row(updatedRange) : null }
+			return scheduledWrite(
+				async () => {
+					let json: any
+					try {
+						json = await authed(
+							`${API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+							{
+								method: 'POST',
+								headers: { 'Content-Type': 'application/json' },
+								body: JSON.stringify({
+									requests: [
+										{
+											appendCells: {
+												...(typeof sheetId === 'number' ? { sheetId } : null),
+												tableId,
+												rows: [{ values: values.map(toCellValue) }],
+												fields: 'userEnteredValue',
+											},
+										},
+									],
+									includeSpreadsheetInResponse: false,
+								}),
+							},
+							'appendToTable'
+						)
+					} catch (err) {
+						const status = errStatus(err)
+						if (err instanceof SheetsError && err.code === 'INDETERMINATE') throw err
+						if (
+							err instanceof SheetsError &&
+							err.details?.definiteUncommitted !== true &&
+							(err.code === 'NETWORK' || err.code === 'QUOTA' || status === 500 || status === 503)
+						) {
+							throw new SheetsError(
+								'INDETERMINATE',
+								`Append may have completed but confirmation was lost (${err.message}); recover with prepareTable (do not re-append).`,
+								{ spreadsheetId, operation: 'appendToTable' }
+							)
+						}
+						throw err
+					}
+					const updatedRange: string | undefined =
+						json?.replies?.[0]?.appendCells?.updates?.updatedRange ??
+						json?.replies?.[0]?.appendCells?.tableRange
+					return { appendedRowIndex: updatedRange ? parseA1Row(updatedRange) : null }
+				},
+				{ operation: 'appendToTable', spreadsheetId }
+			)
 		},
 		async createRowMetadata(spreadsheetId, entries) {
-			const json = await authed(
-				`${API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
-				{
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						requests: entries.map((e) => ({
-							createDeveloperMetadata: {
-								developerMetadata: {
-									metadataKey: SHEETS_ROW_METADATA_KEY,
-									metadataValue: e.value,
-									location: {
-										dimensionRange: {
-											sheetId: e.sheetId,
-											dimension: 'ROWS',
-											startIndex: e.rowIndex - 1,
-											endIndex: e.rowIndex,
+			return scheduledWrite(
+				async () => {
+					const json = await authed(
+						`${API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+						{
+							method: 'POST',
+							headers: { 'Content-Type': 'application/json' },
+							body: JSON.stringify({
+								requests: entries.map((e) => ({
+									createDeveloperMetadata: {
+										developerMetadata: {
+											metadataKey: SHEETS_ROW_METADATA_KEY,
+											metadataValue: e.value,
+											location: {
+												dimensionRange: {
+													sheetId: e.sheetId,
+													dimension: 'ROWS',
+													startIndex: e.rowIndex - 1,
+													endIndex: e.rowIndex,
+												},
+											},
+											visibility: 'DOCUMENT',
 										},
 									},
-									visibility: 'DOCUMENT',
-								},
-							},
-						})),
-					}),
+								})),
+							}),
+						},
+						'createRowMetadata'
+					)
+					const ids: number[] = ((json?.replies ?? []) as any[])
+						.map((r) => r?.createDeveloperMetadata?.developerMetadata?.metadataId)
+						.filter((v: unknown) => typeof v === 'number')
+					return { ids }
 				},
-				'createRowMetadata'
+				{ operation: 'createRowMetadata', spreadsheetId }
 			)
-			const ids: number[] = ((json?.replies ?? []) as any[])
-				.map((r) => r?.createDeveloperMetadata?.developerMetadata?.metadataId)
-				.filter((v: unknown) => typeof v === 'number')
-			return { ids }
 		},
 		async deleteRowMetadata(spreadsheetId, metadataIds: readonly number[]) {
-			await authed(
-				`${API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
-				{
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						requests: metadataIds.map((metadataId) => ({
-							deleteDeveloperMetadata: {
-								dataFilter: { developerMetadataLookup: { metadataId } },
-							},
-						})),
-					}),
+			return scheduledWrite(
+				async () => {
+					await authed(
+						`${API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+						{
+							method: 'POST',
+							headers: { 'Content-Type': 'application/json' },
+							body: JSON.stringify({
+								requests: metadataIds.map((metadataId) => ({
+									deleteDeveloperMetadata: {
+										dataFilter: { developerMetadataLookup: { metadataId } },
+									},
+								})),
+							}),
+						},
+						'deleteRowMetadata'
+					)
 				},
-				'deleteRowMetadata'
+				{ operation: 'deleteRowMetadata', spreadsheetId }
 			)
 		},
 		async findRowMetadata(spreadsheetId, key, values) {
-			const out: SheetsRowMetadata[] = await safeRead(async () => {
-				const json = await authed(
-					`${API_BASE}/${encodeURIComponent(spreadsheetId)}/developerMetadata:search`,
-					{
-						method: 'POST',
-						headers: { 'Content-Type': 'application/json' },
-						body: JSON.stringify({
-							dataFilters: values.map((value) => ({
-								developerMetadataLookup: { metadataKey: key, metadataValue: value },
-							})),
-						}),
-					},
-					'findRowMetadata'
-				)
-				const matched = json?.matchedDeveloperMetadata ?? []
-				return (matched as any[]).map((m) => ({
-					metadataId: m?.developerMetadata?.metadataId as number,
-					key,
-					value: m?.developerMetadata?.metadataValue as string,
-					rowIndex: (m?.developerMetadata?.location?.dimensionRange?.startIndex ?? 0) + 1,
-					sheetId: m?.developerMetadata?.location?.dimensionRange?.sheetId ?? 0,
-				})) as SheetsRowMetadata[]
-			})
+			const out: SheetsRowMetadata[] = await safeRead(
+				async () => {
+					const json = await authed(
+						`${API_BASE}/${encodeURIComponent(spreadsheetId)}/developerMetadata:search`,
+						{
+							method: 'POST',
+							headers: { 'Content-Type': 'application/json' },
+							body: JSON.stringify({
+								dataFilters: values.map((value) => ({
+									developerMetadataLookup: { metadataKey: key, metadataValue: value },
+								})),
+							}),
+						},
+						'findRowMetadata'
+					)
+					const matched = json?.matchedDeveloperMetadata ?? []
+					return (matched as any[]).map((m) => ({
+						metadataId: m?.developerMetadata?.metadataId as number,
+						key,
+						value: m?.developerMetadata?.metadataValue as string,
+						rowIndex: (m?.developerMetadata?.location?.dimensionRange?.startIndex ?? 0) + 1,
+						sheetId: m?.developerMetadata?.location?.dimensionRange?.sheetId ?? 0,
+					})) as SheetsRowMetadata[]
+				},
+				{ operation: 'findRowMetadata', spreadsheetId, signal: options.signal }
+			)
 			return out
 		},
 	}

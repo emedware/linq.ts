@@ -44,3 +44,5 @@ export {
 	SheetsCacheServer,
 	setupSheetsCacheSheets,
 } from './cache-server'
+export type { SheetsLedgerHost } from './scheduling'
+export { AppsScriptSheetsAdmissionStore, tryReserveSheetsAdmission } from './scheduling'

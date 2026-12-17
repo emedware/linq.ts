@@ -4,12 +4,15 @@ export type { GoogleApiClient } from './adapters'
 export { wrapGoogleClient } from './adapters'
 export { decodeCell } from './decode'
 export { fetchDiscovery, resolveTable } from './discovery'
-export type { SheetsErrorCode, SheetsRetryability } from './errors'
+export type { SheetsErrorCode, SheetsErrorDetails, SheetsRetryability } from './errors'
 export {
 	cellAddress,
+	isQuotaTransportError,
 	mapTransportError,
+	parseRetryAfterMs,
 	redactTransportMessage,
 	SheetsError,
+	transportErrorDetails,
 	withReadBackoff,
 } from './errors'
 export type { PreparedTableInfo } from './provider'
@@ -19,6 +22,37 @@ export {
 	GoogleSheetsTable,
 	GoogleSheetsTransaction,
 } from './provider'
+export type {
+	SheetsAdmissionStore,
+	SheetsCallBudget,
+	SheetsQuotaKeys,
+	SheetsRequestKind,
+	SheetsReserveRequest,
+	SheetsScheduleContext,
+	SheetsSchedulerClock,
+	SheetsSchedulerOptions,
+	SheetsScheduleStatus,
+	SheetsTryReserveResult,
+} from './scheduling'
+export {
+	canBatchGridRanges,
+	chargeSheetsCall,
+	classifySheetsRetry,
+	createSheetsCallBudget,
+	createSheetsRequestScheduler,
+	gridRangeCellCount,
+	MemorySheetsAdmissionStore,
+	markSheetsTransportScheduled,
+	SHEETS_MAX_BATCH_CELLS,
+	SHEETS_MAX_BATCH_RANGES,
+	SHEETS_SCHEDULER_DEFAULTS,
+	SheetsRequestScheduler,
+	SheetsScheduleCancelledError,
+	SheetsScheduleOverflowError,
+	scheduleSheetsCall,
+	tryReserveSheetsAdmission,
+	withSheetsCallAdmission,
+} from './scheduling'
 export { fetchTableRows, SheetsQueryable } from './source'
 export type {
 	GoogleSheetsDiagnostics,

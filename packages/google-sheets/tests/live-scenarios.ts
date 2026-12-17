@@ -9,6 +9,15 @@
 // deterministic mirrors in live-scenarios.test.ts lock the composition +
 // verification logic without network; this registry drives the live pass.
 import { createFetchSheetsTransport } from '../src/auth-browser'
+import { createSheetsRequestScheduler, type SheetsRequestScheduler } from '../src/scheduling'
+
+let sharedLiveScheduler: SheetsRequestScheduler | null = null
+export function liveScheduler(): SheetsRequestScheduler {
+	if (!sharedLiveScheduler)
+		sharedLiveScheduler = createSheetsRequestScheduler({ deadlineMs: 180_000, maxAttempts: 10 })
+	return sharedLiveScheduler
+}
+
 import { GoogleSheetsStore } from '../src/provider'
 import { createRawClient, findSheet } from './live-raw'
 import {
@@ -77,7 +86,11 @@ export async function createLiveCtx(
 	const { acquireLiveTokenSupplier } = await import('./live-auth')
 	const supplier = await acquireLiveTokenSupplier()
 	const diagnostics = diag()
-	const transport = createFetchSheetsTransport(supplier, { backoffBaseMs: 150 })
+	// One shared scheduler for the whole live run (provider path): burst
+	// quota waits queue inside a 120s deadline instead of failing scenarios.
+	// (Module-level singleton survives per-scenario contexts, like the real
+	// quota window.)
+	const transport = createFetchSheetsTransport(supplier, { scheduler: liveScheduler() })
 	const provider = new GoogleSheetsStore(
 		{ spreadsheetId, keys: [{ tableName, keys: ['id'] }] },
 		transport,

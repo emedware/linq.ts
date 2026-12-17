@@ -2,6 +2,7 @@
 import { mapTransportError, SheetsError, withReadBackoff } from './errors'
 import type {
 	GoogleSheetsDiagnostics,
+	SheetsScheduledTransportMarker,
 	SheetsSpreadsheetMetadata,
 	SheetsTableMeta,
 	SheetsTransport,
@@ -26,9 +27,11 @@ export async function fetchDiscovery(opts: {
 	diag?.requests.push({ op: 'getSpreadsheetMetadata' })
 	let snap: SheetsSpreadsheetMetadata
 	try {
-		snap = await withReadBackoff(() => transport.getSpreadsheetMetadata(spreadsheetId), {
-			isSafeRead: true,
-		})
+		snap = await ((transport as SheetsTransport & SheetsScheduledTransportMarker).sheetsScheduled
+			? transport.getSpreadsheetMetadata(spreadsheetId)
+			: withReadBackoff(() => transport.getSpreadsheetMetadata(spreadsheetId), {
+					isSafeRead: true,
+				}))
 	} catch (e) {
 		throw mapTransportError(e, { spreadsheetId, operation: 'discover' })
 	}

@@ -2,12 +2,15 @@
 // Sheets FE fixture: login -> discover -> query -> prepare -> insert/update/delete.
 // Runs against a real spreadsheet with the packed library (not workspace:*).
 
+import { createDurableBatchExecutor, DurableBatchRegistry } from '@linq.ts/core/durable-batches'
 import { GoogleSheetsStore, type SheetsError } from '@linq.ts/google-sheets'
 import {
 	clearGoogleAccessToken,
 	createFetchSheetsTransport,
 	requestGoogleAccessToken,
 } from '@linq.ts/google-sheets/auth-browser'
+import { createSheetsRequestScheduler } from '@linq.ts/google-sheets/scheduling'
+import { createIdbDurableBatchStorage, durableJournalDbConfig } from '@linq.ts/idb/durable-batches'
 
 type Row = Record<string, unknown>
 
@@ -65,6 +68,10 @@ function providerOrThrow(): GoogleSheetsStore {
 let transportRef:
 	| ({ getSpreadsheetMetadata(sid: string): Promise<any> } & Record<string, any>)
 	| null = null
+// One shared scheduler for the whole fixture session (task 5.2): the abort,
+// shared-transport and deferral scenarios below all coordinate through it.
+const fixtureScheduler = createSheetsRequestScheduler({ backoffBaseMs: 25, maxAttempts: 8 })
+;(window as any).__fixtureScheduler = fixtureScheduler
 let lastMeta: { tableName: string; columns: { columnName: string }[] }[] | null = null
 
 function currentTable(): string {
@@ -248,7 +255,7 @@ async function login() {
 	try {
 		token = await requestGoogleAccessToken({ clientId })
 		const held = token
-		const transport = createFetchSheetsTransport(() => held)
+		const transport = createFetchSheetsTransport(() => held, { scheduler: fixtureScheduler })
 		const origAppend = transport.appendToTable.bind(transport)
 		transport.appendToTable = async (sid: string, tableId: string, values: (unknown | null)[]) => {
 			const res = await origAppend(sid, tableId, values)
@@ -271,6 +278,160 @@ async function login() {
 		log(`login failed: ${errText(e)}`)
 	}
 }
+
+/**
+ * Scheduling scenarios (task 5.2), driven by check-part2 via window hooks:
+ *  - queued abort: a call cancelled while waiting never dispatches;
+ *  - two transports sharing one explicitly configured scheduler coordinate;
+ *  - server quota-deferral: a quota-deferred response keeps the caller
+ *    pending and re-sends the identical frozen request (same requestId);
+ *  - journal recovery: a durable envelope prepared before a simulated
+ *    close/reopen (fresh executor + storage over the same IDB) replays
+ *    with its exact ID/payload intact.
+ */
+async function runSchedulingScenarios(): Promise<string> {
+	const out: Record<string, unknown> = {}
+	const sched = fixtureScheduler
+
+	// (a) Queued abort: exhaust the read budget, queue a call, abort it.
+	const abortStore = createSheetsRequestScheduler({
+		backoffBaseMs: 25,
+		perPrincipalPerMinute: 1,
+		perProjectPerMinute: 1000,
+	})
+	let dispatched = 0
+	await abortStore.schedule(async () => ++dispatched, { kind: 'read', principal: 'abort-probe' })
+	const ac = new AbortController()
+	const queued = abortStore.schedule(
+		async () => {
+			dispatched += 100
+			return 'should-not-run'
+		},
+		{ kind: 'read', principal: 'abort-probe', signal: ac.signal }
+	)
+	ac.abort()
+	let abortOutcome = 'pending'
+	try {
+		await queued
+		abortOutcome = 'resolved'
+	} catch (e) {
+		abortOutcome = (e as Error).name
+	}
+	out.abortOutcome = abortOutcome
+	out.abortDispatched = dispatched
+
+	// (b) Two transports, one shared scheduler: a quota burst on transport A
+	// is absorbed by the shared retry owner; transport B reads through it.
+	const mock = (window as any).__sheetsMock as { quotaFailures: number; quotaHits: number }
+	if (mock && transportRef) {
+		mock.quotaFailures = 1
+		const t2 = createFetchSheetsTransport(() => 'synthetic-token', { scheduler: sched })
+		const probe = await sched.schedule(() => (t2 as any).getSpreadsheetMetadata(spreadsheetId()), {
+			kind: 'read',
+			operation: 'shared-probe',
+		})
+		out.sharedProbeTables = (probe as any)?.tables?.length ?? -1
+		out.quotaHits = mock.quotaHits
+	}
+
+	// (c) Server deferral: fake endpoint defers once with retryAfterMs, then
+	// accepts the SAME CoordRequest (identical requestId + payload).
+	const { SheetsCoordinationClient } = await import('@linq.ts/google-sheets/coordination')
+	const seenIds: string[] = []
+	let deferrals = 1
+	const endpoint = {
+		async call(req: any) {
+			seenIds.push(req.requestId)
+			if (deferrals > 0) {
+				deferrals--
+				return {
+					version: 1,
+					requestId: req.requestId,
+					outcome: 'quota-deferred',
+					message: 'quota deferred',
+					retryable: true,
+					retryAfterMs: 30,
+					quotaScope: 'write-quota',
+				}
+			}
+			return { version: 1, requestId: req.requestId, outcome: 'ok', affected: 1 }
+		},
+	}
+	const client = new SheetsCoordinationClient({
+		spreadsheetId: spreadsheetId(),
+		transport: endpoint as any,
+		scheduler: sched,
+	})
+	const res = await client.executeWrite({
+		tableName: 'Users',
+		keys: ['id'],
+		command: { kind: 'insert', rows: [{ id: 77 }] },
+		requestId: 'browser-defer-1',
+	})
+	out.deferOutcome = res.outcome
+	out.deferIds = seenIds
+
+	// (d) Journal recovery across close/reopen: prepare + dispatch against a
+	// deferring endpoint, then a FRESH executor/storage over the same IDB
+	// recovers the unresolved envelope with identity/payload intact.
+	const storage1 = createIdbDurableBatchStorage(durableJournalDbConfig('sheets-fe-journal'))
+	const registry = new DurableBatchRegistry()
+	const dispatchIds: string[] = []
+	let journalDeferrals = 1
+	registry.register({
+		operationKind: 'sheets.coordinated',
+		replaySafe: true,
+		resolveAuth: () => null,
+		dispatch: async (payload: any) => {
+			dispatchIds.push(payload.requestId)
+			if (journalDeferrals > 0) {
+				journalDeferrals--
+				const err = new Error('quota deferred') as Error & {
+					quotaDeferred?: boolean
+					retryAfterMs?: number
+				}
+				err.name = 'SheetsCoordinationError'
+				err.quotaDeferred = true
+				err.retryAfterMs = 30
+				throw err
+			}
+			return { outcome: 'ok' }
+		},
+		queryOutcome: async () => null,
+	})
+	const exec1 = createDurableBatchExecutor({ storage: storage1, registry, ownerGeneration: 1 })
+	const envelope = await exec1.prepare({
+		requestId: 'browser-journal-1',
+		operationKind: 'sheets.coordinated',
+		scope: { endpoint: 'sheets-coordination', storeId: spreadsheetId() },
+		payload: {
+			version: 1,
+			requestId: 'browser-journal-1',
+			operation: 'sheets.write',
+			spreadsheetId: spreadsheetId(),
+			tableName: 'Users',
+			command: { kind: 'insert', rows: [{ id: 88 }] },
+		},
+	})
+	const first = await exec1
+		.execute(envelope.requestId)
+		.catch((e: unknown) => ({ status: 'threw', note: String(e) }))
+	out.journalFirst = (first as any).status
+	// Simulate close/reopen: brand-new storage + executor, same database.
+	const storage2 = createIdbDurableBatchStorage(durableJournalDbConfig('sheets-fe-journal'))
+	const recovered = await storage2.get('browser-journal-1')
+	out.journalRecovered = recovered
+		? { requestId: recovered.requestId, state: recovered.state, payloadJson: recovered.payloadJson }
+		: null
+	const exec2 = createDurableBatchExecutor({ storage: storage2, registry, ownerGeneration: 2 })
+	const second = await exec2
+		.takeover('browser-journal-1')
+		.then((env) => exec2.execute(env.requestId))
+	out.journalSecond = second.status
+	out.journalDispatchIds = dispatchIds
+	return JSON.stringify(out)
+}
+;(window as any).__runSchedulingScenarios = runSchedulingScenarios
 
 function logout() {
 	token = null

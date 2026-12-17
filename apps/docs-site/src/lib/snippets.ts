@@ -1465,6 +1465,44 @@ await cache.push() // server allocates a positive key + remaps FK refs in one ba
 // Human edits are discovered on the next scan; schedule host maintenance:
 await maintainSheetsCache(transportSeam, 'fam')`,
 	},
+	'sheets-scheduling': {
+		lang: 'ts',
+		code: `// Quota-aware scheduling: one retry owner per actual Sheets request.
+// Scope: a scheduler promises capacity only for participating requests;
+// other apps sharing the project/principal still consume the same quota.
+import { createSheetsRequestScheduler } from '@linq.ts/google-sheets/scheduling'
+import { createFetchSheetsTransport } from '@linq.ts/google-sheets/auth-browser'
+
+const scheduler = createSheetsRequestScheduler({
+	quotaKeys: { project: 'my-project', principal: 'service-account' }, // stable, never token-derived
+	deadlineMs: 120_000, maxAttempts: 8, backoffBaseMs: 1000, backoffCapMs: 32_000,
+})
+const transport = createFetchSheetsTransport(getToken, { scheduler })
+// Share ONE scheduler across transports/clients to coordinate them:
+const rows = await transport.readGridValues(spreadsheetId, range) // promise stays pending through quota waits
+// Observe delay without secrets:
+scheduler.schedule(() => transport.getSpreadsheetMetadata(spreadsheetId), {
+	kind: 'read', operation: 'discover',
+	onStatus: (s) => console.log(s.state, s.waitReason, s.nextEligibleAt),
+})`,
+	},
+	'sheets-scheduling-server': {
+		lang: 'ts',
+		code: `// Server admission (Apps Script / Node hosts): reserve BEFORE the business
+// lock; quota waits never hold the lock. Sync handlers return a structured
+// quota-deferred response (retryAfterMs + quotaScope) instead of sleeping.
+import { AppsScriptSheetsAdmissionStore } from '@linq.ts/google-sheets/coordination-server'
+
+const admission = new AppsScriptSheetsAdmissionStore(
+	{
+		get: (k) => PropertiesService.getScriptProperties().getProperty(k),
+		set: (k, v) => PropertiesService.getScriptProperties().setProperty(k, v),
+	},
+	undefined,
+	{ lock: LockService.getScriptLock() }, // serializes the short ledger reserve across invocations
+)
+const coordinator = createAppsScriptCoordinator({ transport, batch, admission, admissionCost: 8 })`,
+	},
 	'sheets-errors': {
 		lang: 'ts',
 		code: `// blanks -> null; bad cells raise table/column/cell context
