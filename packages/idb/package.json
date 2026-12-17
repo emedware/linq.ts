@@ -15,7 +15,7 @@
   "packageManager": "pnpm@10.7.1",
   "license": "MIT",
   "author": {
-    "name": "François Marie De Mey",
+    "name": "Fran\u00e7ois Marie De Mey",
     "email": "fmdm@emedware.dev",
     "url": "https://github.com/eddow"
   },
@@ -47,6 +47,11 @@
       "types": "./dist/durable-entry.d.ts",
       "import": "./dist/durable-entry.js",
       "require": "./dist/durable-entry.cjs"
+    },
+    "./cache-auto": {
+      "types": "./dist/cache-auto-entry.d.ts",
+      "import": "./dist/cache-auto-entry.js",
+      "require": "./dist/cache-auto-entry.cjs"
     }
   },
   "scripts": {

@@ -76,6 +76,7 @@ const driftChecks = [
   { key: 'mongodb-aggregation', markers: ['toPipeline()', 'toQueryPlan()', '$lookup'] },
   { key: 'postgrest-provider', markers: ['PostgrestProvider', 'toRequestPlan()', 'uniqueKeys'] },
   { key: 'postgrest-paging', markers: ['count()', 'single()', 'throws: filter after window'] },
+  { key: 'cache-auto-sync', markers: ["from '@linq.ts/idb/cache-auto'", 'startAutoSync', 'subscribeStatus'] },
   { key: 'sheets-cache', markers: ["from '@linq.ts/google-sheets/cache'", 'allowParticipatingAppConsistency', 'maintainSheetsCache'] },
   { key: 'sheets-scheduling', markers: ["from '@linq.ts/google-sheets/scheduling'", 'createSheetsRequestScheduler', 'quotaKeys'] },
   { key: 'home-install', markers: ['@linq.ts/knex', '@linq.ts/idb'] },

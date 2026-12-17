@@ -106,7 +106,17 @@ preference; IndexedDB is the source of truth. The browser HTTP client is
 no remote provider, driver, or server import); `@linq.ts/idb/cache` imports no
 remote provider implementation. Its intentional local dependency is the
 cached-table LINQ execution over IndexedDB itself. Cross-tab safety uses Web Locks +
-BroadcastChannel (configurable via `coordination`). Shared multi-store native
+BroadcastChannel (configurable via `coordination`). Observable status comes from
+`getStatus(part?)` / `subscribeStatus(listener)` (pending count + write revision,
+last outcome/error, conflict-pending, reset-required — pending/cursor/reset derived from
+IndexedDB after reload), and
+`resetPartition(part?)` purges one partition for logout/POV-wipe; `storageEstimate()`
+wraps `navigator.storage.estimate()` and rejects explicitly where unsupported.
+Optional automatic synchronization lives in `@linq.ts/idb/cache-auto`:
+`startAutoSync(cache, options)` runs startup/reconnect/visibility sync (plus optional
+debounced push and interval polling), single-flight and leader-only across tabs,
+with RAM exponential backoff and a strict conflict barrier — it never resolves
+conflicts implicitly. Shared multi-store native
 transactions are also available directly: `runSharedIdbTransaction(config,
 stores, fn)` from `@linq.ts/idb/shared`; the provider's `transaction()` stages
 across stores and flushes in one native transaction at commit.

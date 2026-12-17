@@ -216,6 +216,53 @@ describe('browser cached store review regressions', () => {
 		await db.destroy()
 	})
 
+	it('resolve preserves pending edits on keys touched remotely by the candidate', async () => {
+		const { db, cache } = await makePair()
+		await cache.pull()
+		await cache.from<Parent>('parents').update({ id: 1 }, { name: 'local-1' })
+		await db('parents').where('id', 1).update({ name: 'remote-1' })
+		await db('parents').where('id', 2).update({ name: 'remote-2' })
+		expect((await cache.pull()).status).to.equal('conflicted')
+		// Local edit on a key the candidate also touched remotely, made while the
+		// conflict is pending: resolve() must keep it pending and visible.
+		await cache.from<Parent>('parents').update({ id: 2 }, { name: 'local-2-later' })
+		expect((await cache.resolve([{ table: 'parents', key: 1, choice: 'remote' }])).status).to.equal(
+			'applied'
+		)
+		const rows = await cache.from<Parent>('parents').toArray()
+		expect(rows.find((r) => r.id === 1)?.name).to.equal('remote-1')
+		expect(rows.find((r) => r.id === 2)?.name).to.equal('local-2-later')
+		const pend = await cache.pendingChanges()
+		expect(pend.find((p) => p.key === 2)?.row?.name).to.equal('local-2-later')
+		expect(pend.some((p) => p.key === 1)).to.equal(false)
+		await db.destroy()
+	})
+
+	it('partial resolve remote decision drops that key pending after final resolve', async () => {
+		const { db, cache } = await makePair()
+		await cache.pull()
+		await cache.from<Parent>('parents').update({ id: 1 }, { name: 'local-1' })
+		await cache.from<Parent>('parents').update({ id: 2 }, { name: 'local-2' })
+		await db('parents')
+			.whereIn('id', [1, 2])
+			.update({ name: db.raw("name || '-remote'") })
+		expect((await cache.pull()).status).to.equal('conflicted')
+		const partial = await cache.resolve([{ table: 'parents', key: 1, choice: 'remote' }])
+		expect(partial.status).to.equal('conflicted')
+		expect((await cache.resolve([{ table: 'parents', key: 2, choice: 'local' }])).status).to.equal(
+			'applied'
+		)
+		const pend = await cache.pendingChanges()
+		expect(pend.some((p) => p.key === 1)).to.equal(false)
+		expect(pend.some((p) => p.key === 2)).to.equal(true)
+		const row1 = await cache
+			.from<Parent>('parents')
+			.where((r) => r.id === 1)
+			.first()
+		expect(row1.name).to.equal('P1-remote')
+		await db.destroy()
+	})
+
 	describe('browser client via core/cache-http without a Knex import in the client graph (2.2)', () => {
 		it('generic fetch transport works with the cached store over real HTTP handlers', async () => {
 			const db = knex({

@@ -1338,6 +1338,21 @@ const outcome = await cache.pull() // 'conflicted' -> resolve([...]) before push
 await cache.resolve([{ table: 'parents', key: 1, choice: 'local' }]) // or 'remote' / 'replacement'
 await cache.push()`,
 	},
+	'cache-auto-sync': {
+		lang: 'ts',
+		code: `// Optional automatic sync: leader-only, single-flight, conflict-barriered.
+import { startAutoSync } from '@linq.ts/idb/cache-auto'
+
+const auto = startAutoSync(cache, {
+	debounceMs: 250, // coalesce bursts of local writes into one push
+	subscribeInvalidations: (signal) => subscribeSse('/changes', signal), // host-owned SSE/WS
+})
+await auto.whenIdle() // startup sync; reconnect/visibility triggers are built in
+const unsubStatus = cache.subscribeStatus((s) => renderSyncBadge(s.pendingCount, s.conflictPending))
+await cache.resetPartition() // logout/POV wipe: purges one partition only
+console.log(await cache.storageEstimate()) // rejects explicitly where unsupported
+auto.stop() // manual pull()/push()/sync() keep working`,
+	},
 	'durable-batches': {
 		lang: 'ts',
 		code: `// Durable client batches: crash-after-commit recovery (add-durable-client-batches)

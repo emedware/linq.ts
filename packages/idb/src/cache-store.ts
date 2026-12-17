@@ -161,6 +161,7 @@ interface MetaRec {
 	nextTemp: number
 	generation: number
 	authGeneration?: string
+	resetRequired?: boolean
 }
 interface RowRec {
 	id: string
@@ -221,6 +222,37 @@ export interface Resolution {
 	row?: Record<string, unknown>
 }
 
+/**
+ * Observable sync status snapshot (`getStatus`/`subscribeStatus`, task 1.1).
+ * `pendingCount` and the durable fields are derived from IndexedDB state;
+ * `syncing`, `lastSyncAt`, `lastOutcome`/`lastError`, and the candidate-derived
+ * `conflictPending` are RAM state of this tab's store instance (reload-derived
+ * status still reports durable pending/cursor truth — see `cursor`).
+ */
+export interface CacheStatusSnapshot {
+	partition: string
+	pov: string
+	pendingCount: number
+	/** Monotonic RAM counter incremented on local writes (drives debounced push without false triggers). */
+	pendingRevision: number
+	syncing: boolean
+	lastSyncAt: number | null
+	lastOutcome: string | null
+	lastError: string | null
+	conflictPending: boolean
+	conflictCount: number
+	resetRequired: boolean
+	/** Durable journal state for the partition when a submission is unresolved (add-durable-client-batches). */
+	durableState: string | null
+	cursor: CacheSyncCursor | null
+}
+export type CacheStatusListener = (status: CacheStatusSnapshot) => void
+/** Storage estimate shape mirroring `navigator.storage.estimate()`. */
+export interface CacheStorageEstimate {
+	usage: number | null
+	quota: number | null
+}
+
 export class BrowserCachedStore extends AStore<string> implements Transaction<string> {
 	private povValue: string
 	private candidate: {
@@ -237,6 +269,16 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 	private ownerGeneration = 1
 	private readonly coordination: CacheCoordination
 	private readonly dbConfig: IndexedDbConfig
+	// --- observable status (add-auto-cache-sync 1.1) ---
+	private readonly statusListeners = new Set<CacheStatusListener>()
+	private readonly statusDirtyPartitions = new Set<string>()
+	private statusScheduled = false
+	private readonly statusSyncingByPart = new Map<string, number>()
+	private readonly statusLastSyncAtByPart = new Map<string, number>()
+	private readonly statusLastOutcomeByPart = new Map<string, string>()
+	private readonly statusLastErrorByPart = new Map<string, string>()
+	private readonly statusPendingRevisionByPart = new Map<string, number>()
+	private statusCache = new Map<string, CacheStatusSnapshot>()
 	constructor(
 		dbConfig: IndexedDbConfig,
 		private readonly descriptor: CacheSyncStoreDescriptor,
@@ -263,8 +305,15 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 	get partition(): string {
 		return this.part()
 	}
+	/** Public: cross-tab coordination seam (auto-sync leader election reuses it). */
+	get __coordination(): CacheCoordination {
+		return this.coordination
+	}
 	setPOV(pov: string): void {
 		this.povValue = pov
+		void this.getStatus(this.part(pov))
+			.then(() => this.notifyStatus(this.part(pov)))
+			.catch(() => this.notifyStatus(this.part(pov)))
 		this.coordination.publish?.({
 			type: 'cache-pov-switch',
 			partition: this.part(pov),
@@ -275,8 +324,12 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 	private part(pov = this.povValue): string {
 		return partitionOf(this.descriptor.storeId, pov)
 	}
-	private lockKey(pov = this.povValue): string {
-		return `linq-cache-sync:${this.part(pov)}`
+	/** Partition-bound lock key: safe when a pinned operation runs after a POV switch. */
+	private lockKeyForPart(partition: string): string {
+		return `linq-cache-sync:${partition}`
+	}
+	private povOf(partition: string): string {
+		return partition.split('\u0000')[1] ?? this.povValue
 	}
 	from<Entry extends object>(table: string): CachedTable<Entry> {
 		tableDescriptor(this.descriptor, table)
@@ -316,7 +369,7 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 		{
 			const all = await this.journalStorage().list({
 				storeId: this.descriptor.storeId,
-				pov: part.split('\u0000')[1] ?? this.povValue,
+				pov: this.povOf(part),
 			})
 			return (
 				all.find(
@@ -341,14 +394,14 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 	 * terminal result; unsupported uncertain outcomes become
 	 * reconciliation-required (never blindly resent).
 	 */
-	async recoverDurable(): Promise<PushOutcome> {
-		const part = this.part()
-		const record = await this.journalRecord(part)
+	async recoverDurable(part?: string): Promise<PushOutcome> {
+		const target = part ?? this.part()
+		const record = await this.journalRecord(target)
 		if (!record) return { status: 'noop', conflicts: [], mappings: [], affected: 0 }
-		return this.coordination.withLock(this.lockKey(), async () => {
-			const current = await this.journalRecord(part)
+		return this.coordination.withLock(this.lockKeyForPart(target), async () => {
+			const current = await this.journalRecord(target)
 			if (!current) return { status: 'noop' as const, conflicts: [], mappings: [], affected: 0 }
-			return this.recoverDurableLocked(part, current)
+			return this.recoverDurableLocked(target, current)
 		})
 	}
 	/** Recovery body; caller MUST hold the partition lock. */
@@ -432,16 +485,19 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 	 * recovery): bumps the persisted ownerGeneration so the previous owner
 	 * can no longer acknowledge. Returns the updated envelope.
 	 */
-	async takeoverDurable(): Promise<DurableBatchEnvelope | null> {
-		const record = await this.journalRecord()
-		if (!record) return null
-		const gen = Math.max(this.ownerGeneration, record.ownerGeneration + 1)
-		this.ownerGeneration = gen
-		return this.journalStorage().transition(
-			record.requestId,
-			{ state: record.state, ownerGeneration: record.ownerGeneration },
-			{ ownerGeneration: gen }
-		)
+	async takeoverDurable(part?: string): Promise<DurableBatchEnvelope | null> {
+		const target = part ?? this.part()
+		return this.coordination.withLock(this.lockKeyForPart(target), async () => {
+			const record = await this.journalRecord(target)
+			if (!record) return null
+			const gen = Math.max(this.ownerGeneration, record.ownerGeneration + 1)
+			this.ownerGeneration = gen
+			return this.journalStorage().transition(
+				record.requestId,
+				{ state: record.state, ownerGeneration: record.ownerGeneration },
+				{ ownerGeneration: gen }
+			)
+		})
 	}
 	/** Explicit reconciliation after an uncertain outcome: retain local edits, drop the journal record WITHOUT claiming remote rollback. */
 	async discardDurableSubmission(
@@ -454,6 +510,9 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 			{ state: record.state, ownerGeneration: record.ownerGeneration },
 			{ state: 'completed', reconciliationNote: note }
 		)
+		const discPart = this.part()
+		await this.getStatus(discPart).catch(() => undefined)
+		this.notifyStatus(discPart)
 	}
 	private async withDb<T>(fn: (db: IdbDatabase) => Promise<T>): Promise<T> {
 		const db = await openDatabase(this.dbConfig)
@@ -484,7 +543,7 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 	private async ensureMeta(part = this.part()): Promise<MetaRec> {
 		const m = await this.meta(part)
 		if (m) return m
-		const pov = part.split('\u0000')[1] ?? this.povValue
+		const pov = this.povOf(part)
 		const fresh: MetaRec = {
 			partition: part,
 			pov,
@@ -546,7 +605,183 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 	get __config(): IndexedDbConfig {
 		return this.dbConfig
 	}
-
+	/** Purge ALL durable state for exactly one partition in one shared native transaction (task 1.2); other partitions untouched, next pull bootstraps. */
+	async resetPartition(part?: string): Promise<void> {
+		const partition = part ?? this.part()
+		const pov = this.povOf(partition)
+		await runSharedIdbTransaction(
+			this.dbConfig,
+			[
+				CACHE_ROWS_STORE,
+				CACHE_PENDING_STORE,
+				CACHE_STAGE_STORE,
+				CACHE_META_STORE,
+				CACHE_JOURNAL_STORE,
+			],
+			async (tx) => {
+				const ops: Promise<unknown>[] = []
+				const wipe = async (store: string, pred: (r: Record<string, any>) => boolean) => {
+					const os = tx.objectStore(store)
+					const all = (await storeGetAll(os)) as Record<string, any>[]
+					for (const r of all) if (pred(r)) ops.push(storeDelete(os, r.id ?? r.requestId))
+				}
+				await wipe(CACHE_ROWS_STORE, (r) => String(r.id).startsWith(`${partition}\u0000`))
+				await wipe(CACHE_PENDING_STORE, (r) => String(r.id).startsWith(`${partition}\u0000`))
+				await wipe(CACHE_STAGE_STORE, (r) => String(r.id).startsWith(`${partition}\u0000`))
+				const metaOs = tx.objectStore(CACHE_META_STORE)
+				if ((await storeGet(metaOs, partition)) !== undefined)
+					ops.push(storeDelete(metaOs, partition))
+				await wipe(
+					CACHE_JOURNAL_STORE,
+					(r) => r.scope?.storeId === this.descriptor.storeId && r.scope?.pov === pov
+				)
+				await Promise.all(ops)
+			}
+		)
+		if (this.candidate?.partition === partition) this.candidate = null
+		await this.recordStatus('reset', { part: partition, clearReset: true })
+	}
+	/** Storage estimate via `navigator.storage.estimate()`; rejects explicitly when unsupported (never fabricated numbers). */
+	async storageEstimate(): Promise<CacheStorageEstimate> {
+		const nav = (
+			globalThis as {
+				navigator?: { storage?: { estimate?: () => Promise<{ usage?: number; quota?: number }> } }
+			}
+		).navigator
+		if (!nav?.storage || typeof nav.storage.estimate !== 'function')
+			throw new Error(
+				'storage estimation is unavailable on this platform (navigator.storage.estimate missing); refusing to report fabricated usage.'
+			)
+		const est = await nav.storage.estimate()
+		return { usage: est.usage ?? null, quota: est.quota ?? null }
+	}
+	// --- observable status (add-auto-cache-sync 1.1) ---
+	/** Current sync status for a partition (defaults to the active POV). Reads durable pending/cursor/journal state from IndexedDB, so status after a reload reflects stored truth, not only RAM. */
+	async getStatus(part?: string): Promise<CacheStatusSnapshot> {
+		const partition = part ?? this.part()
+		const [pend, meta] = await Promise.all([this.pending(partition), this.meta(partition)])
+		let durableState: string | null = null
+		if (this.durableEnabled) {
+			try {
+				durableState = (await this.journalRecord(partition))?.state ?? null
+			} catch {
+				durableState = null
+			}
+		}
+		const candidateHere = this.candidate?.partition === partition ? this.candidate : null
+		const snapshot: CacheStatusSnapshot = {
+			partition,
+			pov: this.povOf(partition),
+			pendingCount: pend.length,
+			pendingRevision: this.statusPendingRevisionByPart.get(partition) ?? 0,
+			syncing: (this.statusSyncingByPart.get(partition) ?? 0) > 0,
+			lastSyncAt: this.statusLastSyncAtByPart.get(partition) ?? null,
+			lastOutcome: this.statusLastOutcomeByPart.get(partition) ?? null,
+			lastError: this.statusLastErrorByPart.get(partition) ?? null,
+			conflictPending: candidateHere != null && candidateHere.conflicts.length > 0,
+			conflictCount: candidateHere?.conflicts.length ?? 0,
+			resetRequired: meta?.resetRequired === true,
+			durableState,
+			cursor: meta?.cursor ?? null,
+		}
+		this.statusCache.set(partition, snapshot)
+		return clone(snapshot)
+	}
+	/** Cached last-built snapshot for a partition (sync path used by auto-sync). */
+	peekStatus(part?: string): CacheStatusSnapshot | undefined {
+		return this.statusCache.get(part ?? this.part())
+	}
+	/** Subscribe to status changes (coalesced per microtask, listener-isolated); returns unsubscribe. */
+	subscribeStatus(listener: CacheStatusListener): () => void {
+		this.statusListeners.add(listener)
+		return () => {
+			this.statusListeners.delete(listener)
+		}
+	}
+	private notifyStatus(partition?: string): void {
+		if (this.statusListeners.size === 0) return
+		this.statusDirtyPartitions.add(partition ?? this.part())
+		if (this.statusScheduled) return
+		this.statusScheduled = true
+		queueMicrotask(() => {
+			this.statusScheduled = false
+			if (this.statusDirtyPartitions.size === 0) return
+			const parts = [...this.statusDirtyPartitions]
+			this.statusDirtyPartitions.clear()
+			for (const part of parts) {
+				const snapshot = this.statusCache.get(part)
+				if (!snapshot) continue
+				for (const listener of [...this.statusListeners]) {
+					try {
+						listener(clone(snapshot))
+					} catch {
+						/* listener errors are isolated */
+					}
+				}
+			}
+		})
+	}
+	private async recordStatus(
+		outcome: string | null,
+		opts?: { error?: unknown; resetRequired?: boolean; clearReset?: boolean; part?: string }
+	): Promise<void> {
+		const part = opts?.part ?? this.part()
+		if (opts?.clearReset || opts?.resetRequired) {
+			const meta = await this.ensureMeta(part)
+			if (meta.resetRequired !== !!opts.resetRequired) {
+				meta.resetRequired = !!opts.resetRequired
+				await this.saveMeta(meta)
+			}
+		}
+		this.statusLastSyncAtByPart.set(part, this.options.now?.() ?? Date.now())
+		if (outcome != null) this.statusLastOutcomeByPart.set(part, outcome)
+		if (opts?.error != null)
+			this.statusLastErrorByPart.set(part, String((opts.error as Error)?.message ?? opts.error))
+		else if (outcome != null) this.statusLastErrorByPart.delete(part)
+		try {
+			await this.getStatus(part)
+		} catch {
+			/* status must never break the operation it observes */
+		}
+		this.notifyStatus(part)
+	}
+	private async recordOutcome(status: string, part?: string): Promise<void> {
+		await this.recordStatus(status, {
+			part,
+			resetRequired: status === 'reset-required',
+			clearReset: status === 'applied' || status === 'accepted',
+		})
+	}
+	/** Local-write notification: refreshes pending count only — never touches last-sync outcome or reset state. */
+	private async recordWrite(part?: string): Promise<void> {
+		const target = part ?? this.part()
+		this.statusPendingRevisionByPart.set(
+			target,
+			(this.statusPendingRevisionByPart.get(target) ?? 0) + 1
+		)
+		try {
+			await this.getStatus(target)
+		} catch {
+			return
+		}
+		this.notifyStatus(target)
+	}
+	/** True while a pull/push/sync for this partition is in flight in this tab (manual-satisfaction seam). */
+	syncInFlight(part?: string): boolean {
+		return (this.statusSyncingByPart.get(part ?? this.part()) ?? 0) > 0
+	}
+	private async trackSync<T>(part: string, fn: () => Promise<T>): Promise<T> {
+		this.statusSyncingByPart.set(part, (this.statusSyncingByPart.get(part) ?? 0) + 1)
+		await this.getStatus(part).catch(() => undefined)
+		this.notifyStatus(part)
+		try {
+			return await fn()
+		} finally {
+			this.statusSyncingByPart.set(part, Math.max(0, (this.statusSyncingByPart.get(part) ?? 1) - 1))
+			await this.getStatus(part).catch(() => undefined)
+			this.notifyStatus(part)
+		}
+	}
 	/** Apply a normalized write command locally + journal pending changes atomically. */
 	async applyCommand<Entry extends object>(
 		table: string,
@@ -832,6 +1067,7 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 			ops.push(storePut(tx.objectStore(CACHE_META_STORE), clone(meta)))
 			await Promise.all(ops)
 		})
+		await this.recordWrite(part).catch(() => undefined)
 		return affected
 	}
 	protected doExecute<Entry extends object, Source>(
@@ -914,6 +1150,7 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 	): Promise<void> {
 		const meta = await this.ensureMeta(part)
 		if (cursor) meta.cursor = cursor
+		meta.schemaGeneration = this.descriptor.schemaGeneration
 		const pend = await this.pending(part)
 		const keep = new Set(
 			pend.filter((p) => keepPendingFor.has(`${p.table} ${p.keyStr}`)).map((p) => p.id)
@@ -996,9 +1233,23 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 			}
 		)
 	}
-	async pull(): Promise<PullOutcome> {
-		const part = this.part()
-		return this.coordination.withLock(this.lockKey(), async () => {
+	async pull(part?: string): Promise<PullOutcome> {
+		const target = part ?? this.part()
+		return this.trackSync(target, async () =>
+			this.pullImpl(target).then(
+				async (o) => {
+					await this.recordOutcome(o.status, target).catch(() => undefined)
+					return o
+				},
+				async (e) => {
+					await this.recordStatus(null, { error: e, part: target }).catch(() => undefined)
+					throw e
+				}
+			)
+		)
+	}
+	private async pullImpl(part: string): Promise<PullOutcome> {
+		return this.coordination.withLock(this.lockKeyForPart(part), async () => {
 			const unresolved = await this.journalRecord(part)
 			if (unresolved && unresolved.state !== 'prepared') {
 				// Uncertain submission: reconcile it first (replay/applied-awaiting
@@ -1062,18 +1313,21 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 					)
 					return { status: 'conflicted', conflicts: clone(conflicts), cursor: meta.cursor }
 				}
+				// Keep every pending edit not touched by a remote change (conflicting
+				// keys already returned above): a pull must never discard durable
+				// local edits merely because the remote side is unchanged.
 				await this.applyRemoteAtomically(
 					part,
 					lastCursor,
 					snapshotRows,
 					snapshot ? [] : allChanges,
-					new Set()
+					new Set(pend.map((p) => `${p.table} ${p.keyStr}`))
 				)
 				this.candidate = null
 				this.coordination.publish?.({
 					type: 'cache-sync-done',
 					partition: part,
-					pov: this.povValue,
+					pov: this.povOf(part),
 					origin: this.origin,
 				})
 				return { status: 'applied', conflicts: [], cursor: lastCursor }
@@ -1154,113 +1408,148 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 		return { status: 'applied', conflicts: [], cursor: lastCursor }
 	}
 	async resolve(resolutions: readonly Resolution[]): Promise<PullOutcome> {
+		const resolvedPart = this.candidate?.partition ?? this.part()
+		return this.resolveImpl(resolutions).then(async (o) => {
+			await this.recordOutcome(o.status, resolvedPart).catch(() => undefined)
+			return o
+		})
+	}
+	private async resolveImpl(resolutions: readonly Resolution[]): Promise<PullOutcome> {
 		const part = this.candidate?.partition ?? this.part()
-		return this.coordination.withLock(
-			this.lockKey(this.candidate ? part.split('\u0000')[1] : undefined),
-			async () => {
-				const cand = this.candidate
-				if (!cand)
-					throw new Error('resolve() requires a conflicted candidate pull; run pull() first.')
-				const pend = await this.pending(part)
-				const byKey = new Map(pend.map((p) => [`${p.table} ${cacheSyncKeyString(p.key)}`, p]))
-				// Decisions accumulate in the candidate across incremental resolve()
-				// calls: an earlier choice is never silently discarded when a later
-				// call finishes the remaining conflicts.
-				for (const r of resolutions) {
-					cand.decisions.set(`${r.table} ${cacheSyncKeyString(r.key)}`, clone(r))
-				}
-				const unresolved = cand.conflicts.filter(
-					(c) => !cand.decisions.has(`${c.table} ${cacheSyncKeyString(c.key)}`)
-				)
-				const meta = await this.ensureMeta(part)
-				if (unresolved.length > 0) {
-					cand.conflicts = unresolved
-					return { status: 'conflicted', conflicts: clone(unresolved), cursor: meta.cursor }
-				}
-				const keepPending = new Set<string>()
-				const revisedPending: PendingRec[] = []
-				for (const [k, r] of cand.decisions) {
-					const pendRec = byKey.get(k)
-					if (r.choice === 'local') {
-						keepPending.add(k)
-						if (pendRec)
-							revisedPending.push({
-								...pendRec,
-								baseRow: cand.remoteBase.get(k) ?? pendRec.baseRow,
-							})
-					} else if (r.choice === 'replacement') {
-						if (!r.row) throw new Error(`replacement resolution for ${k} requires a row.`)
-						const t = tableDescriptor(this.descriptor, r.table)
-						const row = { ...clone(r.row) } as Record<string, unknown>
-						const key = keyOfRow(row, t)
-						const m = await this.ensureMeta(part)
-						revisedPending.push({
-							id: recId(part, r.table, cacheSyncKeyString(key)),
-							table: r.table,
-							key,
-							keyStr: cacheSyncKeyString(key),
-							op: pendRec?.op === 'insert' ? 'insert' : 'update',
-							row,
-							fields: Object.keys(row).filter((f) => !t.keyColumns.includes(f)),
-							...(pendRec?.creationRequestId
-								? { creationRequestId: pendRec.creationRequestId }
-								: {}),
-							generation: m.generation + 1,
-							baseRow: cand.remoteBase.get(k) ?? null,
-						})
-						keepPending.add(k)
-					}
-					// 'remote': pending for this key is dropped by omission from keepPending.
-				}
-				// Publish candidate state + acknowledged cursor + revised pendings
-				// in ONE native transaction — a crash cannot advance the cursor past
-				// an unpersisted replacement edit.
-				const remoteChanges: CacheSyncRemoteChange[] = []
-				for (const [table, rows] of cand.snapshotRows)
-					for (const r of rows) {
-						const t = tableDescriptor(this.descriptor, table)
-						remoteChanges.push({ table, key: keyOfRow(r, t), row: clone(r), changedAt: 0 })
-					}
-				for (const c of cand.changes)
-					if (
-						!remoteChanges.some(
-							(x) => x.table === c.table && cacheSyncKeyString(x.key) === cacheSyncKeyString(c.key)
-						)
-					)
-						remoteChanges.push(clone(c))
-				const isSnapshot = cand.snapshotRows.size > 0
-				if (isSnapshot)
-					await this.applyRemoteAtomically(
-						part,
-						cand.cursor,
-						cand.snapshotRows,
-						[],
-						keepPending,
-						revisedPending
-					)
-				else
-					await this.applyRemoteAtomically(
-						part,
-						cand.cursor,
-						new Map(),
-						remoteChanges,
-						keepPending,
-						revisedPending
-					)
-				this.candidate = null
-				this.coordination.publish?.({
-					type: 'cache-sync-done',
-					partition: part,
-					pov: this.povValue,
-					origin: this.origin,
-				})
-				return { status: 'applied', conflicts: [], cursor: cand.cursor }
+		return this.coordination.withLock(this.lockKeyForPart(part), async () => {
+			const cand = this.candidate
+			if (!cand)
+				throw new Error('resolve() requires a conflicted candidate pull; run pull() first.')
+			const pend = await this.pending(part)
+			const byKey = new Map(pend.map((p) => [`${p.table} ${cacheSyncKeyString(p.key)}`, p]))
+			// Decisions accumulate in the candidate across incremental resolve()
+			// calls: an earlier choice is never silently discarded when a later
+			// call finishes the remaining conflicts.
+			for (const r of resolutions) {
+				cand.decisions.set(`${r.table} ${cacheSyncKeyString(r.key)}`, clone(r))
 			}
-		)
+			const unresolved = cand.conflicts.filter(
+				(c) => !cand.decisions.has(`${c.table} ${cacheSyncKeyString(c.key)}`)
+			)
+			const meta = await this.ensureMeta(part)
+			if (unresolved.length > 0) {
+				cand.conflicts = unresolved
+				return { status: 'conflicted', conflicts: clone(unresolved), cursor: meta.cursor }
+			}
+			// Preserve every current pending record that is not a conflict key:
+			// local writes made while the conflict was pending (including writes
+			// on keys touched remotely after the candidate was captured) must not
+			// be silently dropped by resolve(); they stay pending and visible and
+			// are reconciled on the next pull.
+			const conflictKeys = new Set([
+				...cand.conflicts.map((c) => `${c.table} ${cacheSyncKeyString(c.key)}`),
+				...cand.decisions.keys(),
+			])
+			const keepPending = new Set<string>()
+			const revisedPending: PendingRec[] = []
+			for (const rec of pend) {
+				const k = `${rec.table} ${rec.keyStr}`
+				if (!conflictKeys.has(k)) {
+					keepPending.add(k)
+					revisedPending.push(rec)
+				}
+			}
+			for (const [k, r] of cand.decisions) {
+				const pendRec = byKey.get(k)
+				if (r.choice === 'local') {
+					keepPending.add(k)
+					if (pendRec)
+						revisedPending.push({
+							...pendRec,
+							baseRow: cand.remoteBase.get(k) ?? pendRec.baseRow,
+						})
+				} else if (r.choice === 'replacement') {
+					if (!r.row) throw new Error(`replacement resolution for ${k} requires a row.`)
+					const t = tableDescriptor(this.descriptor, r.table)
+					const row = { ...clone(r.row) } as Record<string, unknown>
+					const key = keyOfRow(row, t)
+					const keyStr = cacheSyncKeyString(key)
+					const m = await this.ensureMeta(part)
+					revisedPending.push({
+						id: recId(part, r.table, keyStr),
+						table: r.table,
+						key,
+						keyStr,
+						op: pendRec?.op === 'insert' ? 'insert' : 'update',
+						row,
+						fields: Object.keys(row).filter((f) => !t.keyColumns.includes(f)),
+						...(pendRec?.creationRequestId ? { creationRequestId: pendRec.creationRequestId } : {}),
+						generation: m.generation + 1,
+						baseRow: cand.remoteBase.get(k) ?? null,
+					})
+					// Same key replaces the existing pending record in place; a
+					// replacement with a new key drops the old pending record.
+					if (k === `${r.table} ${keyStr}`) keepPending.add(k)
+				}
+				// 'remote': pending for this key is dropped by omission from keepPending.
+			}
+			// Publish candidate state + acknowledged cursor + revised pendings
+			// in ONE native transaction — a crash cannot advance the cursor past
+			// an unpersisted replacement edit.
+			const remoteChanges: CacheSyncRemoteChange[] = []
+			for (const [table, rows] of cand.snapshotRows)
+				for (const r of rows) {
+					const t = tableDescriptor(this.descriptor, table)
+					remoteChanges.push({ table, key: keyOfRow(r, t), row: clone(r), changedAt: 0 })
+				}
+			for (const c of cand.changes)
+				if (
+					!remoteChanges.some(
+						(x) => x.table === c.table && cacheSyncKeyString(x.key) === cacheSyncKeyString(c.key)
+					)
+				)
+					remoteChanges.push(clone(c))
+			const isSnapshot = cand.snapshotRows.size > 0
+			if (isSnapshot)
+				await this.applyRemoteAtomically(
+					part,
+					cand.cursor,
+					cand.snapshotRows,
+					[],
+					keepPending,
+					revisedPending
+				)
+			else
+				await this.applyRemoteAtomically(
+					part,
+					cand.cursor,
+					new Map(),
+					remoteChanges,
+					keepPending,
+					revisedPending
+				)
+			this.candidate = null
+			this.coordination.publish?.({
+				type: 'cache-sync-done',
+				partition: part,
+				pov: this.povOf(part),
+				origin: this.origin,
+			})
+			return { status: 'applied', conflicts: [], cursor: cand.cursor }
+		})
 	}
 
-	async push(): Promise<PushOutcome> {
-		const part = this.part()
+	async push(part?: string): Promise<PushOutcome> {
+		const target = part ?? this.part()
+		return this.trackSync(target, async () =>
+			this.pushImpl(target).then(
+				async (o) => {
+					await this.recordOutcome(o.status, target).catch(() => undefined)
+					return o
+				},
+				async (e) => {
+					await this.recordStatus(null, { error: e, part: target }).catch(() => undefined)
+					throw e
+				}
+			)
+		)
+	}
+	private async pushImpl(part: string): Promise<PushOutcome> {
 		if (this.candidate?.partition === part)
 			return {
 				status: 'refused',
@@ -1268,7 +1557,7 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 				mappings: [],
 				affected: 0,
 			}
-		return this.coordination.withLock(this.lockKey(), async () => {
+		return this.coordination.withLock(this.lockKeyForPart(part), async () => {
 			// F1: journal check/recovery INSIDE the partition lock. A second
 			// tab/instance racing push() must not prepare a replacement
 			// submission while one is unresolved.
@@ -1376,7 +1665,7 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 				scope: {
 					endpoint: this.descriptor.storeId,
 					storeId: this.descriptor.storeId,
-					pov: this.povValue,
+					pov: this.povOf(part),
 					schemaGeneration: this.descriptor.schemaGeneration,
 					referenceCursor: meta.cursor,
 					...(replay?.supported
@@ -1783,7 +2072,7 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 		this.coordination.publish?.({
 			type: 'cache-sync-done',
 			partition: part,
-			pov: this.povValue,
+			pov: this.povOf(part),
 			origin: this.origin,
 		})
 		// F10: reclaim completed journal records past retention (best-effort).
@@ -1794,15 +2083,29 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 				.catch(() => undefined)
 		}
 	}
-	async sync(): Promise<{ pull: PullOutcome; push: PushOutcome }> {
-		const p = await this.pull()
-		if (p.status === 'conflicted')
-			return {
-				pull: p,
-				push: { status: 'refused', conflicts: p.conflicts, mappings: [], affected: 0 },
-			}
-		const push = await this.push()
-		return { pull: p, push }
+	async sync(part?: string): Promise<{ pull: PullOutcome; push: PushOutcome }> {
+		const target = part ?? this.part()
+		return this.trackSync(target, async () => {
+			const p = await this.pull(target)
+			if (p.status === 'conflicted')
+				return {
+					pull: p,
+					push: { status: 'refused', conflicts: p.conflicts, mappings: [], affected: 0 },
+				}
+			if (p.status === 'reset-required' || p.status === 'reconciliation-required')
+				return {
+					pull: p,
+					push: {
+						status: 'reconciliation-required',
+						conflicts: [],
+						mappings: [],
+						affected: 0,
+						reconciliationNote: `sync aborted: pull reported ${p.status}; refusing to push against an unreconciled cursor.`,
+					},
+				}
+			const push = await this.push(target)
+			return { pull: p, push }
+		})
 	}
 	async describe(): Promise<import('@linq.ts/core/cache-sync').CacheSyncDescribeResult> {
 		return this.options.transport.describe(this.descriptor.storeId)

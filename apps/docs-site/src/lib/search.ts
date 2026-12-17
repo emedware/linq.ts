@@ -208,7 +208,7 @@ export const searchIndex: SearchEntry[] = [
 		label: 'Cached store & sync',
 		group: 'IndexedDB',
 		keywords:
-			'browser cached store idb cache sync pull push resolve conflict pov indexeddb offline pending creationRequestId knex cache tracking setup maintain retention opaque cursor durable batches replay recovery reconciliation journal batchRequestId retainReplayEpochs',
+			'browser cached store idb cache sync pull push resolve conflict pov indexeddb offline pending pendingRevision creationRequestId knex cache tracking setup maintain retention opaque cursor durable batches replay recovery reconciliation journal batchRequestId retainReplayEpochs auto-sync startAutoSync leader backoff debounce resetPartition storageEstimate getStatus subscribeStatus online visibility invalidation',
 	},
 	{
 		href: '/mongodb',

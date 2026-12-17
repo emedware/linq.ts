@@ -70,6 +70,7 @@ async function bundleInputs(entrySource: string): Promise<string[]> {
 				'@linq.ts/core/durable-batches': join(root, 'src/durable-batches.ts'),
 				'@linq.ts/idb/durable-batches': join(repo, 'packages/idb/src/durable-entry.ts'),
 				'@linq.ts/idb/cache': join(repo, 'packages/idb/src/cache-entry.ts'),
+				'@linq.ts/idb/cache-auto': join(repo, 'packages/idb/src/cache-auto-entry.ts'),
 				'@linq.ts/core': join(root, 'src/index.ts'),
 				'@linq.ts/knex/cache-server': join(repo, 'packages/knex/src/cache-server-entry.ts'),
 				'@linq.ts/knex/cache': join(repo, 'packages/knex/src/cache-entry.ts'),
@@ -169,6 +170,19 @@ describe('provider entrypoint bundle boundary (3.2)', () => {
 		expect(clientLeaks(inputs), `durable graph leak: ${inputs.join(', ')}`).to.deep.equal([])
 		expect(hasLeak(inputs), `durable leak in: ${inputs.join(', ')}`).to.equal(undefined)
 	})
+	it('cache-auto graph contains only idb cache store + core cache contracts (no remote provider/server leak)', async () => {
+		const inputs = await bundleInputs(`
+			import { startAutoSync } from '@linq.ts/idb/cache-auto'
+			console.log(typeof startAutoSync)
+		`)
+		expect(inputs.length, 'graph must be non-empty (gate actually ran)').to.be.greaterThan(0)
+		expect(inputs.join('\n')).to.contain('auto-sync')
+		// cache-store is type-only here (erased); the runtime graph stays in idb.
+		expect(inputs.join('\n')).to.not.contain('knex')
+		expect(inputs.join('\n')).to.not.contain('mongodb')
+		expect(inputs.join('\n')).to.not.contain('google-sheets')
+		expect(hasLeak(inputs), `cache-auto leak in: ${inputs.join(', ')}`).to.equal(undefined)
+	})
 	it('package exports declare canonical entries with ESM/CJS/types', () => {
 		const core = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
 			exports: Record<string, Record<string, string>>
@@ -188,6 +202,7 @@ describe('provider entrypoint bundle boundary (3.2)', () => {
 		}
 		expect(idbPkg.exports['./durable-batches']?.import).to.match(/durable-entry\.js$/)
 		expect(idbPkg.exports['./cache']?.import).to.match(/cache-entry\.js$/)
+		expect(idbPkg.exports['./cache-auto']?.import).to.match(/cache-auto-entry\.js$/)
 		const knexPkg = JSON.parse(readFileSync(join(repo, 'packages/knex/package.json'), 'utf8')) as {
 			exports: Record<string, Record<string, string>>
 		}

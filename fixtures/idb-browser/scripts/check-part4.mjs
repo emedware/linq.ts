@@ -11,4 +11,15 @@ export async function part4(browser, check) {
 	check('cache journal possibly-sent', String(out).includes('journal:possibly-sent'), String(out))
 	check('cache recover accepted', String(out).includes('recover:accepted'), String(out))
 	check('cache remote has no duplicate', String(out).includes('remote:3'), String(out))
+	// Auto-sync (add-auto-cache-sync 3.2): leader election, offline flap,
+	// failover takeover, conflict barrier, status/reset.
+	check('auto leader A only', String(out).includes('leaderA:true') && String(out).includes('leaderB:false'), String(out))
+	check('auto offline pauses leader', String(out).includes('offlineRows:false'), String(out))
+	check('auto reconnect syncs', String(out).includes('reconnected:true'), String(out))
+	check('auto failover leader B', String(out).includes('failoverLeaderB:true'), String(out))
+	check('auto failover synced', String(out).includes('failoverSynced:true'), String(out))
+	check('auto conflict pending', String(out).includes('conflictPending:true'), String(out))
+	check('auto conflict not pushed', String(out).includes('conflictNotPushed:true'), String(out))
+	check('auto conflict cleared by resolve', String(out).includes('conflictCleared:true'), String(out))
+	check('auto reset purges pending', String(out).includes('pendingBeforeReset:1') && String(out).includes('pendingAfterReset:0'), String(out))
 }
