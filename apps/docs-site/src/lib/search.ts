@@ -328,6 +328,13 @@ export function searchDocs(query: string, limit = 8): SearchEntry[] {
 				keywords:
 					'google sheets provider query write formula capabilities indeterminate blank decoding metadata troubleshooting',
 			},
+			{
+				href: '/google-sheets/coordination',
+				label: 'Sheets write coordination',
+				group: 'Sheets',
+				keywords:
+					'google sheets coordination lock apps script deploy endpoint busy indeterminate receipt replay status human edits concurrent writers',
+			},
 		]
 	const terms = q.split(/\s+/)
 	const scored = searchIndex

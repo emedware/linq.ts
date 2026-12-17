@@ -117,3 +117,45 @@ attempt teardown on success and failure. Exit 0 lists every scenario as
 `passed (live)`; failures name the stage and resource IDs with bearer/key
 material redacted. `google-auth-library` is a dev-only dependency of the
 test path - it never enters runtime dependencies or browser bundles.
+
+## Write coordination (optional, multiple application writers)
+
+When several apps/users/tabs write one spreadsheet, route writes through a
+deployed Apps Script endpoint — the single server authority — instead of
+the direct transport. Reads stay direct; writes and `prepareTable` run
+server-side under one script lock (bounded wait, released on every path).
+
+```ts
+import { SheetsCoordinationClient } from '@linq.ts/google-sheets/coordination'
+import { CoordinatedGoogleSheetsStore } from '@linq.ts/google-sheets/coordinated-provider'
+
+const coordinator = new SheetsCoordinationClient({
+	spreadsheetId: 'YOUR_SPREADSHEET_ID',
+	transport, // authenticated POST transport to your deployed endpoint
+})
+const provider = new CoordinatedGoogleSheetsStore(
+	{ spreadsheetId: 'YOUR_SPREADSHEET_ID', keys: [{ tableName: 'Users', keys: ['id'] }], coordinator },
+	transport, // direct SheetsTransport for reads
+)
+await provider.prepareTable('Users')
+await provider.table('Users').insert([{ id: 3, name: 'Cy' }])
+```
+
+- `./coordination` — browser-capable client/contracts only (no provider,
+  no server code). `./coordination-server` — deployable endpoint
+  (`createAppsScriptCoordinator`, `createAppsScriptDoPost`,
+  `setupCoordination`); deployment is an explicit host action — web app: execute as deploying user (`USER_DEPLOYING`), access `MYSELF`/`DOMAIN` only (see
+  `apps-script/README.md`).
+- Outcomes are contextual: **busy** (lock timeout, no mutation, retryable),
+  definite failures (nothing applied), and **indeterminate** (mutation may
+  have applied — query `coordinator.queryReceipt(requestId)`; never blindly
+  re-append). Accepted writes and their durable receipt commit in ONE
+  native `batchUpdate`, so same-`requestId` replay is safe; expired
+  receipts or requestId reuse with a different payload require explicit
+  reconciliation.
+- An optional status range is advisory diagnostics only — tampered/stale
+  status cells never grant lock ownership.
+- **Human-edit boundary:** coordination excludes only participating
+  endpoint writers. Human edits, formula recalculation, and direct API
+  writers outside the endpoint can still race; no isolation is promised
+  against them.

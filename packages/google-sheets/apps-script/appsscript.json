@@ -1,0 +1,5 @@
+{
+  "timeZone": "UTC",
+  "dependencies": {},
+  "oauthScopes": ["https://www.googleapis.com/auth/spreadsheets"]
+}

@@ -1,7 +1,13 @@
 import { defineConfig } from 'tsdown'
 
 export default defineConfig({
-	entry: ['src/index.ts', 'src/auth-browser.ts'],
+	entry: [
+		'src/index.ts',
+		'src/auth-browser.ts',
+		'src/coordination.ts',
+		'src/coordinated-provider.ts',
+		'src/coordination-server.ts',
+	],
 	format: ['esm', 'cjs'],
 	dts: true,
 	clean: true,

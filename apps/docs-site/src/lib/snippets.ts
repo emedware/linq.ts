@@ -1409,6 +1409,42 @@ await provider.executeReturning(provider.table<User>('Users'), {
 	kind: 'delete', match: (u) => u.age < 18,
 })`,
 	},
+	'sheets-coordination': {
+		lang: 'ts',
+		code: `// Coordinated writes: one server authority serializes participating apps.
+// Reads stay direct; writes + prepareTable run under the script lock.
+import { SheetsCoordinationClient } from '@linq.ts/google-sheets/coordination'
+import { CoordinatedGoogleSheetsStore } from '@linq.ts/google-sheets/coordinated-provider'
+
+const coordinator = new SheetsCoordinationClient({
+\tspreadsheetId: '1Bxi...',
+\ttransport, // your authenticated POST transport to the deployed endpoint
+\tsessionLabel: 'team-dashboard',
+})
+const provider = new CoordinatedGoogleSheetsStore(
+\t{ spreadsheetId: '1Bxi...', keys: [{ tableName: 'Users', keys: ['id'] }], coordinator },
+\ttransport // direct SheetsTransport for reads
+)
+await provider.prepareTable('Users') // coordinated, under the lock
+// Ordinary verbs/lq — no lock arguments anywhere:
+await provider.table<User>('Users').insert([{ id: 3, name: 'Cy' }])
+await provider.table<User>('Users').update((u) => u.age > 25, (u) => ({ name: 'Senior' }))
+// Durable replay: same requestId never duplicates; query the receipt first.
+await coordinator.executeWrite({ tableName: 'Users', keys: ['id'], command: { kind: 'insert', rows: [{ id: 4, name: 'Di' }] }, requestId: 'req-42' })
+const receipt = await coordinator.queryReceipt('req-42')`,
+	},
+	'sheets-coordination-server': {
+		lang: 'ts',
+		code: `// Deployable Apps Script endpoint (host-owned deployment):
+// 1. Apps Script project -> paste server bundle + your transport/batch wiring
+// 2. Script Properties: LINQ_COORD_SPREADSHEETS=<ids> (optional LINQ_COORD_TABLES)
+// 3. Run setupCoordination(...) once (receipt sheet schema)
+// 4. Deploy web app: executeAs USER_DEPLOYING, access MYSELF/DOMAIN
+import { createAppsScriptCoordinator, createAppsScriptDoPost } from '@linq.ts/google-sheets/coordination-server'
+
+const coordinator = createAppsScriptCoordinator({ transport, batch })
+function doPost(e) { return createAppsScriptDoPost(coordinator)(e) }`,
+	},
 	'sheets-errors': {
 		lang: 'ts',
 		code: `// blanks -> null; bad cells raise table/column/cell context

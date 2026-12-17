@@ -16,15 +16,15 @@ export interface WriteCtx {
 async function identitiesFor(
 	ctx: WriteCtx,
 	rows: Record<string, unknown>[]
-): Promise<Map<string, { metadataId: number }[]>> {
+): Promise<Map<string, { metadataId: number; rowIndex: number }[]>> {
 	const ids = rows.map((r) => `${ctx.table.tableId}:${keyString(r, ctx.keys)}`)
-	let found: { metadataId: number; value: string }[]
+	let found: { metadataId: number; value: string; rowIndex: number }[]
 	try {
 		found = (await ctx.transport.findRowMetadata(
 			ctx.spreadsheetId,
 			SHEETS_ROW_METADATA_KEY,
 			ids
-		)) as { metadataId: number; value: string }[]
+		)) as { metadataId: number; value: string; rowIndex: number }[]
 	} catch (e) {
 		throw mapTransportError(e, {
 			spreadsheetId: ctx.spreadsheetId,
@@ -32,10 +32,10 @@ async function identitiesFor(
 			operation: 'resolveMetadata',
 		})
 	}
-	const byValue = new Map<string, { metadataId: number }[]>()
+	const byValue = new Map<string, { metadataId: number; rowIndex: number }[]>()
 	for (const f of found) {
 		const g = byValue.get(f.value) ?? []
-		g.push({ metadataId: f.metadataId })
+		g.push({ metadataId: f.metadataId, rowIndex: f.rowIndex })
 		byValue.set(f.value, g)
 	}
 	return byValue
@@ -44,9 +44,10 @@ async function identitiesFor(
 export async function resolveTargets(
 	ctx: WriteCtx,
 	rows: Record<string, unknown>[]
-): Promise<{ metadataId: number; key: string; row: Record<string, unknown> }[]> {
+): Promise<{ metadataId: number; rowIndex: number; key: string; row: Record<string, unknown> }[]> {
 	const byValue = await identitiesFor(ctx, rows)
-	const out: { metadataId: number; key: string; row: Record<string, unknown> }[] = []
+	const out: { metadataId: number; rowIndex: number; key: string; row: Record<string, unknown> }[] =
+		[]
 	for (const row of rows) {
 		const id = `${ctx.table.tableId}:${keyString(row, ctx.keys)}`
 		const hits = byValue.get(id) ?? []
@@ -62,7 +63,7 @@ export async function resolveTargets(
 				`Ambiguous metadata for key ${keyString(row, ctx.keys)} in '${ctx.table.tableName}'.`,
 				{ table: ctx.table.tableName, operation: 'resolveMetadata' }
 			)
-		out.push({ metadataId: hits[0].metadataId, key: id, row })
+		out.push({ metadataId: hits[0].metadataId, rowIndex: hits[0].rowIndex, key: id, row })
 	}
 	return out
 }

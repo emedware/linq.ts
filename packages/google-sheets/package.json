@@ -2,12 +2,19 @@
 	"name": "@linq.ts/google-sheets",
 	"version": "0.1.1",
 	"description": "A Google Sheets provider for LINQ queries in TypeScript, with native table discovery, browser authentication, and data manipulation.",
-	"keywords": ["linq", "typescript", "query", "google-sheets", "spreadsheet", "database"],
+	"keywords": [
+		"linq",
+		"typescript",
+		"query",
+		"google-sheets",
+		"spreadsheet",
+		"database"
+	],
 	"type": "module",
 	"packageManager": "pnpm@10.7.1",
 	"license": "MIT",
 	"author": {
-		"name": "François Marie De Mey",
+		"name": "Fran\u00e7ois Marie De Mey",
 		"email": "fmdm@emedware.dev",
 		"url": "https://github.com/eddow"
 	},
@@ -29,10 +36,30 @@
 			"types": "./dist/auth-browser.d.ts",
 			"import": "./dist/auth-browser.js",
 			"require": "./dist/auth-browser.cjs"
+		},
+		"./coordination": {
+			"types": "./dist/coordination.d.ts",
+			"import": "./dist/coordination.js",
+			"require": "./dist/coordination.cjs"
+		},
+		"./coordinated-provider": {
+			"types": "./dist/coordinated-provider.d.ts",
+			"import": "./dist/coordinated-provider.js",
+			"require": "./dist/coordinated-provider.cjs"
+		},
+		"./coordination-server": {
+			"types": "./dist/coordination-server.d.ts",
+			"import": "./dist/coordination-server.js",
+			"require": "./dist/coordination-server.cjs"
 		}
 	},
 	"sideEffects": false,
-	"files": ["dist", "README.md", "LICENSE.md"],
+	"files": [
+		"dist",
+		"README.md",
+		"LICENSE.md",
+		"apps-script"
+	],
 	"scripts": {
 		"dev": "tsdown --watch",
 		"build": "tsdown",

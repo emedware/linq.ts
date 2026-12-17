@@ -1,5 +1,5 @@
 V. add-provider-entrypoint-separation
-2. add-durable-client-batches
+V. add-durable-client-batches
 3. add-sheets-write-coordination
 4. add-sheets-cache-adapter
 5. add-auto-cache-sync
