@@ -13,7 +13,11 @@
 // `./coordinated-provider` and the deployable script in
 // `./coordination-server`.
 
-import { createDurableBatchEnvelope, serializeDurablePayload } from '@linq.ts/core/durable-batches'
+import {
+	createDurableBatchEnvelope,
+	DurableOutcomeExpiredError,
+	serializeDurablePayload,
+} from '@linq.ts/core/durable-batches'
 import {
 	DbAtom,
 	DbCollection,
@@ -108,6 +112,8 @@ export interface CoordRequest {
 	operation: CoordOperationKind
 	spreadsheetId: string
 	tableName?: string
+	/** Fingerprint of the original submission for a bound receipt lookup. */
+	receiptFingerprint?: string
 	/** Declared logical keys for the target table (server re-validates). */
 	keys?: string[]
 	command?: CoordWriteCommand
@@ -167,6 +173,8 @@ export interface CoordReceipt {
 	expiresAt: number
 	/** Owning spreadsheet (set by the engine for Sheets-backed stores). */
 	spreadsheetId?: string
+	/** Internal server-resolved namespace, omitted from wire results. */
+	authorizationNamespace?: string
 }
 
 /** Receipt sheet provisioned by standalone coordination setup. */
@@ -269,6 +277,30 @@ function defaultRequestId(now: number): string {
 /** Fingerprint of a serialized payload; durable replay identity. Two-lane
  * FNV-1a (64-bit output) — collision resistance is a safety feature here:
  * a collision would treat a different payload as an exact replay. */
+/**
+ * Canonical fingerprint of a coordinator request's identity-bearing
+ * fields (operation, spreadsheet scope, table, keys, command, handler).
+ * Client lookup validation and server replay share this exact binding:
+ * a receipt is only valid for the submission whose fingerprint matches.
+ */
+export function coordRequestFingerprint(request: CoordRequest): string {
+	return coordFingerprint(
+		JSON.stringify({
+			operation: request.operation,
+			spreadsheetId: request.spreadsheetId,
+			tableName: request.tableName,
+			keys: request.keys,
+			command: request.command,
+			batch: request.batch
+				? {
+						handler: request.batch.handler ?? null,
+						cells: request.operation === 'sheets.atomicBatch' ? [] : request.batch.cells,
+					}
+				: undefined,
+		})
+	)
+}
+
 export function coordFingerprint(payloadJson: string): string {
 	let h1 = 0x811c9dc5
 	let h2 = 0x01000193
@@ -524,6 +556,14 @@ export function validateCoordRequest(request: CoordRequest): CoordRequest {
 		!request.tableName
 	)
 		throw coordUnsupported(`${request.operation} requires a tableName.`)
+	if (
+		request.receiptFingerprint !== undefined &&
+		(request.operation !== 'sheets.receiptQuery' ||
+			typeof request.receiptFingerprint !== 'string' ||
+			!request.receiptFingerprint ||
+			request.receiptFingerprint.length > 128)
+	)
+		throw coordUnsupported('Invalid coordinator receipt fingerprint.')
 	if (request.operation === 'sheets.write')
 		validateCoordCommand(request.command as CoordWriteCommand)
 	if (request.operation === 'sheets.atomicBatch') {
@@ -613,7 +653,7 @@ export class SheetsCoordinationClient {
 			return this.opts.scheduler.schedule(() => this.dispatchOnce(request), {
 				kind,
 				operation: request.operation,
-				replaySafe: true,
+				replaySafe: false,
 				charge: false,
 				deadlineMs: this.opts.deadlineMs,
 				maxAttempts: this.opts.maxEndpointAttempts,
@@ -772,30 +812,81 @@ export class SheetsCoordinationClient {
 		})
 	}
 	/** Query the durable receipt for a possibly-committed requestId WITHOUT redispatching. */
-	async queryReceipt(requestId: string): Promise<CoordReceipt | null> {
+	async queryReceipt(requestId: string, receiptFingerprint?: string): Promise<CoordReceipt | null> {
 		const response = await this.dispatch({
 			version: 1,
 			requestId,
 			operation: 'sheets.receiptQuery',
+			...(receiptFingerprint === undefined ? {} : { receiptFingerprint }),
 			spreadsheetId: this.spreadsheetId,
 			sessionLabel: sanitizeCoordSessionLabel(this.opts.sessionLabel),
 		})
 		return response.receipt ?? null
 	}
 	/**
-	 * Durable executor adapter: replay is safe ONLY because the server
-	 * dedups by requestId + fingerprint under the lock and stores the
-	 * receipt in the same native batch as the business writes.
+	 * Durable recovery is lookup-only. A missing receipt can also mean that
+	 * maintenance reclaimed it, so it cannot authorize redispatch.
 	 */
 	durableExecutor(input: { requestId: string; operationKind?: string }) {
 		return {
 			operationKind: input.operationKind ?? 'sheets.coordinated',
-			replaySafe: true,
+			replaySafe: false,
 			resolveAuth: () => null,
 			dispatch: (payload: CoordRequest) => this.dispatch(validateCoordRequest(payload)),
-			queryOutcome: async (envelope: { requestId: string }): Promise<CoordResponse | null> => {
-				const receipt = await this.queryReceipt(envelope.requestId)
-				if (receipt?.outcome !== 'ok') return null
+			queryOutcome: async (envelope: {
+				requestId: string
+				payloadJson?: string
+			}): Promise<CoordResponse | null> => {
+				let payload: CoordRequest
+				try {
+					payload = validateCoordRequest(JSON.parse(envelope.payloadJson ?? 'null'))
+				} catch {
+					throw new DurableOutcomeExpiredError('Missing or invalid journaled coordinator payload.')
+				}
+				if (
+					payload.requestId !== envelope.requestId ||
+					payload.spreadsheetId !== this.spreadsheetId
+				)
+					throw new DurableOutcomeExpiredError(
+						'Journaled coordinator identity or spreadsheet mismatch.'
+					)
+				const fingerprint = coordRequestFingerprint(payload)
+				let receipt: CoordReceipt | null
+				try {
+					receipt = await this.queryReceipt(envelope.requestId, fingerprint)
+				} catch (e) {
+					// Server-side terminal verdicts (expired / scope / identity
+					// rejection) arrive as reconciliation-required outcomes —
+					// surface them as terminal expiry, never as temporary
+					// uncertainty or a verified acknowledgement.
+					if (e instanceof SheetsCoordinationError && e.outcome === 'reconciliation-required')
+						throw new DurableOutcomeExpiredError(e.message)
+					throw e
+				}
+				if (!receipt) return null
+				// Request-bound validation (2.2): the receipt must belong to
+				// THIS submission — same identity, payload fingerprint and
+				// authenticated scope, and unexpired server-side. A receipt
+				// for different bytes/scope is never acknowledged; an
+				// expired/unverifiable one is terminal (reconciliation), not
+				// temporary uncertainty.
+				if (receipt.requestId !== envelope.requestId)
+					throw new DurableOutcomeExpiredError(
+						`coordinator receipt identity mismatch (receipt '${receipt.requestId}' vs submission '${envelope.requestId}'); explicit reconciliation required.`
+					)
+				if (receipt.spreadsheetId !== undefined && receipt.spreadsheetId !== this.spreadsheetId)
+					throw new DurableOutcomeExpiredError(
+						`coordinator receipt scope mismatch (spreadsheet '${receipt.spreadsheetId}' vs '${this.spreadsheetId}'); explicit reconciliation required.`
+					)
+				if (receipt.expiresAt > 0 && receipt.expiresAt <= this.now())
+					throw new DurableOutcomeExpiredError(
+						`coordinator receipt for '${envelope.requestId}' expired; explicit reconciliation required.`
+					)
+				if (receipt.fingerprint !== fingerprint)
+					throw new DurableOutcomeExpiredError(
+						`coordinator receipt fingerprint mismatch for '${envelope.requestId}'; explicit reconciliation required.`
+					)
+				if (receipt.outcome !== 'ok') return null
 				return {
 					version: 1,
 					requestId: receipt.requestId,
@@ -809,13 +900,31 @@ export class SheetsCoordinationClient {
 			},
 		}
 	}
-	/** Build a frozen durable envelope for a coordinated request payload. */
+	/**
+	 * Build a frozen durable envelope for a coordinated request payload.
+	 * Envelope/payload identity is verified BEFORE journaling (2.2): a
+	 * payload addressed to a different request (or spreadsheet) can never
+	 * be journaled under this submission's identity.
+	 */
 	prepareDurableEnvelope(requestId: string, payload: CoordRequest) {
+		const validated = validateCoordRequest(payload)
+		if (validated.requestId !== requestId)
+			throw new SheetsCoordinationError(
+				'indeterminate',
+				`durable envelope requestId '${requestId}' does not match payload requestId '${validated.requestId}'; refusing to journal a mismatched submission.`,
+				{ requestId, spreadsheetId: this.spreadsheetId, operation: validated.operation }
+			)
+		if (validated.spreadsheetId !== this.spreadsheetId)
+			throw new SheetsCoordinationError(
+				'indeterminate',
+				`durable envelope scope mismatch: payload spreadsheet '${validated.spreadsheetId}' vs client '${this.spreadsheetId}'; refusing to journal.`,
+				{ requestId, spreadsheetId: this.spreadsheetId, operation: validated.operation }
+			)
 		return createDurableBatchEnvelope({
 			requestId,
 			operationKind: 'sheets.coordinated',
 			scope: { endpoint: 'sheets-coordination', storeId: this.spreadsheetId },
-			payload: validateCoordRequest(payload),
+			payload: validated,
 		})
 	}
 }

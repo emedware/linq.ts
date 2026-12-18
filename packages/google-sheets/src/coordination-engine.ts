@@ -25,7 +25,7 @@ import type {
 	CoordWriteCommand,
 } from './coordination'
 import {
-	coordFingerprint,
+	coordRequestFingerprint,
 	coordStatusCells,
 	SHEETS_COORD_MAX_BATCH_CELLS,
 	SHEETS_COORD_MAX_BATCH_REQUESTS,
@@ -45,6 +45,7 @@ import type { SheetsAdmissionStore, SheetsCallBudget, SheetsRequestKind } from '
 import {
 	chargeSheetsCall,
 	createSheetsCallBudget,
+	releaseSheetsCallBudget,
 	tryReserveSheetsAdmission,
 	withSheetsCallAdmission,
 } from './scheduling'
@@ -155,6 +156,8 @@ export interface CoordStatusSink {
 
 /** Server configuration for the coordinator endpoint. */
 export interface SheetsCoordinatorConfig {
+	/** Resolve the caller from trusted host context. Omit for single-principal hosts. */
+	resolveAuthorizationNamespace?: () => string | null
 	transport: SheetsTransport
 	batch: CoordBatchTransport
 	lock: CoordScriptLock
@@ -259,6 +262,7 @@ function receiptToCells(receipt: CoordReceipt): string[] {
 			prepared: receipt.prepared ?? null,
 			skipped: receipt.skipped ?? null,
 			reconciled: receipt.reconciled ?? null,
+			authorizationNamespace: receipt.authorizationNamespace ?? null,
 		}),
 	]
 }
@@ -271,6 +275,7 @@ function cellsToReceipt(cells: unknown[]): CoordReceipt | null {
 		prepared?: number | null
 		skipped?: number | null
 		reconciled?: number | null
+		authorizationNamespace?: string | null
 	} = {}
 	try {
 		extra = JSON.parse(c[6] || '{}')
@@ -288,7 +293,14 @@ function cellsToReceipt(cells: unknown[]): CoordReceipt | null {
 		prepared: extra.prepared ?? undefined,
 		skipped: extra.skipped ?? undefined,
 		reconciled: extra.reconciled ?? undefined,
+		authorizationNamespace: extra.authorizationNamespace ?? undefined,
 	}
+}
+
+function publicReceipt(receipt: CoordReceipt | null): CoordReceipt | null {
+	if (!receipt) return null
+	const { authorizationNamespace: _, ...result } = receipt
+	return result
 }
 
 /**
@@ -495,6 +507,7 @@ export interface CoordTrustedHandler {
 
 /** Scoped execution context: nested work reuses the enclosing critical section. */
 export interface CoordExecutionContext {
+	authorizationNamespace: string
 	request: CoordRequest
 	operationId: string
 	writeStatus(info: CoordStatusInfo): void
@@ -616,7 +629,7 @@ export class SheetsCoordinator {
 	}
 	private deferralResponse(
 		request: CoordRequest,
-		r: { retryAfterMs: number; scope?: string }
+		r: { retryAfterMs: number; scope?: string; reservationId?: string }
 	): CoordResponse {
 		return {
 			version: 1,
@@ -723,16 +736,24 @@ export class SheetsCoordinator {
 	} {
 		const adm = this.cfg.admission
 		if (!adm) return { deferred: null, budget: null }
-		const kind: SheetsRequestKind = request.operation === 'sheets.receiptQuery' ? 'read' : 'write'
 		const cost = this.cfg.admissionCost ?? 8
-		const budget = createSheetsCallBudget({
-			kind,
-			reserved: cost,
-			projectKey: this.cfg.admissionProjectKey,
-			principalKey: this.cfg.admissionPrincipalKey,
-		})
+		// Independent per-kind reservations (3.1): a write operation needs
+		// read capacity for receipt lookup/preflight AND write capacity for
+		// the commit. Each kind is reserved under the shared admission
+		// before the business lock; exhausting either defers the whole
+		// operation pre-mutation (no business lock held, no stale plan).
+		// Receipt queries are read-only.
+		const kinds: SheetsRequestKind[] =
+			request.operation === 'sheets.receiptQuery' ? ['read'] : ['read', 'write']
+		const reservedByKind: Record<SheetsRequestKind, number> = { read: 0, write: 0 }
+		const reservationIds: Partial<Record<SheetsRequestKind, string>> = {}
 		const store = this.admissionStore()
-		const doReserve = (): { ok: boolean; retryAfterMs: number; scope?: string } => {
+		const withLock = (adm as { withLedgerLock?: unknown }).withLedgerLock as
+			| (<T>(fn: () => T) => T)
+			| undefined
+		const doReserveKind = (
+			kind: SheetsRequestKind
+		): { ok: boolean; retryAfterMs: number; scope?: string; reservationId?: string } => {
 			if (typeof (adm as SheetsCoordAdmission).tryReserve === 'function' && !store)
 				return (adm as SheetsCoordAdmission).tryReserve({
 					kind,
@@ -748,25 +769,80 @@ export class SheetsCoordinator {
 				now: this.now(),
 			})
 		}
-		const withLock = (adm as { withLedgerLock?: unknown }).withLedgerLock as
-			| (<T>(fn: () => T) => T)
-			| undefined
-		let r: { ok: boolean; retryAfterMs: number; scope?: string }
-		try {
-			r = withLock ? (withLock.call(adm, doReserve) as typeof r) : doReserve()
-		} catch (e) {
-			if (e instanceof SheetsError && e.code === 'QUOTA')
+		for (const kind of kinds) {
+			let r: { ok: boolean; retryAfterMs: number; scope?: string; reservationId?: string }
+			try {
+				r = withLock
+					? (withLock.call(adm, () => doReserveKind(kind)) as typeof r)
+					: doReserveKind(kind)
+			} catch (e) {
+				// Roll back kinds already reserved by THIS operation.
+				if (store) {
+					for (const done of kinds) {
+						if (reservationIds[done])
+							store.release({
+								reservationId: reservationIds[done],
+								kind: done,
+								projectKey: this.cfg.admissionProjectKey ?? 'default',
+								principalKey: this.cfg.admissionPrincipalKey ?? 'default',
+								cost: reservedByKind[done],
+								now: this.now(),
+							})
+					}
+				}
+				if (e instanceof SheetsError && e.code === 'QUOTA')
+					return {
+						deferred: this.deferralResponse(request, {
+							retryAfterMs: e.retryAfterMs ?? 1000,
+							scope: `${kind}-quota`,
+						}),
+						budget: null,
+					}
+				throw e
+			}
+			if (!r.ok) {
+				if (store) {
+					for (const done of kinds) {
+						if (reservationIds[done])
+							store.release({
+								reservationId: reservationIds[done],
+								kind: done,
+								projectKey: this.cfg.admissionProjectKey ?? 'default',
+								principalKey: this.cfg.admissionPrincipalKey ?? 'default',
+								cost: reservedByKind[done],
+								now: this.now(),
+							})
+					}
+				}
 				return {
 					deferred: this.deferralResponse(request, {
-						retryAfterMs: e.retryAfterMs ?? 1000,
-						scope: `${kind}-quota`,
+						retryAfterMs: r.retryAfterMs,
+						scope: r.scope ?? `${kind}-quota`,
 					}),
 					budget: null,
 				}
-			throw e
+			}
+			reservedByKind[kind] = cost
+			reservationIds[kind] = r.reservationId
 		}
-		if (!r.ok) return { deferred: this.deferralResponse(request, r), budget: null }
+		const budget = createSheetsCallBudget({
+			kind: kinds.includes('write') ? 'write' : 'read',
+			reserved: cost * kinds.length,
+			reservedByKind,
+			reservationIds,
+			projectKey: this.cfg.admissionProjectKey,
+			principalKey: this.cfg.admissionPrincipalKey,
+		})
 		return { deferred: null, budget }
+	}
+	/** Release a finished operation's unused per-kind capacity (3.1). */
+	private releaseBudget(budget: SheetsCallBudget | null | undefined): void {
+		if (!budget) return
+		try {
+			releaseSheetsCallBudget(this.admissionStore(), budget, this.now())
+		} catch {
+			/* release is best-effort at the seam; capacity expires with the window */
+		}
 	}
 	private chargeBudget(
 		ctx: CoordExecutionContext,
@@ -832,21 +908,69 @@ export class SheetsCoordinator {
 		return receipt.expiresAt <= this.now()
 	}
 	private fingerprintOf(request: CoordRequest): string {
-		return coordFingerprint(
-			JSON.stringify({
-				operation: request.operation,
-				spreadsheetId: request.spreadsheetId,
-				tableName: request.tableName,
-				keys: request.keys,
-				command: request.command,
-				batch: request.batch
-					? {
-							handler: request.batch.handler ?? null,
-							cells: request.operation === 'sheets.atomicBatch' ? [] : request.batch.cells,
-						}
-					: undefined,
-			})
-		)
+		return coordRequestFingerprint(request)
+	}
+	/**
+	 * Request-bound receipt validation shared by BOTH coordinator runtime
+	 * paths (async + sync, lookup + replay) (2.2): identity, payload
+	 * fingerprint and authenticated scope are verified server-side before
+	 * a receipt authorizes acknowledgement or replay. Returns a response
+	 * when the receipt must NOT be honored (mismatch / wrong scope /
+	 * expired / unverifiable legacy evidence); null when it is not
+	 * applicable (no receipt) or fully valid.
+	 */
+	private validateReceiptLookup(
+		request: CoordRequest,
+		existing: CoordReceipt | null,
+		fingerprint: string,
+		authorizationNamespace: string
+	): CoordResponse | null {
+		if (!existing) return null
+		if (existing.requestId !== request.requestId)
+			return {
+				version: 1,
+				requestId: request.requestId,
+				outcome: 'reconciliation-required',
+				message: `Receipt identity '${existing.requestId}' does not match request '${request.requestId}'; explicit reconciliation required.`,
+			}
+		if (existing.spreadsheetId !== undefined && existing.spreadsheetId !== request.spreadsheetId)
+			return {
+				version: 1,
+				requestId: request.requestId,
+				outcome: 'reconciliation-required',
+				message: `Receipt for '${request.requestId}' belongs to a different spreadsheet scope; explicit reconciliation required.`,
+			}
+		if (existing.authorizationNamespace !== authorizationNamespace)
+			return {
+				version: 1,
+				requestId: request.requestId,
+				outcome: 'reconciliation-required',
+				message: 'Receipt authorization scope could not be verified.',
+			}
+		const expectedFingerprint =
+			request.operation === 'sheets.receiptQuery' ? request.receiptFingerprint : fingerprint
+		if (!existing.fingerprint)
+			return {
+				version: 1,
+				requestId: request.requestId,
+				outcome: 'reconciliation-required',
+				message: `Receipt for '${request.requestId}' lacks a payload fingerprint; explicit reconciliation required.`,
+			}
+		if (expectedFingerprint !== undefined && existing.fingerprint !== expectedFingerprint)
+			return {
+				version: 1,
+				requestId: request.requestId,
+				outcome: 'reconciliation-required',
+				message: `RequestId '${request.requestId}' fingerprint mismatch; refusing unsafe replay.`,
+			}
+		if (this.isExpired(existing))
+			return {
+				version: 1,
+				requestId: request.requestId,
+				outcome: 'reconciliation-required',
+				message: `Receipt for '${request.requestId}' expired; explicit reconciliation required.`,
+			}
+		return null
 	}
 	/**
 	 * Handle one coordinator request end-to-end. Never throws for expected
@@ -866,6 +990,15 @@ export class SheetsCoordinator {
 		}
 		const denied = this.authorize(request)
 		if (denied) return denied
+		const resolveNamespace = this.cfg.resolveAuthorizationNamespace
+		const authorizationNamespace = resolveNamespace ? resolveNamespace() : 'single-principal'
+		if (!authorizationNamespace)
+			return {
+				version: 1,
+				requestId: request.requestId,
+				outcome: 'unauthorized',
+				message: 'Coordinator could not establish the authenticated caller scope.',
+			}
 		const reserved = this.reserveLocked(request)
 		if (reserved.deferred) return reserved.deferred
 		const lock = this.cfg.lock
@@ -875,16 +1008,21 @@ export class SheetsCoordinator {
 		} catch {
 			acquired = false
 		}
-		if (!acquired)
+		if (!acquired) {
+			// Lock contention: nothing was dispatched under the reservation —
+			// return the whole unused capacity (3.1).
+			this.releaseBudget(reserved.budget)
 			return {
 				version: 1,
 				requestId: request.requestId,
 				outcome: 'busy',
 				message: 'Coordinator script lock busy; no mutation was made.',
 			}
+		}
 		const operationId = this.cfg.makeOperationId ? this.cfg.makeOperationId() : request.requestId
 		const startedAt = this.now()
 		const ctx: CoordExecutionContext = {
+			authorizationNamespace,
 			request,
 			operationId,
 			writeStatus: (info) => {
@@ -919,6 +1057,7 @@ export class SheetsCoordinator {
 			return this.errorResponse(request, e)
 		} finally {
 			ctx.clearStatus()
+			this.releaseBudget(reserved.budget)
 			try {
 				lock.releaseLock()
 			} catch {
@@ -947,6 +1086,15 @@ export class SheetsCoordinator {
 		}
 		const denied = this.authorize(request)
 		if (denied) return denied
+		const resolveNamespace = this.cfg.resolveAuthorizationNamespace
+		const authorizationNamespace = resolveNamespace ? resolveNamespace() : 'single-principal'
+		if (!authorizationNamespace)
+			return {
+				version: 1,
+				requestId: request.requestId,
+				outcome: 'unauthorized',
+				message: 'Coordinator could not establish the authenticated caller scope.',
+			}
 		const reserved = this.reserveLocked(request)
 		if (reserved.deferred) return reserved.deferred
 		const lock = this.cfg.lock
@@ -956,16 +1104,21 @@ export class SheetsCoordinator {
 		} catch {
 			acquired = false
 		}
-		if (!acquired)
+		if (!acquired) {
+			// Lock contention: nothing was dispatched under the reservation —
+			// return the whole unused capacity (3.1).
+			this.releaseBudget(reserved.budget)
 			return {
 				version: 1,
 				requestId: request.requestId,
 				outcome: 'busy',
 				message: 'Coordinator script lock busy; no mutation was made.',
 			}
+		}
 		const operationId = this.cfg.makeOperationId ? this.cfg.makeOperationId() : request.requestId
 		const startedAt = this.now()
 		const ctx: CoordExecutionContext = {
+			authorizationNamespace,
 			request,
 			operationId,
 			writeStatus: (info) => {
@@ -999,6 +1152,7 @@ export class SheetsCoordinator {
 			return this.errorResponse(request, e)
 		} finally {
 			ctx.clearStatus()
+			this.releaseBudget(reserved.budget)
 			try {
 				lock.releaseLock()
 			} catch {
@@ -1083,28 +1237,29 @@ export class SheetsCoordinator {
 		} catch (e) {
 			return this.errorResponse(request, e)
 		}
-		if (request.operation === 'sheets.receiptQuery')
+		if (request.operation === 'sheets.receiptQuery') {
+			const invalidQ = this.validateReceiptLookup(
+				request,
+				existing,
+				fingerprint,
+				ctx.authorizationNamespace
+			)
+			if (invalidQ) return invalidQ
 			return {
 				version: 1,
 				requestId: request.requestId,
 				outcome: 'receipt',
-				receipt: existing ?? null,
+				receipt: publicReceipt(existing),
 			}
+		}
 		if (existing) {
-			if (existing.fingerprint !== fingerprint)
-				return {
-					version: 1,
-					requestId: request.requestId,
-					outcome: 'reconciliation-required',
-					message: `RequestId '${request.requestId}' was already used with a different payload; refusing unsafe replay.`,
-				}
-			if (this.isExpired(existing))
-				return {
-					version: 1,
-					requestId: request.requestId,
-					outcome: 'reconciliation-required',
-					message: `Receipt for '${request.requestId}' expired; explicit reconciliation required.`,
-				}
+			const invalid = this.validateReceiptLookup(
+				request,
+				existing,
+				fingerprint,
+				ctx.authorizationNamespace
+			)
+			if (invalid) return invalid
 			if (existing.outcome === 'ok')
 				return {
 					version: 1,
@@ -1115,14 +1270,14 @@ export class SheetsCoordinator {
 					prepared: existing.prepared,
 					skipped: existing.skipped,
 					reconciled: existing.reconciled,
-					receipt: existing,
+					receipt: publicReceipt(existing),
 				}
 			return {
 				version: 1,
 				requestId: request.requestId,
 				outcome: 'definitely-failed',
 				message: 'Recorded terminal failure for this requestId.',
-				receipt: existing,
+				receipt: publicReceipt(existing),
 			}
 		}
 		let planned: PlannedWrite
@@ -1158,6 +1313,7 @@ export class SheetsCoordinator {
 			reconciled: planned.reconciled,
 			createdAt: this.now(),
 			expiresAt: this.now() + this.receiptTtl(),
+			authorizationNamespace: ctx.authorizationNamespace,
 			spreadsheetId: request.spreadsheetId,
 		}
 		let receiptRequests: CoordNativeRequest[]
@@ -1229,7 +1385,7 @@ export class SheetsCoordinator {
 				requestId: request.requestId,
 				outcome: 'indeterminate',
 				message: `Business writes committed but receipt persistence failed (${(e as Error)?.message ?? String(e)}); reconcile by key before retrying.`,
-				receipt,
+				receipt: publicReceipt(receipt),
 			}
 		}
 		return {
@@ -1241,7 +1397,7 @@ export class SheetsCoordinator {
 			prepared: planned.prepared,
 			skipped: planned.skipped,
 			reconciled: planned.reconciled,
-			receipt,
+			receipt: publicReceipt(receipt),
 		}
 	}
 
@@ -1599,23 +1755,17 @@ export class SheetsCoordinator {
 	private replayResponse(
 		request: CoordRequest,
 		existing: CoordReceipt | null,
-		fingerprint: string
+		fingerprint: string,
+		authorizationNamespace: string
 	): CoordResponse | null {
 		if (!existing) return null
-		if (existing.fingerprint !== fingerprint)
-			return {
-				version: 1,
-				requestId: request.requestId,
-				outcome: 'reconciliation-required',
-				message: `RequestId '${request.requestId}' was already used with a different payload; refusing unsafe replay.`,
-			}
-		if (this.isExpired(existing))
-			return {
-				version: 1,
-				requestId: request.requestId,
-				outcome: 'reconciliation-required',
-				message: `Receipt for '${request.requestId}' expired; explicit reconciliation required.`,
-			}
+		const invalid = this.validateReceiptLookup(
+			request,
+			existing,
+			fingerprint,
+			authorizationNamespace
+		)
+		if (invalid) return invalid
 		if (existing.outcome === 'ok')
 			return {
 				version: 1,
@@ -1626,14 +1776,14 @@ export class SheetsCoordinator {
 				prepared: existing.prepared,
 				skipped: existing.skipped,
 				reconciled: existing.reconciled,
-				receipt: existing,
+				receipt: publicReceipt(existing),
 			}
 		return {
 			version: 1,
 			requestId: request.requestId,
 			outcome: 'definitely-failed',
 			message: 'Recorded terminal failure for this requestId.',
-			receipt: existing,
+			receipt: publicReceipt(existing),
 		}
 	}
 
@@ -1643,15 +1793,24 @@ export class SheetsCoordinator {
 	): Promise<CoordResponse> {
 		const receipts = this.cfg.receipts!
 		const fingerprint = this.fingerprintOf(request)
-		// Receipt queries: lookup only (charged as one read when budgeted).
+		// Receipt queries: lookup only (charged as one read when budgeted),
+		// validated with the same identity/fingerprint/scope/expiry checks
+		// as replay (2.2) — an unverifiable receipt never authorizes ack.
 		if (request.operation === 'sheets.receiptQuery') {
 			if (ctx.budget) this.chargeBudget(ctx, 'read')
 			const existingQ = await receipts.get(request.spreadsheetId, request.requestId)
+			const invalidQ = this.validateReceiptLookup(
+				request,
+				existingQ,
+				fingerprint,
+				ctx.authorizationNamespace
+			)
+			if (invalidQ) return invalidQ
 			return {
 				version: 1,
 				requestId: request.requestId,
 				outcome: 'receipt',
-				receipt: existingQ ?? null,
+				receipt: publicReceipt(existingQ),
 			}
 		}
 		// Fresh pre-plan lookup every operation — planning (e.g. insert duplicate-key checks) must see committed state, and dedup must never serve a stale cached scan.
@@ -1690,7 +1849,12 @@ export class SheetsCoordinator {
 					message: `Receipt lookup failed before mutation (${(e as Error)?.message ?? String(e)}); fix receipt store configuration and retry.`,
 				}
 			}
-			const replayed = this.replayResponse(request, existing, fingerprint)
+			const replayed = this.replayResponse(
+				request,
+				existing,
+				fingerprint,
+				ctx.authorizationNamespace
+			)
 			if (replayed) return replayed
 		}
 		let planned: PlannedWrite
@@ -1726,6 +1890,7 @@ export class SheetsCoordinator {
 			reconciled: planned.reconciled,
 			createdAt: this.now(),
 			expiresAt: this.now() + this.receiptTtl(),
+			authorizationNamespace: ctx.authorizationNamespace,
 			spreadsheetId: request.spreadsheetId,
 		}
 		let receiptRequests: CoordNativeRequest[]
@@ -1789,7 +1954,7 @@ export class SheetsCoordinator {
 				requestId: request.requestId,
 				outcome: 'indeterminate',
 				message: `Business writes committed but receipt persistence failed (${(e as Error)?.message ?? String(e)}); reconcile by key before retrying.`,
-				receipt,
+				receipt: publicReceipt(receipt),
 			}
 		}
 		return {
@@ -1801,7 +1966,7 @@ export class SheetsCoordinator {
 			prepared: planned.prepared,
 			skipped: planned.skipped,
 			reconciled: planned.reconciled,
-			receipt,
+			receipt: publicReceipt(receipt),
 		}
 	}
 

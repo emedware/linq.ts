@@ -7,6 +7,7 @@ import {
 	type DurableBatchEnvelope,
 	DurableBatchRegistry,
 	type DurableBatchStorage,
+	DurableOutcomeExpiredError,
 } from '../src/durable-batches'
 
 class MemStorage implements DurableBatchStorage {
@@ -255,11 +256,73 @@ describe('core/durable-batches review regressions (F2/F7/F12)', () => {
 		await ex.prepare({ requestId: 'q1', operationKind: 'send', scope, payload: { v: 1 } })
 		const first = await ex.execute('q1')
 		expect(first.status).to.equal('reconciliation-required')
-		expect(storage.map.get('q1')?.state).to.equal('reconciliation-required')
+		// Outcome-only recovery (2.1 supersedes the old terminal marking):
+		// queryOutcome null retains possibly-sent for later lookup.
+		expect(storage.map.get('q1')?.state).to.equal('possibly-sent')
 		const before = dispatched
 		const recovered = await ex.recover()
 		expect(recovered[0]?.status).to.equal('reconciliation-required')
+		expect(storage.map.get('q1')?.state).to.equal('possibly-sent')
 		expect(dispatched).to.equal(before) // no blind resend
+	})
+	it('2.1 outcome-only: temporary lookup failure retains the record; later verified result acks without a second dispatch', async () => {
+		const storage = new MemStorage()
+		let dispatched = 0
+		let lookupMode: 'fail' | 'ok' = 'fail'
+		const registry = new DurableBatchRegistry()
+		registry.register({
+			operationKind: 'send',
+			replaySafe: false,
+			resolveAuth: () => 'tok',
+			queryOutcome: async () => {
+				if (lookupMode === 'fail') throw new Error('outcome service temporarily unavailable')
+				return { ok: 1 }
+			},
+			dispatch: async () => {
+				dispatched++
+				throw new Error('lost acknowledgement')
+			},
+		})
+		const ex = createDurableBatchExecutor({ storage, registry })
+		await ex.prepare({ requestId: 'o1', operationKind: 'send', scope, payload: { v: 1 } })
+		const first = await ex.execute('o1')
+		expect(first.status).to.equal('reconciliation-required')
+		expect(storage.map.get('o1')?.state).to.equal('possibly-sent')
+		// Recovery while lookup still fails: retained, no resend.
+		const duringOutage = await ex.recover()
+		expect(duringOutage[0]?.status).to.equal('reconciliation-required')
+		expect(storage.map.get('o1')?.state).to.equal('possibly-sent')
+		expect(dispatched).to.equal(1)
+		// Lookup becomes available: verified result acknowledges WITHOUT dispatch.
+		lookupMode = 'ok'
+		const recovered = await ex.recover()
+		expect(recovered[0]?.status).to.equal('acknowledged')
+		expect(dispatched).to.equal(1)
+		const done = await ex.executeAndApply('o1', () => undefined)
+		expect(done.status).to.equal('completed')
+		expect(storage.map.get('o1')?.state).to.equal('completed')
+	})
+	it('2.1 terminal expiry from queryOutcome marks reconciliation-required and retains the journal', async () => {
+		const storage = new MemStorage()
+		const registry = new DurableBatchRegistry()
+		registry.register({
+			operationKind: 'send',
+			replaySafe: false,
+			resolveAuth: () => 'tok',
+			queryOutcome: async () => {
+				throw new DurableOutcomeExpiredError('receipt expired; explicit reconciliation required.')
+			},
+			dispatch: async () => {
+				throw new Error('lost')
+			},
+		})
+		const ex = createDurableBatchExecutor({ storage, registry })
+		await ex.prepare({ requestId: 'o2', operationKind: 'send', scope, payload: {} })
+		await ex.execute('o2')
+		const recovered = await ex.recover()
+		expect(recovered[0]?.status).to.equal('reconciliation-required')
+		expect(storage.map.get('o2')?.state).to.equal('reconciliation-required')
+		expect(storage.map.get('o2')?.payloadJson).to.equal('{}')
 	})
 	it('F2b: possibly-sent unsafe without queryOutcome is reconciled by recover(), dispatch once only', async () => {
 		const storage = new MemStorage()

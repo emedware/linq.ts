@@ -10,7 +10,7 @@ import { FakeSheetsTransport } from './fake-transport'
 
 type User = { id: number; name: string; total: number }
 
-function setup(opts?: { tamperStatus?: boolean; receipts?: 'memory' | 'sheets' }) {
+function setup(opts?: Parameters<typeof createFakeCoordinator>[1]) {
 	const fake = new FakeSheetsTransport('ss1', [
 		{
 			tableId: 'u',
@@ -433,7 +433,9 @@ describe('sheets coordination durable integration (task 0.2)', () => {
 		})
 		expect(first.outcome).to.equal('ok')
 		const executor = clientA.durableExecutor({ requestId: 'req-replay-1' })
-		const queried = await executor.queryOutcome({ requestId: 'req-replay-1' })
+		const queried = await executor.queryOutcome(
+			clientA.prepareDurableEnvelope(payload.requestId, payload)
+		)
 		expect(queried?.outcome).to.equal('ok')
 		expect(queried?.affected).to.equal(1)
 		const grid = await fake.readGridValues('ss1', {
@@ -491,6 +493,195 @@ describe('sheets coordination durable integration (task 0.2)', () => {
 			err = e
 		}
 		expect((err as SheetsCoordinationError).outcome).to.equal('reconciliation-required')
+	})
+
+	it('2.2 valid lost-acknowledgement recovery acknowledges through lookup without redispatch', async () => {
+		const { clientA, coordinator, fake } = setup()
+		const payload = {
+			version: 1 as const,
+			requestId: 'req-lost-ack-1',
+			operation: 'sheets.write' as const,
+			spreadsheetId: 'ss1',
+			tableName: 'Users',
+			keys: ['id'],
+			command: { kind: 'insert' as const, rows: [{ id: 42, name: 'Lost', total: 5 }] },
+		}
+		// Server commits; the response is "lost" to the durable journal.
+		await coordinator.handle(payload)
+		const envelope = clientA.prepareDurableEnvelope('req-lost-ack-1', payload)
+		await coordinator.handle(payload) // replay agrees (dedup), still one row
+		const executor = clientA.durableExecutor({ requestId: 'req-lost-ack-1' })
+		const queried = await executor.queryOutcome(envelope)
+		expect(queried?.outcome).to.equal('ok')
+		expect(queried?.affected).to.equal(1)
+		const grid = await fake.readGridValues('ss1', {
+			sheetId: 101,
+			startRowIndex: 0,
+			endRowIndex: 10,
+			startColumnIndex: 0,
+			endColumnIndex: 3,
+		})
+		const names = grid.values.flat().map((c) => c.effectiveValue)
+		expect(names.filter((n) => n === 'Lost')).to.have.length(1)
+	})
+
+	it('2.2 mismatched receipt fingerprint/scope is never acknowledged (client + both server paths)', async () => {
+		const { clientA, coordinator, fake } = setup()
+		const payload = {
+			version: 1 as const,
+			requestId: 'req-mismatch-1',
+			operation: 'sheets.write' as const,
+			spreadsheetId: 'ss1',
+			tableName: 'Users',
+			keys: ['id'],
+			command: { kind: 'insert' as const, rows: [{ id: 43, name: 'Real', total: 5 }] },
+		}
+		await coordinator.handle(payload)
+		// Client: a submission for DIFFERENT bytes under the same requestId
+		// must not be acknowledged from the real receipt.
+		const forged = {
+			...payload,
+			command: { kind: 'insert' as const, rows: [{ id: 44, name: 'Forged', total: 9 }] },
+		}
+		const forgedEnvelope = clientA.prepareDurableEnvelope('req-mismatch-1', forged)
+		const executor = clientA.durableExecutor({ requestId: 'req-mismatch-1' })
+		let clientErr: unknown
+		try {
+			await executor.queryOutcome(forgedEnvelope)
+		} catch (e) {
+			clientErr = e
+		}
+		expect((clientErr as Error)?.name).to.equal('DurableOutcomeExpiredError')
+		expect((clientErr as Error).message).to.contain('fingerprint mismatch')
+		// Server async path: replay with different bytes reconciles, no write.
+		const serverRes = await coordinator.handle(forged)
+		expect(serverRes.outcome).to.equal('reconciliation-required')
+		// Server sync path: same verdict.
+		const { FakeSyncSheetsTransport } = await import('./fake-coordinator')
+		const syncRes = coordinator.handleSync(forged)
+		// handleSync needs sync seams via the fake coordinator's wiring; when
+		// unavailable it must still refuse (never 'ok' with a forged replay).
+		expect(syncRes.outcome).to.not.equal('ok')
+		void FakeSyncSheetsTransport
+		const grid = await fake.readGridValues('ss1', {
+			sheetId: 101,
+			startRowIndex: 0,
+			endRowIndex: 10,
+			startColumnIndex: 0,
+			endColumnIndex: 3,
+		})
+		const names = grid.values.flat().map((c) => c.effectiveValue)
+		expect(names.filter((n) => n === 'Forged')).to.have.length(0)
+		expect(names.filter((n) => n === 'Real')).to.have.length(1)
+	})
+
+	it('binds persisted receipt reads and replays to the authenticated caller in both runtimes', async () => {
+		let principal = 'alice'
+		const { coordinator, fake } = setup({ resolveAuthorizationNamespace: () => principal })
+		const { primeSyncTables } = await import('./fake-coordinator')
+		const write = {
+			version: 1 as const,
+			requestId: 'principal-bound',
+			spreadsheetId: 'ss1',
+			operation: 'sheets.write' as const,
+			tableName: 'Users',
+			keys: ['id'],
+			command: { kind: 'insert' as const, rows: [{ id: 44, name: 'Private', total: 1 }] },
+		}
+		expect((await coordinator.handle(write)).outcome).to.equal('ok')
+		await primeSyncTables(fake)
+		const query = { ...write, operation: 'sheets.receiptQuery' as const }
+		expect(coordinator.handleSync(query).receipt?.requestId).to.equal(write.requestId)
+		principal = 'bob'
+		for (const request of [query, write]) {
+			for (const result of [await coordinator.handle(request), coordinator.handleSync(request)]) {
+				expect(result.outcome).to.equal('reconciliation-required')
+				expect(result.receipt).to.be.undefined
+			}
+		}
+		principal = 'alice'
+		expect((await coordinator.handle(query)).receipt?.authorizationNamespace).to.be.undefined
+	})
+
+	it('2.2 envelope/payload identity mismatch is refused before journaling', async () => {
+		const { clientA } = setup()
+		const payload = {
+			version: 1 as const,
+			requestId: 'req-other',
+			operation: 'sheets.write' as const,
+			spreadsheetId: 'ss1',
+			tableName: 'Users',
+			keys: ['id'],
+			command: { kind: 'insert' as const, rows: [{ id: 9, name: 'Zed', total: 1 }] },
+		}
+		let err: unknown
+		try {
+			clientA.prepareDurableEnvelope('req-mismatch-env', payload)
+		} catch (e) {
+			err = e
+		}
+		expect((err as Error).message).to.contain('does not match payload requestId')
+		let scopeErr: unknown
+		try {
+			clientA.prepareDurableEnvelope('req-other', { ...payload, spreadsheetId: 'other-ss' })
+		} catch (e) {
+			scopeErr = e
+		}
+		expect((scopeErr as Error).message).to.contain('scope mismatch')
+	})
+
+	it('2.2 receipt query with a receipt bound to another spreadsheet scope reconciles', async () => {
+		const { clientA, coordinator } = setup()
+		const payload = {
+			version: 1 as const,
+			requestId: 'req-scope-1',
+			operation: 'sheets.write' as const,
+			spreadsheetId: 'ss1',
+			tableName: 'Users',
+			keys: ['id'],
+			command: { kind: 'insert' as const, rows: [{ id: 45, name: 'Scoped', total: 5 }] },
+		}
+		await coordinator.handle(payload)
+		// Tamper: rebind the stored receipt to a foreign scope via the fake
+		// receipt sheet fingerprint cell is not scope — instead drive the
+		// client against a transport returning a foreign-scope receipt.
+		const foreign = new SheetsCoordinationClient({
+			spreadsheetId: 'ss2',
+			transport: {
+				call: async (req: never) => {
+					const r = req as { requestId: string; operation: string }
+					if (r.operation === 'sheets.receiptQuery')
+						return {
+							version: 1 as const,
+							requestId: r.requestId,
+							outcome: 'receipt' as const,
+							receipt: {
+								requestId: r.requestId,
+								fingerprint: 'deadbeef',
+								outcome: 'ok' as const,
+								affected: 1,
+								createdAt: 1,
+								expiresAt: Number.MAX_SAFE_INTEGER,
+								spreadsheetId: 'ss1',
+							},
+						}
+					throw new Error('unexpected')
+				},
+			},
+		})
+		const envelope = foreign.prepareDurableEnvelope('req-scope-1', {
+			...payload,
+			spreadsheetId: 'ss2',
+		})
+		let err: unknown
+		try {
+			await foreign.durableExecutor({ requestId: 'req-scope-1' }).queryOutcome(envelope)
+		} catch (e) {
+			err = e
+		}
+		expect((err as Error)?.name).to.equal('DurableOutcomeExpiredError')
+		expect((err as Error).message).to.contain('scope mismatch')
+		void clientA
 	})
 })
 

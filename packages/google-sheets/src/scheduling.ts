@@ -89,7 +89,9 @@ export interface SheetsSchedulerOptions extends SheetsSchedulerClock {
 export interface SheetsAdmissionStore {
 	reserve(
 		req: SheetsReserveRequest
-	): { ok: true; retryAfterMs: number } | { ok: false; retryAfterMs: number }
+	):
+		| { ok: true; retryAfterMs: number; reservationId?: string }
+		| { ok: false; retryAfterMs: number }
 	cooldown(req: {
 		kind: SheetsRequestKind
 		projectKey: string
@@ -97,6 +99,7 @@ export interface SheetsAdmissionStore {
 		until: number
 	}): void
 	release(req: {
+		reservationId?: string
 		kind: SheetsRequestKind
 		projectKey: string
 		principalKey: string
@@ -129,7 +132,8 @@ export const SHEETS_SCHEDULER_DEFAULTS = {
 	windowMs: 60_000,
 } as const
 
-type LedgerEntry = { at: number; cost: number }
+type LedgerEntry = { at: number; cost: number; reservationId?: string }
+let reservationSequence = 0
 
 /** In-memory admission store: sliding dispatch windows per (kind, project)
  * and (kind, principal), plus per-scope cooldowns. Conservative: every
@@ -152,7 +156,9 @@ export class MemorySheetsAdmissionStore implements SheetsAdmissionStore {
 	}
 	reserve(
 		req: SheetsReserveRequest
-	): { ok: true; retryAfterMs: number } | { ok: false; retryAfterMs: number } {
+	):
+		| { ok: true; retryAfterMs: number; reservationId?: string }
+		| { ok: false; retryAfterMs: number } {
 		const pk = this.key(req.kind, 'p', req.projectKey)
 		const uk = this.key(req.kind, 'u', req.principalKey)
 		let earliest = Number.POSITIVE_INFINITY
@@ -193,9 +199,10 @@ export class MemorySheetsAdmissionStore implements SheetsAdmissionStore {
 		)
 		if (earliest !== Number.POSITIVE_INFINITY)
 			return { ok: false, retryAfterMs: Math.max(1, earliest - req.now) }
-		proj.list.push({ at: req.now, cost: req.cost })
-		prin.list.push({ at: req.now, cost: req.cost })
-		return { ok: true, retryAfterMs: 0 }
+		const reservationId = `${req.now}:${++reservationSequence}:${Math.random()}`
+		proj.list.push({ at: req.now, cost: req.cost, reservationId })
+		prin.list.push({ at: req.now, cost: req.cost, reservationId })
+		return { ok: true, retryAfterMs: 0, reservationId }
 	}
 	cooldown(req: {
 		kind: SheetsRequestKind
@@ -212,36 +219,25 @@ export class MemorySheetsAdmissionStore implements SheetsAdmissionStore {
 		}
 	}
 	release(req: {
+		reservationId?: string
 		kind: SheetsRequestKind
 		projectKey: string
 		principalKey: string
 		cost: number
 		now: number
 	}): void {
+		if (!req.reservationId || req.cost <= 0) return
 		for (const [map, k] of [
 			[this.projectHits, this.key(req.kind, 'p', req.projectKey)],
 			[this.principalHits, this.key(req.kind, 'u', req.principalKey)],
 		] as const) {
 			const list = map.get(k)
 			if (!list) continue
-			let removed = false
-			// Prefer the newest entry recorded at or before the refund time so a
-			// release cannot remove a different concurrent reservation.
-			for (let i = list.length - 1; i >= 0; i--) {
-				if (list[i].cost === req.cost && list[i].at <= req.now) {
-					list.splice(i, 1)
-					removed = true
-					break
-				}
-			}
-			if (!removed) {
-				for (let i = list.length - 1; i >= 0; i--) {
-					if (list[i].cost === req.cost) {
-						list.splice(i, 1)
-						break
-					}
-				}
-			}
+			const index = list.findIndex((entry) => entry.reservationId === req.reservationId)
+			if (index < 0) continue
+			const entry = list[index]!
+			if (entry.cost <= req.cost) list.splice(index, 1)
+			else entry.cost -= req.cost
 		}
 	}
 	snapshot(): { projectScopes: number; principalScopes: number } {
@@ -251,6 +247,7 @@ export class MemorySheetsAdmissionStore implements SheetsAdmissionStore {
 
 /** Synchronous reservation outcome for server handlers (Apps Script). */
 export interface SheetsTryReserveResult {
+	reservationId?: string
 	ok: boolean
 	retryAfterMs: number
 	scope?: string
@@ -285,7 +282,7 @@ export function tryReserveSheetsAdmission(
 		windowMs: SHEETS_SCHEDULER_DEFAULTS.windowMs,
 	})
 	return r.ok
-		? { ok: true, retryAfterMs: 0 }
+		? { ok: true, retryAfterMs: 0, reservationId: r.reservationId }
 		: { ok: false, retryAfterMs: r.retryAfterMs, scope: `${req.kind}-quota` }
 }
 
@@ -296,6 +293,37 @@ export class SheetsScheduleCancelledError extends SheetsError {
 	constructor(message: string, operation?: string) {
 		super('NETWORK', message, { operation }, 'no-retry')
 		this.name = 'SheetsScheduleCancelledError'
+	}
+}
+
+/**
+ * Deadline-exhausted outcome (harden-sheets-sync-recovery 3.2): the server
+ * retry hint (or computed backoff) leaves no permitted attempt before the
+ * overall deadline, so the call settles IMMEDIATELY without dispatching
+ * again. `outcomeUncertain` preserves uncertainty from earlier write
+ * attempts — a write that may have committed stays uncertain rather than
+ * falsely definite.
+ */
+export class SheetsScheduleDeadlineError extends SheetsError {
+	readonly outcomeUncertain: boolean
+	constructor(
+		operation: string | undefined,
+		opts: { outcomeUncertain: boolean; retryAfterMs?: number }
+	) {
+		super(
+			'QUOTA',
+			opts.outcomeUncertain
+				? 'Sheets scheduled call deadline exhausted: the server retry delay leaves no permitted attempt; the remote outcome of earlier write attempts is uncertain and must be reconciled.'
+				: 'Sheets scheduled call deadline exhausted: the server retry delay leaves no permitted attempt; no further dispatch will be made.',
+			{ operation },
+			opts.outcomeUncertain ? 'indeterminate' : 'no-retry',
+			{
+				retryAfterMs: opts.retryAfterMs,
+				definiteUncommitted: !opts.outcomeUncertain,
+			}
+		)
+		this.name = 'SheetsScheduleDeadlineError'
+		this.outcomeUncertain = opts.outcomeUncertain
 	}
 }
 
@@ -759,7 +787,15 @@ export class SheetsRequestScheduler {
 				job.scopeCooldownUntil = Math.max(job.scopeCooldownUntil, now + delay)
 			}
 			if (now + delay >= job.deadlineAt) {
-				this.settle(job, false, err, err instanceof SheetsError ? err.code : undefined)
+				// Deadline-exhausted (3.2): settle immediately with the
+				// distinct outcome — no timer, no further dispatch. A write
+				// dispatched at least once carries its uncertainty through.
+				const outcomeUncertain = job.ctx.kind === 'write' && job.dispatched === true
+				const exhausted = new SheetsScheduleDeadlineError(job.ctx.operation, {
+					outcomeUncertain,
+					retryAfterMs: hint,
+				})
+				this.settle(job, false, exhausted, exhausted.code)
 				this.pump()
 				return
 			}
@@ -1008,6 +1044,7 @@ export class AppsScriptSheetsAdmissionStore implements SheetsAdmissionStore {
 		})
 	}
 	release(req: {
+		reservationId?: string
 		kind: SheetsRequestKind
 		projectKey: string
 		principalKey: string
@@ -1080,26 +1117,55 @@ export function canBatchGridRanges(
  * so the whole operation retries and re-reads fresh state. */
 export interface SheetsCallBudget {
 	kind: SheetsRequestKind
+	/** Legacy single-pool view retained for diagnostics/back-compat. */
 	reserved: number
 	used: number
 	/** Diagnostics only: charges split by request class. */
 	byKind: Record<SheetsRequestKind, { used: number }>
+	/** Independent per-kind reservations (harden-sheets-sync-recovery 3.1):
+	 * reads and writes draw on separate pools, so exhausting one never
+	 * consumes the other. `reservedByKind` is the admission-time split the
+	 * operation actually holds; `used` totals charges across kinds. */
+	reservedByKind: Record<SheetsRequestKind, number>
+	reservationIds?: Partial<Record<SheetsRequestKind, string>>
 	projectKey: string
 	principalKey: string
 	/** Set once a write call has been attempted under this budget: a later
 	 * exhaustion can no longer claim the operation is definitely uncommitted. */
 	mutationAttempted?: boolean
+	/** Unused capacity returned to the shared ledger on operation exit. */
+	remainingByKind?: () => Record<SheetsRequestKind, number>
 }
 
 export function createSheetsCallBudget(req: {
 	kind: SheetsRequestKind
 	reserved: number
+	/** Explicit per-kind reservation split; defaults to the full amount on
+	 * `kind` and 0 elsewhere (legacy single-kind operations). */
+	reservedByKind?: Partial<Record<SheetsRequestKind, number>>
+	reservationIds?: Partial<Record<SheetsRequestKind, string>>
 	projectKey?: string
 	principalKey?: string
 }): SheetsCallBudget {
+	const reservedByKind: Record<SheetsRequestKind, number> = {
+		read: Math.max(
+			0,
+			req.reservedByKind?.read ?? (req.kind === 'read' ? Math.max(1, req.reserved) : 0)
+		),
+		write: Math.max(
+			0,
+			req.reservedByKind?.write ?? (req.kind === 'write' ? Math.max(1, req.reserved) : 0)
+		),
+	}
+	const total =
+		reservedByKind.read + reservedByKind.write > 0
+			? reservedByKind.read + reservedByKind.write
+			: Math.max(1, req.reserved)
 	return {
 		kind: req.kind,
-		reserved: Math.max(1, req.reserved),
+		reserved: total,
+		reservedByKind,
+		reservationIds: req.reservationIds,
 		used: 0,
 		byKind: { read: { used: 0 }, write: { used: 0 } },
 		projectKey: req.projectKey ?? 'default',
@@ -1107,12 +1173,56 @@ export function createSheetsCallBudget(req: {
 	}
 }
 
-/** Charge one actual Google call against the operation budget. Exhaustion
- * throws QUOTA (definite uncommitted, retryable hint) before any mutation
- * was attempted, or INDETERMINATE once a write call was attempted (the
- * caller must reconcile rather than assume nothing applied). The `store`,
- * `now` and `limits` parameters are retained for API compatibility and are
- * intentionally not used for a nested ledger reservation. */
+/** Unused per-kind capacity held by a budget (release-on-exit accounting). */
+export function sheetsBudgetRemaining(budget: SheetsCallBudget): Record<SheetsRequestKind, number> {
+	return {
+		read: Math.max(0, budget.reservedByKind.read - budget.byKind.read.used),
+		write: Math.max(0, budget.reservedByKind.write - budget.byKind.write.used),
+	}
+}
+
+/**
+ * Release a budget's unused per-kind capacity back to the shared ledger
+ * (harden-sheets-sync-recovery 3.1): operation exit returns what it did
+ * not consume, without touching another invocation's reservation. Charged
+ * (actually-dispatched) capacity stays consumed.
+ */
+export function releaseSheetsCallBudget(
+	store: SheetsAdmissionStore | null,
+	budget: SheetsCallBudget,
+	now = Date.now()
+): Record<SheetsRequestKind, number> {
+	const remaining = sheetsBudgetRemaining(budget)
+	// Idempotent: zero the reservation after releasing so a second exit
+	// (finally + explicit) cannot double-release.
+	budget.reservedByKind.read -= remaining.read
+	budget.reservedByKind.write -= remaining.write
+	budget.reserved = Math.max(0, budget.reserved - remaining.read - remaining.write)
+	if (store && (remaining.read > 0 || remaining.write > 0)) {
+		for (const kind of ['read', 'write'] as const) {
+			if (remaining[kind] <= 0 || !budget.reservationIds?.[kind]) continue
+			store.release({
+				reservationId: budget.reservationIds?.[kind],
+				kind,
+				projectKey: budget.projectKey,
+				principalKey: budget.principalKey,
+				cost: remaining[kind],
+				now,
+			})
+		}
+	}
+	return remaining
+}
+
+/** Charge one actual Google call against the operation budget, drawing on
+ * that KIND's independent reservation (3.1): exhausting reads never
+ * consumes write capacity and vice versa. Exhaustion throws QUOTA
+ * (definite uncommitted, retryable hint) before any mutation was
+ * attempted, or INDETERMINATE once a write call was attempted (the caller
+ * must reconcile rather than assume nothing applied). The reservation was
+ * already taken from the shared ledger at admission; `store`/`now`/
+ * `limits` are retained for API compatibility and are intentionally not
+ * used for a nested ledger reservation. */
 export function chargeSheetsCall(
 	_store: SheetsAdmissionStore | null,
 	budget: SheetsCallBudget,
@@ -1121,22 +1231,25 @@ export function chargeSheetsCall(
 	kind: SheetsRequestKind = budget.kind,
 	countsAsMutation: boolean = kind === 'write'
 ): void {
-	budget.used++
-	budget.byKind[kind].used++
-	if (budget.used > budget.reserved) {
-		budget.used--
-		budget.byKind[kind].used--
+	// Back-compat: budgets minted before per-kind reservations have no
+	// reservedByKind — treat the legacy single pool as the operation kind.
+	const reservedByKind = budget.reservedByKind ?? {
+		read: budget.kind === 'read' ? budget.reserved : 0,
+		write: budget.kind === 'write' ? budget.reserved : 0,
+	}
+	budget.reservedByKind = reservedByKind
+	if (budget.byKind[kind].used >= reservedByKind[kind]) {
 		const afterMutation = budget.mutationAttempted === true
 		if (afterMutation)
 			throw new SheetsError(
 				'INDETERMINATE',
-				`Sheets operation exceeded its reserved admission budget after a write was attempted (over ${budget.reserved}); reconcile before retrying.`,
+				`Sheets operation exceeded its reserved ${kind} admission budget after a write was attempted (reserved ${reservedByKind[kind]}); reconcile before retrying.`,
 				{ operation: 'admission' },
 				'indeterminate'
 			)
 		throw new SheetsError(
 			'QUOTA',
-			`Sheets quota admission budget exhausted before mutation (operation budget ${budget.reserved}); exit and retry the whole operation after the delay.`,
+			`Sheets quota admission budget exhausted before mutation (${kind} budget ${reservedByKind[kind]}); exit and retry the whole operation after the delay.`,
 			{ operation: 'admission' },
 			'safe-retry',
 			{
@@ -1145,6 +1258,8 @@ export function chargeSheetsCall(
 			}
 		)
 	}
+	budget.used++
+	budget.byKind[kind].used++
 	if (countsAsMutation && kind === 'write') budget.mutationAttempted = true
 }
 

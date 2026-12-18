@@ -166,6 +166,7 @@ export function createFakeCoordinator(
 		statusCells?: string[]
 		tamperStatus?: boolean
 		receipts?: 'memory' | 'sheets'
+		resolveAuthorizationNamespace?: () => string | null
 		maxScanRows?: number
 		handlers?: Readonly<Record<string, import('../src/coordination-engine').CoordTrustedHandler>>
 	}
@@ -193,6 +194,7 @@ export function createFakeCoordinator(
 		lock,
 		allowedSpreadsheetIds: [fake.spreadsheetId],
 		handlers: opts?.handlers,
+		resolveAuthorizationNamespace: opts?.resolveAuthorizationNamespace,
 		receipts,
 		lockTimeoutMs: opts?.lockTimeoutMs ?? 50,
 		status: {

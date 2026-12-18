@@ -86,7 +86,7 @@ function humanEdit(
 
 async function makeServer(
 	fake = makeFake(),
-	opts?: { lock?: FakeScriptLock; batch?: FakeBatchTransport }
+	opts?: { lock?: FakeScriptLock; batch?: FakeBatchTransport; retainReplayEpochs?: number }
 ) {
 	const lock = opts?.lock ?? new FakeScriptLock()
 	const batch = opts?.batch ?? new FakeBatchTransport(fake)
@@ -100,7 +100,7 @@ async function makeServer(
 		lock,
 		descriptor,
 		companionSheetIds,
-		options: { lockTimeoutMs: 50 },
+		options: { lockTimeoutMs: 50, retention: { retainReplayEpochs: opts?.retainReplayEpochs } },
 	})
 	await server.setupSheetsCache({
 		ensureSheet: (title, headers) => String(fake.ensureSheetForTest(title, [...headers])),
@@ -1087,5 +1087,261 @@ describe('sheets cache adapter (fake endpoint)', () => {
 			const names = await gridNames(fake, 101)
 			expect(names.filter((n) => n === 'OnceOnly')).to.have.length(1)
 		})
+	})
+})
+
+describe('sheets cache replay retention hardening (harden-sheets-sync-recovery 1.1/1.2)', () => {
+	async function expireCell(
+		fake: FakeSheetsTransport,
+		sheet: string,
+		idCol: number,
+		id: string,
+		expCol: number
+	): Promise<void> {
+		const sheetId = fake.ensureSheetForTest(sheet, ['h1'])
+		const grid = await fake.readWindowForTest(sheetId, 0, 10, 0, 9)
+		grid.values.forEach((r, rowIdx) => {
+			if (r[idCol]?.effectiveValue === id) {
+				fake.applyNativeBatchForTest([
+					{
+						updateCells: {
+							range: {
+								sheetId,
+								startRowIndex: rowIdx,
+								endRowIndex: rowIdx + 1,
+								startColumnIndex: expCol,
+								endColumnIndex: expCol + 1,
+							},
+							rows: [{ values: [{ userEnteredValue: { numberValue: 1 } }] }],
+						},
+					},
+				] as never)
+			}
+		})
+	}
+
+	it('1.2 idle-store receipt cleanup: retrying an expired generated-key insert creates no second row', async () => {
+		const { fake, server } = await makeServer()
+		const desc = await server.describe('fam')
+		const epoch = desc.replay!.replayEpoch
+		const base = await server.pull({ storeId: 'fam', cursor: null })
+		const req = {
+			storeId: 'fam',
+			referenceCursor: base.nextCursor,
+			batchRequestId: 'br-idle-1',
+			replayEpoch: epoch,
+			replayToken: `rpe-${epoch}`,
+			changes: [
+				{
+					table: 'Parents',
+					key: -1,
+					op: 'insert' as const,
+					row: { id: -1, name: 'IdleOnce' },
+					fields: ['id', 'name'],
+					creationRequestId: 'cr-idle-1',
+				},
+			],
+		}
+		expect((await server.push(req)).status).to.equal('accepted')
+		expect((await gridNames(fake, 101)).filter((n) => n === 'IdleOnce')).to.have.length(1)
+		// Expire BOTH the creation receipt and the whole-batch receipt, then
+		// maintain on an idle store: the cursor floor does not move, but the
+		// replay rejection boundary must advance with the reclamation.
+		await expireCell(fake, 'linq.ts-cache-receipts', 2, 'cr-idle-1', 6)
+		await expireCell(fake, 'linq.ts-cache-batches', 2, 'br-idle-1', 8)
+		const policy = await server.maintain({ retainOps: 100_000 })
+		const desc2 = await server.describe('fam')
+		expect(desc2.replay!.replayEpoch).to.be.greaterThan(epoch)
+		expect(desc2.retention!.oldestCursorBoundary).to.equal(policy.oldestCursorBoundary)
+		let err: unknown
+		try {
+			await server.push(req)
+		} catch (e) {
+			err = e
+		}
+		expect((err as Error).message).to.contain('replay expired')
+		expect((await gridNames(fake, 101)).filter((n) => n === 'IdleOnce')).to.have.length(1)
+	})
+
+	for (const op of ['update', 'delete'] as const) {
+		it(`rejects a reclaimed ${op} receipt inside a multi-epoch retention window`, async () => {
+			const { fake, server } = await makeServer(undefined, { retainReplayEpochs: 3 })
+			const base = await server.pull({ storeId: 'fam', cursor: null })
+			const req = {
+				storeId: 'fam',
+				referenceCursor: base.nextCursor,
+				batchRequestId: `reclaimed-${op}`,
+				replayEpoch: 0,
+				replayToken: 'rpe-0',
+				changes: [
+					op === 'update'
+						? { table: 'Parents', key: 1, op, row: { id: 1, name: 'Updated' }, fields: ['name'] }
+						: { table: 'Parents', key: 2, op },
+				],
+			}
+			expect((await server.push(req)).status).to.equal('accepted')
+			await expireCell(fake, 'linq.ts-cache-batches', 2, req.batchRequestId, 8)
+			await server.maintain({ retainOps: 100_000 })
+			const result = await server.push(req).catch((error: Error) => error)
+			expect(result).to.be.instanceOf(Error)
+			expect((result as Error).message).to.contain('replay expired')
+		})
+	}
+
+	it('1.1 older negotiated submission with reclaimed receipts requires reconciliation', async () => {
+		const { fake, server } = await makeServer()
+		const base = await server.pull({ storeId: 'fam', cursor: null })
+		const legacy = {
+			storeId: 'fam',
+			referenceCursor: base.nextCursor,
+			batchRequestId: 'br-legacy-1',
+			replayEpoch: 0,
+			replayToken: 'rpe-0',
+			changes: [
+				{
+					table: 'Parents',
+					key: -1,
+					op: 'insert' as const,
+					row: { id: -1, name: 'LegacyOnce' },
+					fields: ['id', 'name'],
+					creationRequestId: 'cr-legacy-1',
+				},
+			],
+		}
+		expect((await server.push(legacy)).status).to.equal('accepted')
+		await expireCell(fake, 'linq.ts-cache-receipts', 2, 'cr-legacy-1', 6)
+		await expireCell(fake, 'linq.ts-cache-batches', 2, 'br-legacy-1', 8)
+		await server.maintain({ retainOps: 100_000 })
+		let err: unknown
+		try {
+			await server.push(legacy)
+		} catch (e) {
+			err = e
+		}
+		expect((err as Error)?.message ?? '').to.contain('replay expired')
+		expect((await gridNames(fake, 101)).filter((n) => n === 'LegacyOnce')).to.have.length(1)
+		// Fresh negotiated submissions at the CURRENT epoch still execute.
+		const desc = await server.describe('fam')
+		const epoch = desc.replay!.replayEpoch
+		const fresh = await server.push({
+			storeId: 'fam',
+			referenceCursor: base.nextCursor,
+			batchRequestId: 'br-fresh-1',
+			replayEpoch: epoch,
+			replayToken: `rpe-${epoch}`,
+			changes: [
+				{
+					table: 'Parents',
+					key: -9,
+					op: 'insert' as const,
+					row: { id: -9, name: 'FreshOnce' },
+					fields: ['id', 'name'],
+					creationRequestId: 'cr-fresh-1',
+				},
+			],
+		})
+		expect(fresh.status).to.equal('accepted')
+	})
+
+	it('1.1 interrupted maintenance: boundary published before evidence deletion still rejects replay', async () => {
+		const { fake, server, lock, batch, companionSheetIds } = await makeServer()
+		const desc = await server.describe('fam')
+		const epoch = desc.replay!.replayEpoch
+		const base = await server.pull({ storeId: 'fam', cursor: null })
+		const req = {
+			storeId: 'fam',
+			referenceCursor: base.nextCursor,
+			batchRequestId: 'br-interrupted-1',
+			replayEpoch: epoch,
+			replayToken: `rpe-${epoch}`,
+			changes: [
+				{
+					table: 'Parents',
+					key: -1,
+					op: 'insert' as const,
+					row: { id: -1, name: 'Interrupted' },
+					fields: ['id', 'name'],
+					creationRequestId: 'cr-idle-1',
+				},
+			],
+		}
+		expect((await server.push(req)).status).to.equal('accepted')
+		await expireCell(fake, 'linq.ts-cache-receipts', 2, 'cr-idle-1', 6)
+		await expireCell(fake, 'linq.ts-cache-batches', 2, 'br-interrupted-1', 8)
+		// A batch limit of 1 cell blocks every multi-cell publication except
+		// the tiny meta boundary write path is also blocked — use a limit
+		// that admits the 8-cell meta write but blocks deletion rewrites:
+		// instead fail the SECOND native batch via the fake.
+		const limited = new SheetsCacheServer({
+			spreadsheetId: 'ss1',
+			transport: fake,
+			batch,
+			lock,
+			companionSheetIds,
+			descriptor,
+			options: { lockTimeoutMs: 50 },
+		})
+		const orig = batch.batchUpdate.bind(batch)
+		let calls = 0
+		;(batch as { batchUpdate: typeof orig }).batchUpdate = async (sid: string, r: never) => {
+			calls++
+			if (calls === 2) throw new Error('injected maintenance interruption')
+			return orig(sid, r)
+		}
+		let maintErr: unknown
+		try {
+			await limited.maintain({ retainOps: 100_000 })
+		} catch (e) {
+			maintErr = e
+		} finally {
+			;(batch as { batchUpdate: typeof orig }).batchUpdate = orig
+		}
+		expect((maintErr as Error)?.message ?? '').to.contain('injected maintenance interruption')
+		const desc2 = await limited.describe('fam')
+		expect(desc2.replay!.replayEpoch).to.be.greaterThan(epoch)
+		let err: unknown
+		try {
+			await server.push(req)
+		} catch (e) {
+			err = e
+		}
+		expect((err as Error)?.message ?? '').to.contain('expired')
+		expect((await gridNames(fake, 101)).filter((n) => n === 'Interrupted')).to.have.length(1)
+	})
+
+	it('1.1 valid historical result survives after its issuance epoch scrolls out', async () => {
+		const { fake, server } = await makeServer()
+		const desc = await server.describe('fam')
+		const epoch = desc.replay!.replayEpoch
+		const base = await server.pull({ storeId: 'fam', cursor: null })
+		const req = {
+			storeId: 'fam',
+			referenceCursor: base.nextCursor,
+			batchRequestId: 'br-historical-1',
+			replayEpoch: epoch,
+			replayToken: `rpe-${epoch}`,
+			changes: [
+				{
+					table: 'Parents',
+					key: -1,
+					op: 'insert' as const,
+					row: { id: -1, name: 'Historical' },
+					fields: ['id', 'name'],
+					creationRequestId: 'cr-historical-1',
+				},
+			],
+		}
+		const first = await server.push(req)
+		expect(first.status).to.equal('accepted')
+		// Advance the cursor horizon: the boundary moves past the issuance
+		// epoch window while the unexpired batch receipt is retained
+		// (keepBatches keeps epoch >= floor). The valid historical result
+		// must still be returned verbatim ahead of the epoch fallback.
+		await server.maintain({ retainOps: 0 })
+		const desc2 = await server.describe('fam')
+		expect(desc2.replay!.replayEpoch).to.be.greaterThan(epoch)
+		const again = await server.push(req)
+		expect(JSON.stringify(again)).to.equal(JSON.stringify(first))
+		expect((await gridNames(fake, 101)).filter((n) => n === 'Historical')).to.have.length(1)
 	})
 })

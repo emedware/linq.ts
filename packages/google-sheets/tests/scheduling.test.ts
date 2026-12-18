@@ -14,6 +14,9 @@ import {
 	createSheetsCallBudget,
 	createSheetsRequestScheduler,
 	MemorySheetsAdmissionStore,
+	releaseSheetsCallBudget,
+	SheetsScheduleDeadlineError,
+	sheetsBudgetRemaining,
 	tryReserveSheetsAdmission,
 	withSheetsCallAdmission,
 } from '../src/scheduling'
@@ -1341,7 +1344,9 @@ describe('sheets scheduling review round 2: client charging, budget, barriers', 
 			receipts: stack.receipts,
 			lockTimeoutMs: 50,
 			admission: store,
-			admissionCost: 5,
+			// Per-kind reservations (3.1): cost 1 per kind still cannot cover
+			// lookup+preflight+commit, so exhaustion defers pre-mutation.
+			admissionCost: 1,
 			admissionPrincipalKey: 'deploy',
 			admissionProjectKey: 'p',
 			now: () => 1000,
@@ -1364,4 +1369,239 @@ describe('sheets scheduling review round 2: client charging, budget, barriers', 
 			.filter((v) => v !== null && v !== undefined && v !== '')
 		expect(ids).to.deep.equal([1, 2])
 	})
+})
+
+describe('harden-sheets-sync-recovery 3.1: independent reservations', () => {
+	it('per-kind budgets: exhausting reads never consumes write capacity (and vice versa)', () => {
+		const store = new MemorySheetsAdmissionStore()
+		const budget = createSheetsCallBudget({
+			kind: 'write',
+			reserved: 4,
+			reservedByKind: { read: 1, write: 2 },
+		})
+		chargeSheetsCall(store, budget, 0, undefined, 'read')
+		let readErr: unknown
+		try {
+			chargeSheetsCall(store, budget, 0, undefined, 'read')
+		} catch (e) {
+			readErr = e
+		}
+		expect((readErr as SheetsError)?.code).to.equal('QUOTA')
+		chargeSheetsCall(store, budget, 0, undefined, 'write')
+		chargeSheetsCall(store, budget, 0, undefined, 'write')
+		expect(budget.byKind.read.used).to.equal(1)
+		expect(budget.byKind.write.used).to.equal(2)
+		expect(budget.mutationAttempted).to.equal(true)
+		let writeErr: unknown
+		try {
+			chargeSheetsCall(store, budget, 0, undefined, 'write')
+		} catch (e) {
+			writeErr = e
+		}
+		expect((writeErr as SheetsError)?.code).to.equal('INDETERMINATE')
+	})
+
+	it('release returns only unused capacity of THIS operation, idempotently', () => {
+		const store = new MemorySheetsAdmissionStore()
+		const limits = { perPrincipalPerMinute: 10, perProjectPerMinute: 100 }
+		const r1 = store.reserve({
+			kind: 'read',
+			projectKey: 'p',
+			principalKey: 'deploy',
+			cost: 6,
+			now: 1000,
+			limits,
+			windowMs: 60_000,
+		})
+		expect(r1.ok).to.equal(true)
+		const r2 = store.reserve({
+			kind: 'read',
+			projectKey: 'p',
+			principalKey: 'deploy',
+			cost: 4,
+			now: 1000,
+			limits,
+			windowMs: 60_000,
+		})
+		expect(r2.ok).to.equal(true)
+		const budget1 = createSheetsCallBudget({
+			kind: 'read',
+			reserved: 6,
+			reservationIds: { read: r1.ok ? r1.reservationId : undefined },
+			projectKey: 'p',
+			principalKey: 'deploy',
+		})
+		chargeSheetsCall(store, budget1, 1000, undefined, 'read')
+		chargeSheetsCall(store, budget1, 1000, undefined, 'read')
+		expect(sheetsBudgetRemaining(budget1)).to.deep.equal({ read: 4, write: 0 })
+		releaseSheetsCallBudget(store, budget1, 1000)
+		releaseSheetsCallBudget(store, budget1, 1000) // idempotent: budget reservation already zeroed
+		// Ledger now holds 6 (op1 charged-equivalent) + 4 (op2) - 4 released = 6.
+		// The freed 4 fits again; 5 does not — and op2's reservation is intact.
+		const r3 = store.reserve({
+			kind: 'read',
+			projectKey: 'p',
+			principalKey: 'deploy',
+			cost: 4,
+			now: 1000,
+			limits,
+			windowMs: 60_000,
+		})
+		expect(r3.ok).to.equal(true)
+		const r4 = store.reserve({
+			kind: 'read',
+			projectKey: 'p',
+			principalKey: 'deploy',
+			cost: 5,
+			now: 1000,
+			limits,
+			windowMs: 60_000,
+		})
+		expect(r4.ok).to.equal(false)
+	})
+
+	it('coordinator defers before mutation when READ capacity is exhausted even though writes remain', async () => {
+		const { FakeSheetsTransport } = await import('./fake-transport')
+		const { createFakeCoordinator } = await import('./fake-coordinator')
+		const fake = new FakeSheetsTransport('ss1', [
+			{ tableId: 'u', tableName: 'Users', columns: [{ name: 'id', type: 'NUMBER' }], rows: [[1]] },
+		])
+		const store = new MemorySheetsAdmissionStore()
+		store.reserve({
+			kind: 'read',
+			projectKey: 'p',
+			principalKey: 'deploy',
+			cost: 55,
+			now: Date.now(),
+			limits: { perPrincipalPerMinute: 55, perProjectPerMinute: 275 },
+			windowMs: 60_000,
+		})
+		const stack = createFakeCoordinator(fake)
+		const { SheetsCoordinator } = await import('../src/coordination-engine')
+		const coord = new SheetsCoordinator({
+			transport: fake,
+			batch: stack.batch,
+			syncTransport: stack.syncTransport,
+			syncBatch: stack.batch,
+			lock: stack.lock,
+			allowedSpreadsheetIds: ['ss1'],
+			receipts: stack.receipts,
+			lockTimeoutMs: 50,
+			admission: store,
+			admissionCost: 1,
+			admissionPrincipalKey: 'deploy',
+			admissionProjectKey: 'p',
+		})
+		const res = await coord.handle({
+			version: 1,
+			requestId: 'read-exhausted-1',
+			operation: 'sheets.write',
+			spreadsheetId: 'ss1',
+			tableName: 'Users',
+			keys: ['id'],
+			command: { kind: 'insert', rows: [{ id: 3 }] },
+		})
+		expect(res.outcome).to.equal('quota-deferred')
+		expect(res.quotaScope).to.contain('read')
+		expect(stack.lock.hasLock()).to.equal(false)
+		const grid = await fake.readGridValues('ss1', {
+			sheetId: 101,
+			startRowIndex: 0,
+			endRowIndex: 3,
+			startColumnIndex: 0,
+			endColumnIndex: 1,
+		})
+		expect(grid.values.flat().some((c) => c.effectiveValue === 3)).to.equal(false)
+	})
+})
+
+describe('harden-sheets-sync-recovery 3.2: deadline exhaustion', () => {
+	it('Retry-After beyond the deadline settles immediately with a deadline-exhausted outcome (read)', async () => {
+		const clock = new VirtualClock()
+		const scheduler = createSheetsRequestScheduler({ ...clock.options(), backoffBaseMs: 10 })
+		let calls = 0
+		const settled = scheduler
+			.schedule(
+				async () => {
+					calls++
+					throw Object.assign(new Error('quota'), { status: 429, retryAfterMs: 60_000 })
+				},
+				{ kind: 'read', deadlineMs: 5_000, operation: 'read-deadline' }
+			)
+			.then(
+				() => ({ ok: true as const }),
+				(e: unknown) => ({ ok: false as const, e })
+			)
+		await clock.advance(0)
+		const r = await settled
+		expect(r.ok).to.equal(false)
+		if (!r.ok) {
+			expect(r.e).to.be.instanceOf(SheetsScheduleDeadlineError)
+			expect((r.e as SheetsScheduleDeadlineError).outcomeUncertain).to.equal(false)
+		}
+		expect(calls).to.equal(1)
+		expect(clock.nowMs).to.equal(0)
+	})
+
+	it('deadline exhaustion after a dispatched write preserves uncertain state', async () => {
+		const clock = new VirtualClock()
+		const scheduler = createSheetsRequestScheduler({ ...clock.options(), backoffBaseMs: 10 })
+		let calls = 0
+		const settled = scheduler
+			.schedule(
+				async () => {
+					calls++
+					throw Object.assign(new Error('quota'), {
+						status: 429,
+						retryAfterMs: 60_000,
+						definiteUncommitted: false,
+					})
+				},
+				{ kind: 'write', deadlineMs: 5_000, operation: 'write-deadline', replaySafe: true }
+			)
+			.then(
+				() => ({ ok: true as const }),
+				(e: unknown) => ({ ok: false as const, e })
+			)
+		await clock.advance(0)
+		const r = await settled
+		expect(r.ok).to.equal(false)
+		if (!r.ok) {
+			expect(r.e).to.be.instanceOf(SheetsScheduleDeadlineError)
+			expect((r.e as SheetsScheduleDeadlineError).outcomeUncertain).to.equal(true)
+			expect((r.e as SheetsError).retryability).to.equal('indeterminate')
+		}
+		expect(calls).to.equal(1)
+		expect(clock.nowMs).to.equal(0)
+	})
+})
+
+describe('reservation refund ownership', () => {
+	for (const persisted of [false, true]) {
+		it(`preserves a newer charge after an older refund (persisted: ${persisted})`, () => {
+			const data = new Map<string, string>()
+			const host = {
+				get: (k: string) => data.get(k) ?? null,
+				set: (k: string, v: string) => void data.set(k, v),
+			}
+			const memory = new MemorySheetsAdmissionStore()
+			const store = () => (persisted ? new AppsScriptSheetsAdmissionStore(host) : memory)
+			const req = {
+				kind: 'read' as const,
+				projectKey: 'p',
+				principalKey: 'u',
+				cost: 1,
+				now: 1,
+				windowMs: 60_000,
+				limits: { perPrincipalPerMinute: 2, perProjectPerMinute: 2 },
+			}
+			const a = store().reserve(req)
+			expect(a.ok).to.equal(true)
+			if (!a.ok) throw new Error('expected reservation')
+			expect(store().reserve({ ...req, now: 30_000 }).ok).to.equal(true)
+			store().release({ ...req, now: 31_000, reservationId: a.reservationId })
+			expect(store().reserve({ ...req, now: 61_000, cost: 2 }).ok).to.equal(false)
+			expect(store().reserve({ ...req, now: 61_000 }).ok).to.equal(true)
+		})
+	}
 })

@@ -138,15 +138,31 @@ export function startAutoSync(
 	const paused = () => stopped || !isVisible() || !isOnline()
 	const leaderKeyFor = (partition: string) => `linq-cache-sync-leader:${partition}`
 
-	function scheduleBackoff(): void {
+	/**
+	 * Retry state is bound to the (partition, leadership generation) that
+	 * produced the failure (4.1): a late failure after a POV switch or
+	 * leadership loss schedules NO retry for the newly active partition,
+	 * and a late success never resets the new partition's attempt counter.
+	 */
+	function scheduleBackoffFor(binding: { partition: string; token: number }): void {
 		if (stopped || backoffTimer != null) return
+		if (binding.partition !== store.partition || binding.token !== leaderToken) return
+		if (!leader || leaderPartition !== binding.partition) return
 		const delay = delayFor(attempt)
 		attempt++
+		const boundPartition = binding.partition
+		const boundToken = binding.token
 		backoffTimer = setTimeoutFn(() => {
 			backoffTimer = null
+			// The timer fires only for its originating partition/generation;
+			// otherwise it is a stale retry and settles silently.
+			if (boundPartition !== store.partition || boundToken !== leaderToken) return
 			trigger()
 		}, delay)
 		unref(backoffTimer)
+	}
+	function scheduleBackoff(): void {
+		scheduleBackoffFor({ partition: store.partition, token: leaderToken })
 	}
 	async function runOnce(partition: string): Promise<SyncResult> {
 		if (store.partition !== partition) return {}
@@ -193,10 +209,25 @@ export function startAutoSync(
 			return { error: e }
 		}
 	}
-	function finishRun(result: SyncResult): void {
+	function finishRun(result: SyncResult, binding?: { partition: string; token: number }): void {
+		// A completion from a superseded partition/leadership generation
+		// settles against its ORIGINAL partition: it must not schedule a
+		// retry, reset the attempt counter, or clear timers belonging to
+		// the currently active partition (4.1).
+		if (binding) {
+			if (binding.partition !== store.partition || binding.token !== leaderToken) {
+				if (result.error != null) options.onError?.(result.error)
+				return
+			}
+			if (!leader || leaderPartition !== binding.partition) {
+				if (result.error != null) options.onError?.(result.error)
+				return
+			}
+		}
 		if (result.error != null) {
 			options.onError?.(result.error)
-			scheduleBackoff()
+			if (binding) scheduleBackoffFor(binding)
+			else scheduleBackoff()
 		} else if (
 			result.barrier ||
 			result.reconciliationRequired ||
@@ -229,10 +260,11 @@ export function startAutoSync(
 		)
 			return
 		const partition = store.partition
+		const binding = { partition, token: leaderToken }
 		inFlight = (async () => {
 			const result = await runOnce(partition)
 			inFlight = null
-			finishRun(result)
+			finishRun(result, binding)
 			if (
 				!stopped &&
 				dirty &&

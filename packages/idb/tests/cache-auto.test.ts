@@ -511,6 +511,61 @@ describe('auto-sync orchestrator (2.1-2.4)', () => {
 		h.stop()
 		await db.destroy()
 	})
+	it('4.1 failure after POV switch schedules no retry for the new partition', async () => {
+		const events = fakeEvents()
+		const { db, server, cache } = await makePair()
+		await cache.pull()
+		await db('parents').insert([{ name: 'alice-4.1' }])
+		const basePull = server.pull.bind(server)
+		let releasePull!: () => void
+		const gate = new Promise<void>((r) => {
+			releasePull = r
+		})
+		let failPulls = true
+		let pullAttempts = 0
+		;(cache.__options as any).transport = {
+			describe: (s: string) => server.describe(s),
+			pull: async (r: never) => {
+				pullAttempts++
+				await gate
+				if (failPulls) throw new Error('pull failed for alice partition')
+				return basePull(r)
+			},
+			push: (r: never) => server.push(r),
+		}
+		const errors: unknown[] = []
+		const h = startAutoSync(cache, {
+			events,
+			startup: false,
+			backoffBaseMs: 5,
+			backoffCapMs: 20,
+			onError: (e) => errors.push(e),
+		})
+		await until(() => h.isLeader, 'leader')
+		h.trigger()
+		await until(() => pullAttempts >= 1, 'alice pull in flight')
+		// Switch POV while alice's run is in flight, then let it fail.
+		cache.setPOV('bob')
+		releasePull()
+		await h.whenIdle()
+		await tick()
+		await until(() => errors.length >= 1, 'alice failure surfaced')
+		// The stale alice failure must not schedule backoff for bob: bob's
+		// attempt counter stays at 0 and no bob pull is attempted by a
+		// timer. (Firing 'online' is a fresh trigger for bob, allowed.)
+		expect(h.backoffAttempt).to.equal(0)
+		const bobAttemptsBefore = pullAttempts
+		await new Promise((r) => setTimeout(r, 60))
+		expect(pullAttempts).to.equal(bobAttemptsBefore)
+		// A genuine bob run still works when triggered explicitly.
+		failPulls = false
+		events.fire('online')
+		await h.whenIdle()
+		await tick()
+		expect(pullAttempts).to.be.greaterThan(bobAttemptsBefore)
+		h.stop()
+		await db.destroy()
+	})
 	it('durable recovery on startup: lost ack recovered before new sync, no duplicate', async () => {
 		const events = fakeEvents()
 		const { db, server, cache } = await makePair()

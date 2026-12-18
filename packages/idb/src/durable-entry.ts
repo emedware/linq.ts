@@ -19,6 +19,7 @@ export {
 	createDurableBatchExecutor,
 	DURABLE_BATCH_ENVELOPE_VERSION,
 	DurableBatchRegistry,
+	DurableOutcomeExpiredError,
 	isSupportedDurableEnvelope,
 	serializeDurablePayload,
 	validateDurableBatchEnvelope,

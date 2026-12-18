@@ -167,16 +167,15 @@ describe('BrowserCachedStore durable submissions (2.2-2.4)', () => {
 			const d = await server.describe(s)
 			return { ...d, replay: undefined }
 		}
-		let failOnce = true
+		let dispatches = 0
 		const transport = {
 			describe: legacyDescribe,
 			pull: (r: never) => server.pull(r),
 			push: async (r: never) => {
-				if (failOnce) {
-					failOnce = false
-					throw new Error('network down')
-				}
-				return server.push(r)
+				dispatches++
+				expect(r).not.to.have.any.keys('batchRequestId', 'replayEpoch', 'replayToken')
+				await server.push(r)
+				throw new Error('lost acknowledgement after commit')
 			},
 		}
 		cache.__options.transport = transport as never
@@ -191,11 +190,12 @@ describe('BrowserCachedStore durable submissions (2.2-2.4)', () => {
 			blocked = (e as Error).message
 		}
 		expect(blocked).to.contain('recoverDurable')
-		// Explicit reconciliation: discard locally (pending edit retained), then push works.
+		expect((await cache.recoverDurable())?.status).to.equal('reconciliation-required')
+		expect(dispatches).to.equal(1)
+		// Explicit local discard preserves the pending edit for reconciliation.
 		await cache.discardDurableSubmission()
 		expect(await cache.durableSubmission()).to.equal(null)
 		expect((await cache.pendingChanges()).length).to.equal(1)
-		expect((await cache.push()).status).to.equal('accepted')
 		expect(
 			Number(((await db('parents').where('name', 'legacy-1').count()) as any)[0]['count(*)'])
 		).to.equal(1)

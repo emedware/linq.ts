@@ -83,12 +83,17 @@ This adapter SHALL conform to the shared provider-entrypoints capability for ind
 - **THEN** its dependency graph contains only that role and permitted shared leaves, as defined by [provider-entrypoints](../../../add-provider-entrypoint-separation/specs/provider-entrypoints/spec.md).
 
 ### Requirement: Durable execution integration
+Coordinated writes SHALL preserve the submitted identities and payloads and follow the durable-client-batches recovery contract.
 
-This change SHALL conform to the durable-client-batches recovery contract for journaled requests, replay capability, and uncertain outcomes. It SHALL preserve exact submitted identities and payloads and reject unsafe replay after expiry. Its design SHALL define the applicable server receipt or client recovery integration.
+Receipt lookup and replay SHALL verify request identity, payload fingerprint and authenticated scope before acknowledging a result. An expired or unverifiable receipt SHALL require explicit reconciliation.
 
 #### Scenario: Interrupted durable operation
 - **WHEN** a browser closes after an operation may have committed but before local acknowledgement
 - **THEN** recovery follows [durable-client-batches](../../../add-durable-client-batches/specs/durable-client-batches/spec.md), preserves later edits, and avoids blind duplicate execution.
+
+#### Scenario: Receipt identity mismatch
+- **WHEN** a receipt shares the submitted request ID but belongs to different payload bytes or scope
+- **THEN** recovery neither acknowledges the receipt nor re-executes the submission.
 
 ### Requirement: Quota admission and deferred execution
 

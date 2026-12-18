@@ -222,15 +222,31 @@ export interface DurableBatchExecutor<Payload = unknown, Result = unknown> {
 	/**
 	 * Optional outcome query for uncertain submissions. Returning a result
 	 * resolves the outcome WITHOUT dispatching. Returning `null` means the
-	 * outcome is STILL UNKNOWN — the executor will then dispatch ONLY when
-	 * `replaySafe` is true; otherwise it marks reconciliation-required.
-	 * (To assert "definitively not committed", return a sentinel result or
-	 * set replaySafe semantics accordingly — null never means "safe to resend".)
+	 * outcome is STILL UNKNOWN (temporary uncertainty): the record stays
+	 * possibly-sent for later lookup when this hook exists, and the
+	 * executor dispatches ONLY when `replaySafe` is true. Throwing
+	 * `DurableOutcomeExpiredError` signals TERMINAL expiry/scope rejection
+	 * — only then is the record marked reconciliation-required. Any other
+	 * throw is a temporary lookup failure and retains the record. (null
+	 * never means "safe to resend".)
 	 */
 	queryOutcome?(envelope: DurableBatchEnvelope, auth: unknown): Promise<Result | null>
 	validate?(payloadJson: string): Payload
 	serializeResult?(result: Result): string
 	parseResult?(resultJson: string): Result
+}
+
+/**
+ * Terminal outcome expiry/scope rejection signalled by `queryOutcome`
+ * (harden-sheets-sync-recovery 2.1): the executor marks the record
+ * reconciliation-required — distinct from a verified result, temporary
+ * uncertainty (`null`/other throws retain possibly-sent), and replay.
+ */
+export class DurableOutcomeExpiredError extends Error {
+	constructor(message: string) {
+		super(message)
+		this.name = 'DurableOutcomeExpiredError'
+	}
 }
 
 /** Allowlisted operation registry; handlers are recreated after reload. */
@@ -403,16 +419,31 @@ export class DurableBatchExecutorImpl {
 			let result: Result
 			try {
 				if (current.state === 'possibly-sent' && executor.queryOutcome) {
-					const queried = await executor.queryOutcome(sent, auth)
-					if (queried != null) result = queried as Result
+					// Outcome-only lookup: a verified result acknowledges
+					// WITHOUT a second dispatch. `null` (still unknown) or a
+					// temporary lookup failure keeps the record possibly-sent
+					// for later lookup (2.1) instead of terminally marking it.
+					let queried: Result | null = null
+					try {
+						queried = (await executor.queryOutcome(sent, auth)) as Result | null
+					} catch (e) {
+						if (e instanceof DurableOutcomeExpiredError) {
+							const marked = await this.markReconciliation(sent, e.message)
+							return {
+								status: 'reconciliation-required' as const,
+								envelope: marked,
+								note: e.message,
+							}
+						}
+						queried = null
+					}
+					if (queried != null) result = queried
 					else if (executor.replaySafe)
 						result = (await executor.dispatch(payload, auth, sent)) as Result
 					else {
-						// queryOutcome null = outcome still unknown; never resend unsafe kinds.
 						const note =
-							'outcome query returned no result and endpoint offers no safe replay; explicit reconciliation required.'
-						const marked = await this.markReconciliation(sent, note)
-						return { status: 'reconciliation-required' as const, envelope: marked, note }
+							'outcome query returned no verified result and endpoint offers no safe replay; record retained for later outcome lookup (explicit reconciliation only after terminal expiry).'
+						return { status: 'reconciliation-required' as const, envelope: sent, note }
 					}
 				} else if (current.state === 'possibly-sent' && !executor.replaySafe) {
 					const note =
@@ -422,7 +453,13 @@ export class DurableBatchExecutorImpl {
 				} else result = (await executor.dispatch(payload, auth, sent)) as Result
 			} catch (e) {
 				const note = `dispatch outcome uncertain (${(e as Error)?.message ?? String(e)}); remote effects may have committed.`
-				if (executor.replaySafe)
+				// Outcome-only recovery (harden-sheets-sync-recovery 2.1): an
+				// executor that can resolve the outcome by lookup keeps the
+				// record possibly-sent for later lookup instead of terminally
+				// marking reconciliation — ambiguous dispatch and temporary
+				// lookup failure both land here. Replay-safe executors keep
+				// the same live state so recover() can replay verbatim.
+				if (executor.replaySafe || executor.queryOutcome)
 					return { status: 'reconciliation-required' as const, envelope: sent, note }
 				const marked = await this.markReconciliation(sent, note)
 				return { status: 'reconciliation-required' as const, envelope: marked, note }

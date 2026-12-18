@@ -3,7 +3,7 @@ V. add-durable-client-batches
 V. add-sheets-write-coordination
 V. add-sheets-cache-adapter
 V. add-sheets-request-scheduler
-6. add-auto-cache-sync
+V. add-auto-cache-sync
 7. add-mongodb-cache-adapter
 8. add-postgrest-cache-adapter
 9. add-mysql-cache-dialect

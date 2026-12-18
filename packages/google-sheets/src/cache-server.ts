@@ -81,6 +81,8 @@ import { keyString, validateKeys, validateRowKeys } from './keys'
 import {
 	chargeSheetsCall,
 	createSheetsCallBudget,
+	releaseSheetsCallBudget,
+	type SheetsCallBudget,
 	tryReserveSheetsAdmission,
 	withSheetsCallAdmission,
 } from './scheduling'
@@ -279,6 +281,7 @@ interface CacheMeta {
 	retentionEpoch: number
 	oldestBoundary: number
 	replayEpoch: number
+	minReplayEpoch: number
 	installedAt: number
 }
 
@@ -386,36 +389,42 @@ export class SheetsCacheServer implements CacheSyncTransport {
 	private lockTimeout(): number {
 		return this.opts.options?.lockTimeoutMs ?? 30_000
 	}
-	/** Per-operation call budget while a locked cache operation runs
-	 * (task 4.2): every actual Google call charges it. Set by
-	 * `withAdmission` around each locked operation; null = no admission. */
-	private activeBudget: ReturnType<typeof createSheetsCallBudget> | null = null
+	/**
+	 * Operation-local call budget (3.1): the budget object travels through
+	 * the operation context explicitly — NO instance fields — so
+	 * overlapping invocations (lock contention) can never clobber each
+	 * other's accounting. Every actual Google call charges its KIND's
+	 * independent reservation; unused capacity releases on exit.
+	 */
+	private opBudget: SheetsCallBudget | null = null
 	private cacheBatch(): SheetsCacheBatchTransport {
 		const base = this.opts.batch
-		if (!this.activeBudget || !this.opts.options?.admission) return base
+		const budget = this.opBudget
+		if (!budget || !this.opts.options?.admission) return base
+		const charge = (kind: 'read' | 'write') => this.chargeBudget(budget, kind)
 		const wrapped = Object.create(base) as SheetsCacheBatchTransport
 		wrapped.batchUpdate = async (sid: string, reqs: CoordNativeRequest[]) => {
-			this.chargeActive('write')
+			charge('write')
 			return base.batchUpdate(sid, reqs)
 		}
 		if (typeof base.readGridValuesBySheetId === 'function') {
 			const orig = base.readGridValuesBySheetId
 			wrapped.readGridValuesBySheetId = async (...args) => {
-				this.chargeActive('read')
+				charge('read')
 				return orig.apply(base, args)
 			}
 		}
 		if (typeof base.batchUpdateSync === 'function') {
 			const orig = base.batchUpdateSync
 			wrapped.batchUpdateSync = (sid: string, reqs: CoordNativeRequest[]) => {
-				this.chargeActive('write')
+				charge('write')
 				return orig.call(base, sid, reqs)
 			}
 		}
 		if (typeof base.readGridValuesBySheetIdSync === 'function') {
 			const orig = base.readGridValuesBySheetIdSync
 			wrapped.readGridValuesBySheetIdSync = (...args) => {
-				this.chargeActive('read')
+				charge('read')
 				return orig.apply(base, args)
 			}
 		}
@@ -423,59 +432,103 @@ export class SheetsCacheServer implements CacheSyncTransport {
 	}
 	private cacheTransport(): SheetsTransport {
 		const base = this.opts.transport
-		if (!this.activeBudget || !this.opts.options?.admission) return base
-		return withSheetsCallAdmission(base, (kind) => this.chargeActive(kind))
+		const budget = this.opBudget
+		if (!budget || !this.opts.options?.admission) return base
+		return withSheetsCallAdmission(base, (kind) => this.chargeBudget(budget, kind))
 	}
-	private chargeActive(kind: 'read' | 'write'): void {
-		const store = this.opts.options?.admission
-		if (!store || !this.activeBudget) return
-		chargeSheetsCall(store, this.activeBudget, this.now(), undefined, kind)
-	}
-	/** Pre-lock admission for one RPC (serialized by the ledger lock when
-	 * the store provides one). Throws definite-uncommitted QUOTA with the
-	 * bounded delay when capacity is unavailable — callers (RPC handler /
-	 * direct transport) surface it as a deferral without advancing any
-	 * cursor or journal state. */
-	async admitCacheOperation(kind: 'read' | 'write', cost?: number): Promise<void> {
+	private chargeBudget(budget: SheetsCallBudget, kind: 'read' | 'write'): void {
 		const store = this.opts.options?.admission
 		if (!store) return
+		chargeSheetsCall(store, budget, this.now(), undefined, kind)
+	}
+	/** Pre-lock admission for one RPC (serialized by the ledger lock when
+	 * the store provides one). Reserves BOTH kinds independently (3.1): a
+	 * push needs read capacity for its scan and write capacity for its
+	 * commit; a pull needs reads only. Throws definite-uncommitted QUOTA
+	 * with the bounded delay when either is unavailable — callers (RPC
+	 * handler / direct transport) surface it as a deferral without
+	 * advancing any cursor or journal state. Returns the operation-local
+	 * budget (null when admission is not configured). */
+	async admitCacheOperation(
+		kind: 'read' | 'write',
+		cost?: number
+	): Promise<SheetsCallBudget | null> {
+		const store = this.opts.options?.admission
+		if (!store) return null
 		const c = cost ?? this.opts.options?.admissionCost ?? 8
-		const doReserve = () =>
-			tryReserveSheetsAdmission(store, {
-				kind,
-				projectKey: this.opts.options?.admissionProjectKey,
-				principalKey: this.opts.options?.admissionPrincipalKey,
-				cost: c,
-				now: this.now(),
-			})
+		const kinds: ('read' | 'write')[] = kind === 'read' ? ['read'] : ['read', 'write']
+		const reservedByKind: Record<'read' | 'write', number> = { read: 0, write: 0 }
+		const reservationIds: Partial<Record<'read' | 'write', string>> = {}
 		const withLock = (store as { withLedgerLock?: unknown }).withLedgerLock as
 			| (<T>(fn: () => T) => T)
 			| undefined
-		let r: ReturnType<typeof doReserve>
-		try {
-			r = withLock ? (withLock.call(store, doReserve) as typeof r) : doReserve()
-		} catch (e) {
-			if (e instanceof SheetsError && e.code === 'QUOTA') throw e
-			throw e
+		for (const k of kinds) {
+			const doReserve = () =>
+				tryReserveSheetsAdmission(store, {
+					kind: k,
+					projectKey: this.opts.options?.admissionProjectKey,
+					principalKey: this.opts.options?.admissionPrincipalKey,
+					cost: c,
+					now: this.now(),
+				})
+			let r: ReturnType<typeof doReserve>
+			try {
+				r = withLock ? (withLock.call(store, doReserve) as typeof r) : doReserve()
+			} catch (e) {
+				this.rollbackReservation(store, reservedByKind, reservationIds)
+				if (e instanceof SheetsError && e.code === 'QUOTA') throw e
+				throw e
+			}
+			if (!r.ok) {
+				this.rollbackReservation(store, reservedByKind, reservationIds)
+				throw new SheetsError(
+					'QUOTA',
+					`Sheets cache quota deferred before mutation (${k} capacity unavailable); retry after the supplied delay.`,
+					{ spreadsheetId: this.opts.spreadsheetId, operation: 'cache-admission' },
+					'safe-retry',
+					{ retryAfterMs: r.retryAfterMs, definiteUncommitted: true }
+				)
+			}
+			reservedByKind[k] = c
+			reservationIds[k] = r.reservationId
 		}
-		if (!r.ok) {
-			throw new SheetsError(
-				'QUOTA',
-				'Sheets cache quota deferred before mutation; retry after the supplied delay.',
-				{ spreadsheetId: this.opts.spreadsheetId, operation: 'cache-admission' },
-				'safe-retry',
-				{ retryAfterMs: r.retryAfterMs, definiteUncommitted: true }
-			)
-		}
-		this.activeBudget = createSheetsCallBudget({
+		return createSheetsCallBudget({
 			kind,
-			reserved: c,
+			reserved: c * kinds.length,
+			reservedByKind,
+			reservationIds,
 			projectKey: this.opts.options?.admissionProjectKey,
 			principalKey: this.opts.options?.admissionPrincipalKey,
 		})
 	}
-	private clearAdmission(): void {
-		this.activeBudget = null
+	private rollbackReservation(
+		store: import('./scheduling').SheetsAdmissionStore,
+		reservedByKind: Record<'read' | 'write', number>,
+		reservationIds: Partial<Record<'read' | 'write', string>>
+	): void {
+		for (const k of ['read', 'write'] as const) {
+			if (reservationIds[k])
+				store.release({
+					reservationId: reservationIds[k],
+					kind: k,
+					projectKey: this.opts.options?.admissionProjectKey ?? 'default',
+					principalKey: this.opts.options?.admissionPrincipalKey ?? 'default',
+					cost: reservedByKind[k],
+					now: this.now(),
+				})
+		}
+	}
+	/** Release an operation's unused capacity and clear the active context. */
+	private clearAdmission(budget?: SheetsCallBudget | null): void {
+		const b = budget ?? this.opBudget
+		if (b) {
+			try {
+				releaseSheetsCallBudget(this.opts.options?.admission ?? null, b, this.now())
+			} catch {
+				/* capacity expires with the window */
+			}
+		}
+		if (this.opBudget === b) this.opBudget = null
 	}
 	private maxRequests(): number {
 		return this.opts.options?.limits?.maxBatchRequests ?? SHEETS_COORD_MAX_BATCH_REQUESTS
@@ -513,19 +566,27 @@ export class SheetsCacheServer implements CacheSyncTransport {
 	private pendingAdmissionKind: 'read' | 'write' | null = null
 	private async withLock<T>(fn: () => Promise<T>): Promise<T> {
 		// Admission BEFORE the business lock (task 4.2/4.4): kind is set by
-		// the public operation wrappers below. Direct calls that never set it
-		// still admit by default class of the operation in progress.
+		// the public operation wrappers below. The budget object is created
+		// per invocation and bound as the active charging context only
+		// WHILE this invocation holds the business lock (3.1) — a
+		// contending invocation never charges against, releases, or
+		// overwrites the holder's reservation; on busy it releases its own
+		// unused capacity and defers.
+		let budget: SheetsCallBudget | null = null
 		try {
 			if (this.opts.options?.admission && this.pendingAdmissionKind) {
-				await this.admitCacheOperation(this.pendingAdmissionKind)
+				budget = await this.admitCacheOperation(this.pendingAdmissionKind)
 			}
-			return await this.withLockInner(fn)
+			return await this.withLockInner(fn, budget)
 		} finally {
-			this.clearAdmission()
+			this.clearAdmission(budget)
 			this.pendingAdmissionKind = null
 		}
 	}
-	private async withLockInner<T>(fn: () => Promise<T>): Promise<T> {
+	private async withLockInner<T>(
+		fn: () => Promise<T>,
+		budget: SheetsCallBudget | null
+	): Promise<T> {
 		const lock = this.opts.lock
 		let acquired = false
 		try {
@@ -534,9 +595,12 @@ export class SheetsCacheServer implements CacheSyncTransport {
 			acquired = false
 		}
 		if (!acquired) throw busyError()
+		const previous = this.opBudget
+		this.opBudget = budget
 		try {
 			return await fn()
 		} finally {
+			this.opBudget = previous
 			try {
 				lock.releaseLock()
 			} catch {
@@ -595,6 +659,7 @@ export class SheetsCacheServer implements CacheSyncTransport {
 			['retentionEpoch', String(meta.retentionEpoch)],
 			['oldestBoundary', String(meta.oldestBoundary)],
 			['replayEpoch', String(meta.replayEpoch)],
+			['minReplayEpoch', String(meta.minReplayEpoch)],
 			['installedAt', String(meta.installedAt)],
 		]
 	}
@@ -619,7 +684,8 @@ export class SheetsCacheServer implements CacheSyncTransport {
 			boundary: num('boundary'),
 			retentionEpoch: num('retentionEpoch'),
 			oldestBoundary: num('oldestBoundary'),
-			replayEpoch: num('replayEpoch'),
+			replayEpoch: kv.has('minReplayEpoch') ? num('replayEpoch') : num('replayEpoch') + 1,
+			minReplayEpoch: kv.has('minReplayEpoch') ? num('minReplayEpoch') : num('replayEpoch') + 1,
 			installedAt: num('installedAt'),
 		}
 	}
@@ -1168,6 +1234,7 @@ export class SheetsCacheServer implements CacheSyncTransport {
 					retentionEpoch: 0,
 					oldestBoundary: 0,
 					replayEpoch: 0,
+					minReplayEpoch: 0,
 					installedAt: this.now(),
 				}
 			}
@@ -1257,8 +1324,10 @@ export class SheetsCacheServer implements CacheSyncTransport {
 		if (storeId !== this.opts.descriptor.storeId)
 			throw new Error(`cache-sync store '${storeId}' is not served by this adapter.`)
 		await this.authorize('describe')
+		const describeBudget = await this.admitCacheOperation('read')
+		const previousBudget = this.opBudget
+		this.opBudget = describeBudget
 		try {
-			await this.admitCacheOperation('read')
 			let installed = false
 			let meta: CacheMeta | null = null
 			try {
@@ -1299,7 +1368,8 @@ export class SheetsCacheServer implements CacheSyncTransport {
 				capabilities: { pull: true, push: true, pagination: true },
 			}
 		} finally {
-			this.clearAdmission()
+			this.opBudget = previousBudget
+			this.clearAdmission(describeBudget)
 			this.pendingAdmissionKind = null
 		}
 	}
@@ -1441,6 +1511,35 @@ export class SheetsCacheServer implements CacheSyncTransport {
 		})
 	}
 
+	/**
+	 * Rewrite a companion sheet's data rows (from row 1) in bounded chunks.
+	 * Each chunk is its own native batch within the configured limits, so
+	 * cleanup larger than one batch still completes — maintenance callers
+	 * publish the replay rejection boundary BEFORE invoking this, so an
+	 * interrupted chunked deletion can never resurrect replay eligibility.
+	 */
+	private async writeCompanionRows(
+		title: string,
+		cols: number,
+		lines: CellRow[],
+		prevCount: number,
+		what: string
+	): Promise<void> {
+		const padded = [...lines]
+		while (padded.length < prevCount) padded.push(Array.from({ length: cols }, () => ''))
+		if (padded.length === 0) return
+		const sheetId = await this.sheetId(title)
+		const rowsPerCall = Math.max(1, Math.floor(this.maxCells() / Math.max(1, cols)))
+		for (let start = 0; start < padded.length; start += rowsPerCall) {
+			const chunk = padded.slice(start, start + rowsPerCall)
+			const requests = [
+				gridRangeRequest(sheetId, 1 + start, 1 + start + chunk.length, 0, cols, chunk),
+			]
+			this.assertBatchLimits(requests, what)
+			await this.cacheBatch().batchUpdate(this.opts.spreadsheetId, requests)
+		}
+	}
+
 	private async publishSnapshot(rec: SnapshotRecord): Promise<void> {
 		const snaps = await this.loadSnapshots()
 		const sheetId = await this.sheetId(SHEETS_CACHE_SNAPSHOTS_SHEET)
@@ -1489,10 +1588,12 @@ export class SheetsCacheServer implements CacheSyncTransport {
 					throw new CacheSyncProtocolError(
 						`cache-sync replay token '${req.replayToken}' does not match replay epoch ${req.replayEpoch}.`
 					)
-				if (req.replayEpoch !== undefined && req.replayEpoch < meta.replayEpoch - windowEpochs + 1)
-					throw new CacheSyncProtocolError(
-						`cache-sync replay expired: request epoch ${req.replayEpoch} predates current issuance epoch ${meta.replayEpoch}; explicit reconciliation required (never re-executed).`
-					)
+				if (req.replayEpoch !== undefined && req.replayEpoch > meta.replayEpoch)
+					throw new CacheSyncProtocolError('cache-sync replay epoch has not been issued.')
+				// Valid historical receipts win over the epoch window: an
+				// accepted result retains its original cursor/mappings even
+				// after the issuance epoch scrolls out. The epoch check is
+				// the fallback for submissions whose evidence is gone.
 				const existing = prevBatches.find(
 					(b) =>
 						b.namespace === this.ns() &&
@@ -1514,6 +1615,13 @@ export class SheetsCacheServer implements CacheSyncTransport {
 						)
 					return JSON.parse(existing.resultJson) as CacheSyncPushResult
 				}
+				if (
+					req.replayEpoch !== undefined &&
+					req.replayEpoch < Math.max(meta.minReplayEpoch, meta.replayEpoch - windowEpochs + 1)
+				)
+					throw new CacheSyncProtocolError(
+						`cache-sync replay expired: request epoch ${req.replayEpoch} predates current issuance epoch ${meta.replayEpoch}; explicit reconciliation required (never re-executed).`
+					)
 			}
 			let refBoundary = 0
 			if (req.referenceCursor != null) {
@@ -1733,7 +1841,30 @@ export class SheetsCacheServer implements CacheSyncTransport {
 		for (const c of ordered) {
 			if (c.op !== 'insert' || !c.creationRequestId) continue
 			const receipt = receiptById.get(`${this.ns()}\u0000${c.table}\u0000${c.creationRequestId}`)
-			if (!receipt) continue
+			if (!receipt) {
+				// A negotiated submission issued under an older epoch whose
+				// creation evidence is gone (expired receipt reclaimed by
+				// maintenance) can no longer distinguish "never sent" from
+				// "committed but evidence reclaimed" — cursor movement alone
+				// cannot establish replay eligibility. Require explicit
+				// reconciliation instead of a blind second append
+				// (harden-sheets-sync-recovery). Submissions issued at the
+				// current epoch (no receipt yet, nothing reclaimed) and
+				// legacy un-negotiated pushes (the durable journal never
+				// resends an uncertain legacy submission) proceed.
+				if (args.req.replayEpoch !== undefined && args.req.replayEpoch < obs.meta.replayEpoch) {
+					conflicts.push({
+						table: c.table,
+						key: c.key,
+						op: c.op,
+						remoteRow: null,
+						localRow: (c.row ?? null) as Record<string, unknown> | null,
+						reason: 'expired-receipt',
+						message: `creationRequestId '${c.creationRequestId}' has no retained receipt and the replay boundary has advanced (epoch ${obs.meta.replayEpoch}); explicit reconciliation required (never blindly retried).`,
+					})
+				}
+				continue
+			}
 			if (receipt.expiresAt <= this.now()) {
 				conflicts.push({
 					table: c.table,
@@ -2172,6 +2303,47 @@ export class SheetsCacheServer implements CacheSyncTransport {
 			const floor = Math.max(meta.oldestBoundary, meta.boundary - retainOps)
 			const advanced = floor > meta.oldestBoundary
 			const now = this.now()
+			// Replay-evidence reclamation is coupled to a durable rejection
+			// boundary (harden-sheets-sync-recovery): reclaiming the last
+			// receipts that could deduplicate a submission atomically
+			// invalidates its replay eligibility, independently of cursor
+			// retention. The boundary (replayEpoch + 1) is published BEFORE
+			// any evidence is deleted, so an interrupted maintenance can
+			// never leave a retry looking brand-new; valid receipts still
+			// present are honored by push() ahead of the epoch fallback.
+			const receipts = await this.loadReceipts()
+			const keepReceipts = receipts.filter((r) => r.expiresAt > now)
+			const retainReplayEpochs =
+				retention?.retainReplayEpochs ?? this.opts.options?.retention?.retainReplayEpochs ?? 1
+			const replayFloor = meta.replayEpoch - retainReplayEpochs + 1
+			const batches = await this.loadBatches()
+			const keepBatches = batches.filter((b) => b.replayEpoch >= replayFloor && b.expiresAt > now)
+			const evidenceReclaimed =
+				keepReceipts.length !== receipts.length || keepBatches.length !== batches.length
+			let replayEpochNow = meta.replayEpoch
+			let boundaryPublished = false
+			if (evidenceReclaimed) {
+				replayEpochNow = meta.replayEpoch + 1
+				const boundaryMeta: CacheMeta = {
+					...meta,
+					replayEpoch: replayEpochNow,
+					minReplayEpoch: replayEpochNow,
+				}
+				const sheetId = await this.sheetId(SHEETS_CACHE_META_SHEET)
+				const requests = [
+					gridRangeRequest(
+						sheetId,
+						1,
+						1 + this.metaCells(boundaryMeta).length,
+						0,
+						META_COLUMNS.length,
+						this.metaCells(boundaryMeta)
+					),
+				]
+				this.assertBatchLimits(requests, 'cache-maintain-replay-boundary')
+				await this.cacheBatch().batchUpdate(this.opts.spreadsheetId, requests)
+				boundaryPublished = true
+			}
 			const snaps = await this.loadSnapshots()
 			const keepSnaps = snaps.filter((s) => s.expiresAt > now)
 			if (keepSnaps.length !== snaps.length) {
@@ -2227,10 +2399,7 @@ export class SheetsCacheServer implements CacheSyncTransport {
 				this.assertBatchLimits(requests, 'cache-maintain-tombstones')
 				await this.cacheBatch().batchUpdate(this.opts.spreadsheetId, requests)
 			}
-			const receipts = await this.loadReceipts()
-			const keepReceipts = receipts.filter((r) => r.expiresAt > now)
 			if (keepReceipts.length !== receipts.length) {
-				const sheetId = await this.sheetId(SHEETS_CACHE_RECEIPTS_SHEET)
 				const lines: CellRow[] = keepReceipts.map((r) => [
 					r.namespace,
 					r.table,
@@ -2241,21 +2410,15 @@ export class SheetsCacheServer implements CacheSyncTransport {
 					String(r.expiresAt),
 					r.deleted ? '1' : '0',
 				])
-				while (lines.length < receipts.length) lines.push(['', '', '', '', '', '', '', ''])
-				const requests = [
-					gridRangeRequest(sheetId, 1, 1 + lines.length, 0, RECEIPT_COLUMNS.length, lines),
-				]
-				this.assertBatchLimits(requests, 'cache-maintain-receipts')
-				await this.cacheBatch().batchUpdate(this.opts.spreadsheetId, requests)
+				await this.writeCompanionRows(
+					SHEETS_CACHE_RECEIPTS_SHEET,
+					RECEIPT_COLUMNS.length,
+					lines,
+					receipts.length,
+					'cache-maintain-receipts'
+				)
 			}
-
-			const retainReplayEpochs =
-				retention?.retainReplayEpochs ?? this.opts.options?.retention?.retainReplayEpochs ?? 1
-			const replayFloor = meta.replayEpoch - retainReplayEpochs + 1
-			const batches = await this.loadBatches()
-			const keepBatches = batches.filter((b) => b.replayEpoch >= replayFloor && b.expiresAt > now)
 			if (keepBatches.length !== batches.length) {
-				const sheetId = await this.sheetId(SHEETS_CACHE_BATCHES_SHEET)
 				const lines: CellRow[] = keepBatches.map((b) => [
 					b.namespace,
 					b.storeId,
@@ -2267,12 +2430,13 @@ export class SheetsCacheServer implements CacheSyncTransport {
 					String(b.createdAt),
 					String(b.expiresAt),
 				])
-				while (lines.length < batches.length) lines.push(['', '', '', '', '', '', '', '', ''])
-				const requests = [
-					gridRangeRequest(sheetId, 1, 1 + lines.length, 0, BATCH_COLUMNS.length, lines),
-				]
-				this.assertBatchLimits(requests, 'cache-maintain-batches')
-				await this.cacheBatch().batchUpdate(this.opts.spreadsheetId, requests)
+				await this.writeCompanionRows(
+					SHEETS_CACHE_BATCHES_SHEET,
+					BATCH_COLUMNS.length,
+					lines,
+					batches.length,
+					'cache-maintain-batches'
+				)
 			}
 			const reclaimed =
 				keepSnaps.length !== snaps.length ||
@@ -2281,14 +2445,23 @@ export class SheetsCacheServer implements CacheSyncTransport {
 				keepTombstones.length !== tombstones.size
 			const effectiveFloor = Math.max(floor, tombFloor)
 			const horizonAdvanced = effectiveFloor > meta.oldestBoundary
+			// The replay rejection boundary was already published above when
+			// evidence was reclaimed recency-independently; cursor-horizon
+			// advancement advances it too. Either way it never regresses,
+			// and the final meta write below carries the same value.
+			const replayEpochFinal =
+				advanced || horizonAdvanced
+					? Math.max(replayEpochNow, meta.replayEpoch + 1)
+					: replayEpochNow
 			const newMeta: CacheMeta =
-				advanced || reclaimed || horizonAdvanced
+				advanced || reclaimed || horizonAdvanced || boundaryPublished
 					? {
 							...meta,
 							oldestBoundary: effectiveFloor,
 							retentionEpoch:
 								advanced || horizonAdvanced ? meta.retentionEpoch + 1 : meta.retentionEpoch,
-							replayEpoch: advanced || horizonAdvanced ? meta.replayEpoch + 1 : meta.replayEpoch,
+							replayEpoch: replayEpochFinal,
+							minReplayEpoch: boundaryPublished ? replayEpochNow : meta.minReplayEpoch,
 						}
 					: meta
 			if (newMeta !== meta) {

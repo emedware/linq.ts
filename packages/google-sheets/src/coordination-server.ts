@@ -84,7 +84,10 @@ export interface AppsScriptHost {
 		MimeType?: { JSON: string }
 	}
 	SpreadsheetApp?: { getActive(): unknown }
-	Session?: { getActiveUser(): { getEmail(): string } }
+	Session?: {
+		getActiveUser(): { getEmail(): string }
+		getTemporaryActiveUserKey?(): string
+	}
 }
 
 function host(): AppsScriptHost {
@@ -174,6 +177,7 @@ export function createAppsScriptCoordinator(opts: {
 	receiptSheetIdSync?: (spreadsheetId: string) => number
 	/** Optional shared quota admission (summary: see SheetsCoordinatorConfig.admission). */
 	admission?: SheetsCoordinatorConfig['admission']
+	resolveAuthorizationNamespace?: SheetsCoordinatorConfig['resolveAuthorizationNamespace']
 	admissionCost?: number
 	admissionPrincipalKey?: string
 	admissionProjectKey?: string
@@ -207,6 +211,14 @@ export function createAppsScriptCoordinator(opts: {
 	)?.attachLedgerLock
 	if (attach) attach.call(opts.admission, scriptLock)
 	const cfg: SheetsCoordinatorConfig = {
+		resolveAuthorizationNamespace:
+			opts.resolveAuthorizationNamespace ??
+			(h.Session
+				? () =>
+						h.Session?.getTemporaryActiveUserKey?.() ||
+						h.Session?.getActiveUser().getEmail() ||
+						null
+				: undefined),
 		transport: opts.transport,
 		batch: opts.batch,
 		syncTransport: opts.syncTransport,

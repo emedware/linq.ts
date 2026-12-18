@@ -159,7 +159,8 @@ export function createSheetsCacheTransport(opts: SheetsCacheTransportOptions): C
 		return opts.scheduler.schedule(() => callOnce(operation, storeId, payload, requestId), {
 			kind,
 			operation,
-			replaySafe: true,
+			replaySafe:
+				operation === 'push' && !!(payload as CacheSyncPushRequest | undefined)?.batchRequestId,
 			charge: false,
 			deadlineMs: opts.deadlineMs,
 		})
