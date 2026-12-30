@@ -45,10 +45,6 @@ jobs:
           pnpm test:browser
         env:
           CI: 'true'
-      - name: LQ sync fixture (packed tarballs + bundles + sizes + tests)
-        run: sh fixtures/lq-sync/refresh.sh
-        env:
-          CI: 'true'
       - name: Release verification (credential-free)
         run: pnpm verify:release
         env:

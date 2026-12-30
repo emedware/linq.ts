@@ -65,7 +65,9 @@ declaration errors in packed `.d.ts` files fail the check.
 6. `check:plugin` — real `lqPlugin({ mode: 'compile' })` bundler
    compilation succeeds with documented peers.
 7. `check:dual-path` — collection-recipes + data-store-queries skill checks
-   plus `apps/docs-site` `check:docs` against packed tarballs.
+   plus `apps/docs-site` `check:docs` against packed tarballs. It also runs
+   `fixtures/lq-sync/refresh.sh` to install fresh Core and LQ tarballs,
+   build the sync bundles, check size limits and run the fixture tests.
 
 Each stage exits nonzero on failure; `refresh.sh` (`set -eu`) stops at the
 first failing stage.

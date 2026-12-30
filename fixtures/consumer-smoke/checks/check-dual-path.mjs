@@ -117,25 +117,13 @@ try {
   }
 }
 
-// 5. Packed lq-sync bundle assertions (task 3.1 shared stage): run the lq-sync
-// fixture build + bundle + size + test assertions WITHOUT repacking (the
-// refresh script repacks + reinstalls; the packed tarballs are already
-// fresh from this fixture's own refresh). Size-ceiling failures are
-// reported by the lq-sync fixture itself and propagate here.
-{
-  const syncDir = join(repoRoot, 'fixtures', 'lq-sync')
-  if (existsSync(join(syncDir, 'refresh.sh'))) {
-    try {
-      execFileSync('npm', ['run', 'build'], { cwd: syncDir, stdio: 'pipe', timeout: 300000 })
-      execFileSync('npm', ['run', 'bundle'], { cwd: syncDir, stdio: 'pipe', timeout: 300000 })
-      execFileSync('npm', ['run', 'sizes', '--', '--check'], { cwd: syncDir, stdio: 'pipe', timeout: 120000 })
-      execFileSync('npm', ['test'], { cwd: syncDir, stdio: 'pipe', timeout: 300000 })
-      console.log('dual-path: lq-sync assertions ok')
-    } catch (err) {
-      const out = [err.stdout?.toString(), err.stderr?.toString()].filter(Boolean).join('\n')
-      failures.push(`lq-sync assertions failed\n${out}`)
-    }
-  }
+// lq-sync is outside the workspace and has its own vendor/ and node_modules/.
+// Refresh it even on a warm checkout so the assertions use this revision.
+try {
+  execFileSync('sh', ['fixtures/lq-sync/refresh.sh'], { cwd: repoRoot, stdio: 'inherit' })
+  console.log('dual-path: lq-sync assertions ok')
+} catch (err) {
+  failures.push(`lq-sync refresh failed: ${err.message}`)
 }
 
 if (failures.length > 0) {
