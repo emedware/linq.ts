@@ -6,7 +6,6 @@ export default defineConfig({
 	dts: true,
 	clean: true,
 	sourcemap: true,
-	external: ['mongodb'],
 	outExtensions: (ctx) => ({
 		js: ctx.format === 'cjs' ? '.cjs' : '.js',
 		dts: ctx.format === 'cjs' ? '.d.cts' : '.d.ts',

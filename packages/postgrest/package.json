@@ -5,7 +5,7 @@
 	"keywords": ["linq", "typescript", "query", "postgrest", "postgres", "rest", "http"],
 	"type": "module",
 	"packageManager": "pnpm@10.7.1",
-	"private": true,
+	"publishConfig": { "access": "public" },
 	"license": "MIT",
 	"author": {
 		"name": "François Marie De Mey",
@@ -28,6 +28,7 @@
 	"scripts": {
 		"dev": "tsdown --watch",
 		"build": "tsdown",
+		"prepublishOnly": "node ../../scripts/verify-package-release.mjs postgrest",
 		"test": "mocha",
 		"test:watch": "mocha watch"
 	},
@@ -46,5 +47,5 @@
 	"dependencies": {
 		"@linq.ts/core": "workspace:^"
 	},
-	"files": ["dist", "README.md", "LICENSE.md"]
+	"files": ["dist", "README.md", "CHANGELOG.md", "LICENSE.md"]
 }

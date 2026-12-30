@@ -7,7 +7,7 @@
 Read-only PostgREST provider for `linq.ts`: deferred LINQ queries over a PostgreSQL-backed HTTP API, with explicit paging and translation boundaries. Browser-safe — credential ownership stays with the caller.
 
 ```ts
-import { PostgrestProvider } from '@linq.ts/postgrest'
+import { PostgrestProvider, PostgrestQueryable } from '@linq.ts/postgrest'
 
 interface User { id: number; name: string; age: number; dept: string }
 
@@ -31,7 +31,9 @@ const rows = await provider
 
 // Deferred inspection: no requests, no credentials in the plan.
 const q = provider.from<User>('users').where((u) => u.age > 25).skip(5).take(10)
-q.toRequestPlan() // { resource, path, query, params, terminal, pagination }
+if (q instanceof PostgrestQueryable) {
+  q.toRequestPlan() // Inspect the provider-specific plan after generic query operators.
+}
 
 // Streaming iteration stops requesting pages when the consumer breaks.
 for await (const row of q) { /* … */ }

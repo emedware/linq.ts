@@ -1,4 +1,5 @@
 import { expect } from 'chai'
+import { PostgrestQueryable } from '../src/index'
 import { makeProvider, type User } from './helpers'
 
 describe('postgrest: README setup example', () => {
@@ -22,7 +23,8 @@ describe('postgrest: README setup example', () => {
 			.skip(5)
 			.take(10)
 		const before = fake.requests.length
-		void (q as unknown as import('../src/index').PostgrestQueryable<User>).toRequestPlan()
+		if (!(q instanceof PostgrestQueryable)) throw new Error('Expected a PostgREST query')
+		q.toRequestPlan()
 		expect(fake.requests.length).to.equal(before)
 	})
 })

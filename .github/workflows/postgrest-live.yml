@@ -21,7 +21,7 @@ jobs:
       - name: Install workspace deps (frozen lockfile)
         run: pnpm install --frozen-lockfile
       - name: Build postgrest package
-        run: pnpm --filter @linq.ts/postgrest build
+        run: pnpm --filter @linq.ts/postgrest... build
       - name: Start pinned PostgreSQL/PostgREST fixture
         run: docker compose -f fixtures/postgrest/docker-compose.yml up -d --wait
       - name: Live parity tests (pinned PostgREST v13 fixture)

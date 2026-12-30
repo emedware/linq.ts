@@ -105,6 +105,7 @@ Consumer agent skills ship in the published core tarball (`skills/collection-rec
 | `packages/idb` | `@linq.ts/idb` | IndexedDB provider for the browser. |
 | `packages/google-sheets` | `@linq.ts/google-sheets` | Native-table Google Sheets provider (spreadsheet as database). |
 | `packages/mongodb` | `@linq.ts/mongodb` | MongoDB aggregation provider: `MongoProvider`, deferred `toPipeline()` / `toQueryPlan()` / cursor streaming. |
+| `packages/postgrest` | `@linq.ts/postgrest` | Read-only PostgREST provider with deferred queries, request inspection and range-based paging. |
 | `packages/lq` | `@linq.ts/lq` | `lq` tagged-template DSL (`.` runtime, `./plugin` build plugin, `./grammars` editor grammars). |
 | `apps/editors` | private, never on npm | TS Server plugin + VSCode extension (`emedware.vscode-lq`): diagnostics + semantic tokens for `lq` templates. See its [README](./apps/editors/README.md). |
 
@@ -244,8 +245,7 @@ to `latest`. Each run checks npm again, so a retry skips versions already publis
 
 - **single** allows independent patch bumps on the current major.minor line.
 - **line-cut** allows a coordinated major.minor change across all public packages.
-- Both modes reject stale versions and mixed local lines. Private packages,
-  including PostgREST, are excluded. No Git tags are required.
+- Both modes reject stale versions and mixed local lines. Private packages are excluded. No Git tags are required.
 
 Preview the registry comparison locally with `node scripts/publish-plan.mjs single`.
 The workflow runs `pnpm verify:release`, then packs all selected libraries using

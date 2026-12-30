@@ -1,11 +1,12 @@
 // Package-local publish gate. Core builds all libraries but checks only itself.
+import { publicPackages } from './public-packages.mjs'
 import { execFileSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const name = process.argv[2]
-if (!['core', 'lq', 'knex', 'idb', 'google-sheets', 'mongodb'].includes(name)) {
-  console.error('usage: node scripts/verify-package-release.mjs <core|lq|knex|idb|google-sheets|mongodb>')
+if (!publicPackages.includes(name)) {
+  console.error('usage: node scripts/verify-package-release.mjs <' + publicPackages.join('|') + '>')
   process.exit(1)
 }
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
