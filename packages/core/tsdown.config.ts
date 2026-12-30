@@ -6,6 +6,7 @@ export default defineConfig({
 		'src/provide.ts',
 		'src/sync.ts',
 		'src/sync-read.ts',
+		'src/watch.ts',
 		'src/mem-features.ts',
 		'src/mem-impl-common.ts',
 		'src/mem-all.ts',

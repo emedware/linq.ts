@@ -1,4 +1,5 @@
 // Complete optional query methods: plugins own preparation and result construction.
+import { assertSyncOther } from './mem-impl-common'
 import type { MemQueryContext } from './mem-query-context'
 import {
 	runExcept,
@@ -9,7 +10,21 @@ import {
 	runUnionBy,
 } from './mem-set-impl'
 import type { IterableRoot, SyncQueryable } from './query'
-import { assertReadableQueryable } from './write-only-common'
+import { mergeViewDependencies, viewDependenciesOf, viewSourceOf } from './view-source'
+
+function setDeps(self: unknown, other: unknown) {
+	return mergeViewDependencies(viewSourceOf(self)?.dependencies ?? [], viewDependenciesOf(other))
+}
+function lazy<Entry>(
+	self: { execute(): Iterable<Entry> },
+	run: (upstream: Iterable<Entry>) => Iterable<Entry>
+): Iterable<Entry> {
+	return {
+		*[Symbol.iterator]() {
+			yield* run(self.execute())
+		},
+	}
+}
 
 export function queryDistinct<Entry>(this: MemQueryContext<Entry>): SyncQueryable<Entry> {
 	return this.cloneWithOp({ kind: 'distinct' })
@@ -31,8 +46,15 @@ export function queryUnion<Entry>(
 	this: MemQueryContext<Entry>,
 	other: SyncQueryable<Entry> | IterableRoot<Entry>
 ): SyncQueryable<Entry> {
-	assertReadableQueryable(other, 'union')
-	return this.spawn<Entry>(runUnion(this.execute(), other))
+	assertSyncOther(other, 'union')
+	const deps = setDeps(this, other)
+	return this.spawn<Entry>(
+		lazy(this, (up) => runUnion(up, other)),
+		[],
+		this.owner,
+		this.bindings,
+		deps
+	)
 }
 
 export function queryUnionBy<Entry, Key>(
@@ -40,19 +62,33 @@ export function queryUnionBy<Entry, Key>(
 	other: SyncQueryable<Entry> | IterableRoot<Entry>,
 	keySelector: (entry: Entry) => Key
 ): SyncQueryable<Entry> {
-	assertReadableQueryable(other, 'unionBy')
+	assertSyncOther(other, 'unionBy')
 	const key = this.freeze(keySelector as unknown as (row: never) => unknown) as (
 		entry: Entry
 	) => unknown
-	return this.spawn<Entry>(runUnionBy(this.execute(), other, key))
+	const deps = setDeps(this, other)
+	return this.spawn<Entry>(
+		lazy(this, (up) => runUnionBy(up, other, key)),
+		[],
+		this.owner,
+		this.bindings,
+		deps
+	)
 }
 
 export function queryIntersect<Entry>(
 	this: MemQueryContext<Entry>,
 	other: SyncQueryable<Entry> | IterableRoot<Entry>
 ): SyncQueryable<Entry> {
-	assertReadableQueryable(other, 'intersect')
-	return this.spawn<Entry>(runIntersect(this.execute(), other))
+	assertSyncOther(other, 'intersect')
+	const deps = setDeps(this, other)
+	return this.spawn<Entry>(
+		lazy(this, (up) => runIntersect(up, other)),
+		[],
+		this.owner,
+		this.bindings,
+		deps
+	)
 }
 
 export function queryIntersectBy<Entry, Key>(
@@ -60,19 +96,33 @@ export function queryIntersectBy<Entry, Key>(
 	other: SyncQueryable<Entry> | IterableRoot<Entry>,
 	keySelector: (entry: Entry) => Key
 ): SyncQueryable<Entry> {
-	assertReadableQueryable(other, 'intersectBy')
+	assertSyncOther(other, 'intersectBy')
 	const key = this.freeze(keySelector as unknown as (row: never) => unknown) as (
 		entry: Entry
 	) => unknown
-	return this.spawn<Entry>(runIntersectBy(this.execute(), other, key))
+	const deps = setDeps(this, other)
+	return this.spawn<Entry>(
+		lazy(this, (up) => runIntersectBy(up, other, key)),
+		[],
+		this.owner,
+		this.bindings,
+		deps
+	)
 }
 
 export function queryExcept<Entry>(
 	this: MemQueryContext<Entry>,
 	other: SyncQueryable<Entry> | IterableRoot<Entry>
 ): SyncQueryable<Entry> {
-	assertReadableQueryable(other, 'except')
-	return this.spawn<Entry>(runExcept(this.execute(), other))
+	assertSyncOther(other, 'except')
+	const deps = setDeps(this, other)
+	return this.spawn<Entry>(
+		lazy(this, (up) => runExcept(up, other)),
+		[],
+		this.owner,
+		this.bindings,
+		deps
+	)
 }
 
 export function queryExceptBy<Entry, Key>(
@@ -80,9 +130,16 @@ export function queryExceptBy<Entry, Key>(
 	other: SyncQueryable<Entry> | IterableRoot<Entry>,
 	keySelector: (entry: Entry) => Key
 ): SyncQueryable<Entry> {
-	assertReadableQueryable(other, 'exceptBy')
+	assertSyncOther(other, 'exceptBy')
 	const key = this.freeze(keySelector as unknown as (row: never) => unknown) as (
 		entry: Entry
 	) => unknown
-	return this.spawn<Entry>(runExceptBy(this.execute(), other, key))
+	const deps = setDeps(this, other)
+	return this.spawn<Entry>(
+		lazy(this, (up) => runExceptBy(up, other, key)),
+		[],
+		this.owner,
+		this.bindings,
+		deps
+	)
 }

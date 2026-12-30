@@ -134,6 +134,13 @@ export const searchIndex: SearchEntry[] = [
 			'count longCount sum avg min max aggregate groupBy aggregateBy countBy probe partial predicate object',
 	},
 	{
+		href: '/core/observation',
+		label: 'Observation & view listeners',
+		group: 'Core',
+		keywords:
+			'watch observe view listeners observation coverage dirty changed changes toArray toList toHashSet toDictionary toLookup subscribe exact delivery snapshots keyed unsubscribe invalidate memory arrays sets cache pull reconciliation reset pov auto-sync host signals limitation',
+	},
+	{
 		href: '/writes',
 		label: 'Tables & transactions',
 		group: 'Writes',

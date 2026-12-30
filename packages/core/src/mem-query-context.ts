@@ -2,6 +2,7 @@
 import type { Bindings } from './bindings'
 import type { ArrayOp } from './mem-linq'
 import type { SyncQueryable } from './query'
+import type { ViewDependency } from './view-source'
 
 export interface MemQueryContext<Entry> extends SyncQueryable<Entry> {
 	readonly owner: object
@@ -15,6 +16,7 @@ export interface MemQueryContext<Entry> extends SyncQueryable<Entry> {
 		root: Iterable<Output>,
 		ops?: ArrayOp<Output>[],
 		owner?: object,
-		bindings?: Bindings
+		bindings?: Bindings,
+		deps?: readonly ViewDependency[]
 	): MemQueryContext<Output>
 }

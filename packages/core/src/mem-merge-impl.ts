@@ -11,6 +11,7 @@ import type { WriteCommand, WriteCommandSource } from './cud'
 import {
 	applyArrayDeleteFrom,
 	applyArrayMerge,
+	applyPatches,
 	applySetDeleteFrom,
 	applySetMerge,
 	assertSingle,
@@ -21,6 +22,7 @@ import {
 import type { MemHandle } from './mem-sync'
 import { cloneRow, toArrayPredicate } from './mem-sync'
 import type { SyncQueryable } from './query'
+import { publishViewSource } from './view-source'
 import { assertReadableQueryable } from './write-only-common'
 
 /**
@@ -63,13 +65,16 @@ export function runArrayUpsert<Target extends object>(
 	})
 	if (indices.length > 0) {
 		const patches = indices.map((index) => resolvePatch(command.patch, rows[index]))
-		indices.forEach((rowIndex, k) => {
-			Object.assign(rows[rowIndex], patches[k])
-		})
+		applyPatches(
+			rows,
+			indices.map((index) => rows[index]),
+			patches
+		)
 		return indices.map((index) => cloneRow(rows[index]))
 	}
 	const stored = cloneRow(command.insert)
 	rows.push(stored)
+	publishViewSource(rows)
 	return [cloneRow(stored)]
 }
 
@@ -84,13 +89,12 @@ export function runSetUpsert<Target extends object>(
 	}
 	if (matched.length > 0) {
 		const patches = matched.map((row) => resolvePatch(command.patch, row))
-		matched.forEach((row, k) => {
-			Object.assign(row, patches[k])
-		})
+		applyPatches(rows, matched, patches)
 		return matched.map(cloneRow)
 	}
 	const stored = cloneRow(command.insert)
 	rows.add(stored)
+	publishViewSource(rows)
 	return [cloneRow(stored)]
 }
 

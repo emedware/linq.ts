@@ -72,6 +72,9 @@ async function bundleInputs(entrySource: string): Promise<string[]> {
 				'@linq.ts/idb/cache': join(repo, 'packages/idb/src/cache-entry.ts'),
 				'@linq.ts/idb/cache-auto': join(repo, 'packages/idb/src/cache-auto-entry.ts'),
 				'@linq.ts/core': join(root, 'src/index.ts'),
+				'@linq.ts/core/sync': join(root, 'src/sync.ts'),
+				'@linq.ts/core/sync-read': join(root, 'src/sync-read.ts'),
+				'@linq.ts/core/watch': join(root, 'src/watch.ts'),
 				'@linq.ts/knex/cache-server': join(repo, 'packages/knex/src/cache-server-entry.ts'),
 				'@linq.ts/knex/cache': join(repo, 'packages/knex/src/cache-entry.ts'),
 				'@linq.ts/google-sheets/cache': join(repo, 'packages/google-sheets/src/cache.ts'),
@@ -266,6 +269,20 @@ describe('provider entrypoint bundle boundary (3.2)', () => {
 		expect(clientBundle).to.not.contain('cache-server')
 		expect(clientBundle).to.not.contain('coordinated-provider')
 		expect(clientBundle).to.not.contain('AppsScript')
+	})
+
+	it('ordinary read bundles exclude optional watch observer code', async () => {
+		const readInputs = await bundleInputs(`
+			import { from } from '@linq.ts/core/sync'
+			console.log(from([1, 2]).toArray())
+		`)
+		expect(readInputs.join('\n')).to.not.contain('watch.ts')
+		const watchInputs = await bundleInputs(`
+			import { watch } from '@linq.ts/core/watch'
+			console.log(typeof watch)
+		`)
+		expect(watchInputs.join('\n')).to.contain('watch.ts')
+		expect(watchInputs.join('\n')).to.contain('view-source.ts')
 	})
 
 	it('default bundle source carries no cache-sync value import', () => {

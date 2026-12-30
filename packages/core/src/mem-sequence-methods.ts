@@ -1,29 +1,34 @@
 // Complete optional query methods: plugins own preparation and result construction.
 
-import { isSyncQueryable } from './mem-impl-common'
+import { assertSyncOther, isSyncQueryable } from './mem-impl-common'
 import type { MemQueryContext } from './mem-query-context'
 import { runChunk, runConcatAfter, runZip } from './mem-sequence-impl'
 import {
-	assertIterableRoot,
 	type IterableRoot,
 	normalizeRequiredPredicate,
 	type Predicate,
 	type SyncQueryable,
 	validateIndexArg,
 } from './query'
-import { assertReadableQueryable } from './write-only-common'
+import { mergeViewDependencies, viewDependenciesOf, viewSourceOf } from './view-source'
 
 export function queryConcat<Entry>(
 	this: MemQueryContext<Entry>,
 	other: SyncQueryable<Entry> | IterableRoot<Entry>
 ): SyncQueryable<Entry> {
-	assertReadableQueryable(other, 'concat')
-
-	if (isSyncQueryable<Entry>(other)) {
-		return this.spawn<Entry>(runConcatAfter(this.execute(), other.toArray()))
+	assertSyncOther(other, 'concat')
+	const self = this
+	const deps = mergeViewDependencies(
+		viewSourceOf(this)?.dependencies ?? [],
+		viewDependenciesOf(other)
+	)
+	const iterable: Iterable<Entry> = {
+		*[Symbol.iterator]() {
+			const rows = isSyncQueryable<Entry>(other) ? other.toArray() : (other as Iterable<Entry>)
+			yield* runConcatAfter(self.execute(), rows)
+		},
 	}
-	assertIterableRoot(other as Iterable<Entry>, 'concat other')
-	return this.spawn<Entry>(runConcatAfter(this.execute(), other as Iterable<Entry>))
+	return this.spawn<Entry>(iterable, [], self.owner, self.bindings, deps)
 }
 
 export function queryAppend<Entry>(
@@ -88,7 +93,19 @@ export function queryChunk<Entry>(
 	this: MemQueryContext<Entry>,
 	size: number
 ): SyncQueryable<Entry[]> {
-	return this.spawn<Entry[]>(runChunk(this.execute(), size))
+	const self = this
+	const iterable: Iterable<Entry[]> = {
+		*[Symbol.iterator]() {
+			yield* runChunk(self.execute(), size)
+		},
+	}
+	return this.spawn<Entry[]>(
+		iterable,
+		[],
+		self.owner,
+		self.bindings,
+		viewSourceOf(this)?.dependencies ?? []
+	)
 }
 
 export function queryZip<Entry, Other, Result>(
@@ -96,8 +113,18 @@ export function queryZip<Entry, Other, Result>(
 	other: SyncQueryable<Other> | IterableRoot<Other>,
 	selector: (a: Entry, b: Other) => Result
 ): SyncQueryable<Result> {
-	assertReadableQueryable(other, 'zip')
-	return this.spawn<Result>(runZip(this.execute(), other, selector))
+	assertSyncOther(other, 'zip')
+	const self = this
+	const deps = mergeViewDependencies(
+		viewSourceOf(this)?.dependencies ?? [],
+		viewDependenciesOf(other)
+	)
+	const iterable: Iterable<Result> = {
+		*[Symbol.iterator]() {
+			yield* runZip(self.execute(), other, selector)
+		},
+	}
+	return this.spawn<Result>(iterable, [], self.owner, self.bindings, deps)
 }
 
 export function queryDefaultIfEmpty<Entry>(

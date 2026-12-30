@@ -727,6 +727,108 @@ const byDept = from(users)
 		lang: 'sql',
 		code: `select \`department\`, count(*) as \`n\`, avg(\`age\`) as \`avg\` from \`users\` group by \`department\``,
 	},
+	'view-watch': {
+		lang: 'ts',
+		code: `import { from } from '@linq.ts/core/sync'
+import '@linq.ts/core/mem-update'
+import { watch } from '@linq.ts/core/watch'
+
+const users = [
+  { id: 1, name: 'Ada', age: 36 },
+  { id: 2, name: 'Bo', age: 24 },
+]
+const table = from(users)
+const query = table.where((u) => u.age >= 18).select((u) => ({ id: u.id, name: u.name }))
+
+// Compose first, then watch the final query; watch() executes no query.
+const observed = watch(query, { key: (r) => r.id })
+
+const rows = observed.toArray()          // toArray()
+const list = observed.toList()          // toList()
+const set = observed.toHashSet()        // toHashSet()
+const byId = observed.toDictionary((r) => r.id)   // toDictionary()
+const byName = observed.toLookup((r) => r.name)   // toLookup()
+
+observed.changed() // exact check against the last acknowledged snapshot
+observed.changes() // { changed, added, removed, updated } by unique key
+// All five materializers share the same full ordered baseline, even when
+// toHashSet/toDictionary/toLookup discard duplicates or ordering.`,
+	},
+	'view-subscribe': {
+		lang: 'ts',
+		code: `// Exact subscription: independent delivery state per subscriber.
+const seen: string[][] = []
+const unsubscribe = observed.subscribe(
+  (rows) => seen.push(rows.map((r) => r.name)),
+  (error) => console.error(error),
+)
+
+// Signals coalesce per microtask; while a subscriber is busy a signal queues
+// one follow-up evaluation. Comparing with the subscriber's last delivered
+// snapshot preserves unread differences instead of skipping intermediate edits.
+observed.subscribeDirty(() => console.log('dirty hint'))
+observed.invalidate() // explicit invalidation
+unsubscribe()
+observed.dispose() // tears down source subscriptions and host hooks`,
+	},
+	'view-memory': {
+		lang: 'ts',
+		code: `// Plain Array and Set roots provide local-writes coverage only.
+// Library writes (insert/update/delete/mergeFrom/deleteFrom and transaction
+// commits) publish after the visible mutation; rollbacks do not signal.
+
+// Direct in-place edits are not observable: dirty stays false,
+// but changed() still compares against the last acknowledged snapshot.
+users[0].name = 'Edited directly'
+console.log(observed.dirty)   // false — no signal for raw mutation
+console.log(observed.changed()) // true — exact check detects the edit
+observed.invalidate() // explicit invalidation for hosts and direct edits`,
+	},
+	'view-cache': {
+		lang: 'ts',
+		code: `import { watch } from '@linq.ts/core/watch'
+import { startAutoSync } from '@linq.ts/idb/cache-auto'
+
+// Cached tables track cache+table dependencies. local writes, pull,
+// reconciliation, resetPartition and setPOV publish after rows become visible.
+const observed = watch(cache.from<User>('users'))
+
+// Remote event -> auto-sync flow: a host hint triggers sync; the exact view
+// (and keyed changes()) updates only after the pull commits a visible change.
+let signal!: () => void
+const sync = startAutoSync(cache, {
+  subscribeInvalidations: (s) => {
+    signal = s
+    return () => {}
+  },
+})
+signal() // host pushes an invalidation after the remote commit is readable
+await sync.whenIdle()
+
+// Cross-tab limitation: another tab's write is observed only after this
+// store pulls/reconciles (its host hint or polling triggers that), not from
+// the other tab's in-memory signal alone. Host reconnect gaps should signal().`,
+	},
+	'view-coverage': {
+		lang: 'ts',
+		code: `const observed = watch(query, {
+  subscribeInvalidations: (signal) => {
+    // host/provider events: call signal after an external commit is queryable;
+    // a reconnect gap also calls signal to force a refresh.
+    return () => {} // teardown runs on dispose()
+  },
+})
+
+console.log(observed.coverage)
+// {
+//   dependencies: [{ kind, table?, sources, complete, reason? }],
+//   sources: ['local-writes', 'provider-events', 'host-signals', 'manual'],
+//   complete: boolean,
+//   gaps: string[] // opaque inputs are marked incomplete with a reason
+// }
+// Plain arrays report local-writes + manual only; cached tables report
+// local-writes + provider-events; host-signals appears when the hook is set.`,
+	},
 	'verb-setup': {
 		lang: 'ts',
 		code: `import { from } from '@linq.ts/core'

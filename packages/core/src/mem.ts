@@ -8,6 +8,7 @@ import { assertMemTransactionEnabled } from './mem-transaction-guard'
 import type { IterableRoot, Queryable, SyncQueryable } from './query'
 import { AStore } from './store'
 import { ATable } from './table'
+import { publishViewSource } from './view-source'
 
 export type { MemHandle, SyncMemTable } from './mem-sync'
 // Back-compat: `mem.ts` stays the full async+sync entry, so sync helpers
@@ -308,8 +309,10 @@ export class MemTransaction extends AExecutor<MemHandle> implements Transaction<
 				for (const row of copy) live.add(row)
 			}
 		}
+		const committed = [...this.staged.keys()]
 		this.staged.clear()
 		this.settled = true
+		for (const live of committed) publishViewSource(live as object)
 	}
 	async rollback(): Promise<void> {
 		assertMemTransactionEnabled('MemTransaction.rollback')

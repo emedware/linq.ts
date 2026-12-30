@@ -8,6 +8,7 @@ import type { WriteCommand } from './cud'
 import { assertSingle } from './mem-mutate-common'
 import type { MemHandle } from './mem-sync'
 import { cloneRow, toArrayPredicate } from './mem-sync'
+import { publishViewSource } from './view-source'
 
 export function runArrayDelete<Target extends object>(
 	rows: Target[],
@@ -21,6 +22,7 @@ export function runArrayDelete<Target extends object>(
 	assertSingle(command.expected, indices.length, 'delete')
 	const removed = indices.map((index) => cloneRow(rows[index]))
 	for (let k = indices.length - 1; k >= 0; k--) rows.splice(indices[k], 1)
+	if (removed.length > 0) publishViewSource(rows)
 	return removed
 }
 
@@ -36,6 +38,7 @@ export function runSetDelete<Target extends object>(
 	assertSingle(command.expected, matched.length, 'delete')
 	const removed = matched.map(cloneRow)
 	for (const row of matched) rows.delete(row)
+	if (removed.length > 0) publishViewSource(rows)
 	return removed
 }
 

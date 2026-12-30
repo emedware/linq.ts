@@ -26,6 +26,9 @@
       "@linq.ts/core/sync-read": [
         "./packages/core/src/sync-read"
       ],
+      "@linq.ts/core/watch": [
+        "./packages/core/src/watch"
+      ],
       "@linq.ts/core/mem": [
         "./packages/core/src/mem-all"
       ],

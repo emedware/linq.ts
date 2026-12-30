@@ -29,9 +29,17 @@ import {
 	assertReadableQueryable,
 	assertWriteAllowed,
 	type WriteCommand as CoreWriteCommand,
+	cacheViewDependency,
 	MemQueryable,
+	mergeViewDependencies,
+	opaqueViewDependency,
+	publishViewSource,
 	type Queryable,
 	type Transaction,
+	VIEW_SOURCE,
+	type ViewDependency,
+	type ViewSourceMeta,
+	viewDependenciesOf,
 	type WriteTarget,
 } from '@linq.ts/core/provide'
 import { DURABLE_JOURNAL_STORE, IdbDurableBatchStorage } from './durable-store'
@@ -253,6 +261,117 @@ export interface CacheStorageEstimate {
 	quota: number | null
 }
 
+async function cacheValueEqual(
+	a: unknown,
+	b: unknown,
+	seen: Map<object, object> = new Map()
+): Promise<boolean> {
+	if (Object.is(a, b)) return true
+	if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false
+	if (a instanceof Date || b instanceof Date) {
+		return a instanceof Date && b instanceof Date && Object.is(a.getTime(), b.getTime())
+	}
+	if (a instanceof RegExp || b instanceof RegExp) {
+		return (
+			a instanceof RegExp && b instanceof RegExp && a.source === b.source && a.flags === b.flags
+		)
+	}
+	const isBlob = (value: unknown): value is Blob =>
+		value !== null &&
+		typeof value === 'object' &&
+		typeof (value as Blob).arrayBuffer === 'function' &&
+		typeof (value as Blob).size === 'number' &&
+		typeof (value as Blob).type === 'string'
+	if (isBlob(a) || isBlob(b)) {
+		if (!isBlob(a) || !isBlob(b) || a.size !== b.size || a.type !== b.type) return false
+		const ab = new Uint8Array(await a.arrayBuffer())
+		const bb = new Uint8Array(await b.arrayBuffer())
+		return ab.length === bb.length && ab.every((value, index) => value === bb[index])
+	}
+	const bytes = (value: ArrayBuffer | ArrayBufferView): Uint8Array =>
+		value instanceof ArrayBuffer
+			? new Uint8Array(value)
+			: new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+	if (a instanceof ArrayBuffer || b instanceof ArrayBuffer) {
+		if (!(a instanceof ArrayBuffer) || !(b instanceof ArrayBuffer)) return false
+		const ab = bytes(a)
+		const bb = bytes(b)
+		return ab.length === bb.length && ab.every((value, index) => value === bb[index])
+	}
+	if (ArrayBuffer.isView(a) || ArrayBuffer.isView(b)) {
+		if (!ArrayBuffer.isView(a) || !ArrayBuffer.isView(b)) return false
+		if (a.constructor !== b.constructor) return false
+		const av = bytes(a as ArrayBufferView)
+		const bv = bytes(b as ArrayBufferView)
+		return av.length === bv.length && av.every((value, index) => value === bv[index])
+	}
+	const prior = seen.get(a)
+	if (prior !== undefined) return prior === b
+	seen.set(a, b)
+	if (Array.isArray(a) || Array.isArray(b)) {
+		if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+		for (let index = 0; index < a.length; index++) {
+			if (!(await cacheValueEqual(a[index], b[index], seen))) return false
+		}
+		return true
+	}
+	if (a instanceof Map || b instanceof Map) {
+		if (!(a instanceof Map) || !(b instanceof Map) || a.size !== b.size) return false
+		const unmatched = [...b.entries()]
+		for (const [key, value] of a) {
+			let matched = -1
+			for (let index = 0; index < unmatched.length; index++) {
+				const [otherKey, otherValue] = unmatched[index]!
+				// Keep ancestor cycles, but never leak speculative pairs to another candidate.
+				const candidate = new Map(seen)
+				if (
+					(await cacheValueEqual(key, otherKey, candidate)) &&
+					(await cacheValueEqual(value, otherValue, candidate))
+				) {
+					matched = index
+					break
+				}
+			}
+			if (matched === -1) return false
+			unmatched.splice(matched, 1)
+		}
+		return true
+	}
+	if (a instanceof Set || b instanceof Set) {
+		if (!(a instanceof Set) || !(b instanceof Set) || a.size !== b.size) return false
+		const unmatched = [...b]
+		for (const value of a) {
+			let matched = unmatched.indexOf(value)
+			if (matched === -1) {
+				for (let index = 0; index < unmatched.length; index++) {
+					if (await cacheValueEqual(value, unmatched[index], new Map(seen))) {
+						matched = index
+						break
+					}
+				}
+			}
+			if (matched === -1) return false
+			unmatched.splice(matched, 1)
+		}
+		return true
+	}
+	const ak = Object.keys(a)
+	const bk = Object.keys(b)
+	if (ak.length !== bk.length) return false
+	for (const key of ak) {
+		if (!Object.hasOwn(b, key)) return false
+		if (
+			!(await cacheValueEqual(
+				(a as Record<string, unknown>)[key],
+				(b as Record<string, unknown>)[key],
+				seen
+			))
+		)
+			return false
+	}
+	return true
+}
+
 export class BrowserCachedStore extends AStore<string> implements Transaction<string> {
 	private povValue: string
 	private candidate: {
@@ -310,10 +429,14 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 		return this.coordination
 	}
 	setPOV(pov: string): void {
+		const previous = this.povValue
 		this.povValue = pov
 		void this.getStatus(this.part(pov))
 			.then(() => this.notifyStatus(this.part(pov)))
 			.catch(() => this.notifyStatus(this.part(pov)))
+		if (previous !== pov) {
+			for (const table of this.descriptor.tables) publishViewSource(this, table.table)
+		}
 		this.coordination.publish?.({
 			type: 'cache-pov-switch',
 			partition: this.part(pov),
@@ -572,6 +695,23 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 			await fn(tx)
 		})
 	}
+	private async changedTables(before: RowRec[], after: Map<string, RowRec>): Promise<string[]> {
+		const tables = new Set<string>()
+		const beforeMap = new Map(before.map((rec) => [rec.id, rec]))
+		for (const [id, prev] of beforeMap) {
+			const next = after.get(id)
+			if (!next || next.table !== prev.table || !(await cacheValueEqual(next.row, prev.row)))
+				tables.add(prev.table)
+		}
+		for (const [id, next] of after) {
+			if (!beforeMap.has(id)) tables.add(next.table)
+		}
+		return [...tables]
+	}
+	private publishTables(part: string, tables: Iterable<string>): void {
+		if (part !== this.part()) return
+		for (const table of new Set(tables)) publishViewSource(this, table)
+	}
 	async readTableRows<Entry>(table: string, part = this.part()): Promise<Entry[]> {
 		tableDescriptor(this.descriptor, table)
 		const rows = await this.rows(part)
@@ -609,6 +749,7 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 	async resetPartition(part?: string): Promise<void> {
 		const partition = part ?? this.part()
 		const pov = this.povOf(partition)
+		const purged = await this.rows(partition)
 		await runSharedIdbTransaction(
 			this.dbConfig,
 			[
@@ -640,6 +781,10 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 		)
 		if (this.candidate?.partition === partition) this.candidate = null
 		await this.recordStatus('reset', { part: partition, clearReset: true })
+		this.publishTables(
+			partition,
+			purged.map((r) => r.table)
+		)
 	}
 	/** Storage estimate via `navigator.storage.estimate()`; rejects explicitly when unsupported (never fabricated numbers). */
 	async storageEstimate(): Promise<CacheStorageEstimate> {
@@ -1068,6 +1213,7 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 			await Promise.all(ops)
 		})
 		await this.recordWrite(part).catch(() => undefined)
+		if (affected.length > 0) this.publishTables(part, [table])
 		return affected
 	}
 	protected doExecute<Entry extends object, Source>(
@@ -1232,6 +1378,7 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 				await Promise.all(ops)
 			}
 		)
+		this.publishTables(part, await this.changedTables(existing, finalRows))
 	}
 	async pull(part?: string): Promise<PullOutcome> {
 		const target = part ?? this.part()
@@ -1291,12 +1438,25 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 						)
 					lastCursor = res.nextCursor
 					pageCursor = res.pageCursor
-					for (const r of res.rows) {
-						const arr = snapshotRows.get(r.table) ?? []
-						arr.push(clone(r.row) as Record<string, unknown>)
-						snapshotRows.set(r.table, arr)
+					if (snapshot) {
+						for (const r of res.rows) {
+							const arr = snapshotRows.get(r.table) ?? []
+							arr.push(clone(r.row) as Record<string, unknown>)
+							snapshotRows.set(r.table, arr)
+						}
 					}
 					if (res.changes) allChanges.push(...res.changes)
+					else if (!snapshot) {
+						for (const r of res.rows) {
+							const t = tableDescriptor(this.descriptor, r.table)
+							allChanges.push({
+								table: r.table,
+								key: keyOfRow(r.row, t),
+								row: clone(r.row) as Record<string, unknown>,
+								changedAt: 0,
+							})
+						}
+					}
 					for (const d of res.deletedKeys ?? [])
 						allChanges.push({ table: d.table, key: d.key, row: null, changedAt: 0 })
 					if (!snapshot) break
@@ -1926,6 +2086,8 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 		const stores = envelope
 			? [CACHE_ROWS_STORE, CACHE_PENDING_STORE, CACHE_META_STORE, CACHE_JOURNAL_STORE]
 			: [CACHE_ROWS_STORE, CACHE_PENDING_STORE, CACHE_META_STORE]
+		let rowsBefore: RowRec[] = []
+		let rowsAfter: Map<string, RowRec> = new Map()
 		await runSharedIdbTransaction(this.dbConfig, stores, async (tx) => {
 			const rowStore = tx.objectStore(CACHE_ROWS_STORE)
 			const pendStore = tx.objectStore(CACHE_PENDING_STORE)
@@ -1941,6 +2103,8 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 			)
 			const finalRows = new Map<string, RowRec>()
 			for (const r of rowsNow) finalRows.set(r.id, clone(r))
+			rowsBefore = rowsNow
+			rowsAfter = finalRows
 			for (const c of result.prePushChanges ?? []) {
 				const id = recId(part, c.table, cacheSyncKeyString(c.key))
 				const held = remaining.some(
@@ -2069,6 +2233,7 @@ export class BrowserCachedStore extends AStore<string> implements Transaction<st
 			await Promise.all(ops)
 		})
 		this.candidate = null
+		this.publishTables(part, await this.changedTables(rowsBefore, rowsAfter))
 		this.coordination.publish?.({
 			type: 'cache-sync-done',
 			partition: part,
@@ -2133,14 +2298,26 @@ export class CachedTable<Entry extends object> extends ATable<Entry, string> {
 	}
 }
 type WrapFn = (q: any) => any
+interface WrapStep {
+	readonly fn: WrapFn
+	readonly deps: readonly ViewDependency[]
+}
 class CachedQueryable<Entry> {
 	readonly owner: object
 	constructor(
 		private readonly cache: BrowserCachedStore,
 		private readonly table: string,
-		private readonly wraps: WrapFn[]
+		private readonly wraps: WrapStep[]
 	) {
 		this.owner = cache
+	}
+	get [VIEW_SOURCE](): ViewSourceMeta {
+		return {
+			dependencies: mergeViewDependencies(
+				[cacheViewDependency(this.cache, this.table)],
+				...this.wraps.map((step) => step.deps)
+			),
+		}
 	}
 	private async load(): Promise<any> {
 		const rows = await this.cache.readTableRows<Entry>(this.table)
@@ -2148,11 +2325,11 @@ class CachedQueryable<Entry> {
 			{ [Symbol.iterator]: () => rowsGen(rows) } as Iterable<Entry>,
 			this.cache
 		)
-		for (const w of this.wraps) q = w(q)
+		for (const step of this.wraps) q = step.fn(q)
 		return q
 	}
-	private chain(fn: WrapFn): any {
-		return new CachedQueryable(this.cache, this.table, [...this.wraps, fn])
+	private chain(fn: WrapFn, deps: readonly ViewDependency[] = []): any {
+		return new CachedQueryable(this.cache, this.table, [...this.wraps, { fn, deps }])
 	}
 	where(p: any): any {
 		return this.chain((q: any) => q.where(p))
@@ -2209,28 +2386,28 @@ class CachedQueryable<Entry> {
 		return this.chain((q: any) => q.chunk(n))
 	}
 	zip(a: any, b: any, c: any): any {
-		return this.chain((q: any) => q.zip(a, b, c))
+		return this.chain((q: any) => q.zip(a, b, c), viewDependenciesOf(a))
 	}
 	concat(a: any): any {
-		return this.chain((q: any) => q.concat(a))
+		return this.chain((q: any) => q.concat(a), viewDependenciesOf(a))
 	}
 	union(a: any): any {
-		return this.chain((q: any) => q.union(a))
+		return this.chain((q: any) => q.union(a), viewDependenciesOf(a))
 	}
 	unionBy(a: any, b: any): any {
-		return this.chain((q: any) => q.unionBy(a, b))
+		return this.chain((q: any) => q.unionBy(a, b), viewDependenciesOf(a))
 	}
 	intersect(a: any): any {
-		return this.chain((q: any) => q.intersect(a))
+		return this.chain((q: any) => q.intersect(a), viewDependenciesOf(a))
 	}
 	intersectBy(a: any, b: any): any {
-		return this.chain((q: any) => q.intersectBy(a, b))
+		return this.chain((q: any) => q.intersectBy(a, b), viewDependenciesOf(a))
 	}
 	except(a: any): any {
-		return this.chain((q: any) => q.except(a))
+		return this.chain((q: any) => q.except(a), viewDependenciesOf(a))
 	}
 	exceptBy(a: any, b: any): any {
-		return this.chain((q: any) => q.exceptBy(a, b))
+		return this.chain((q: any) => q.exceptBy(a, b), viewDependenciesOf(a))
 	}
 	distinctBy(a: any): any {
 		return this.chain((q: any) => q.distinctBy(a))
@@ -2245,13 +2422,16 @@ class CachedQueryable<Entry> {
 		return this.chain((q: any) => q.groupBy(a, b, c))
 	}
 	groupJoin(a: any, b: any, c: any, d?: any): any {
-		return this.chain((q: any) => q.groupJoin(a, b, c, d))
+		return this.chain((q: any) => q.groupJoin(a, b, c, d), viewDependenciesOf(a))
 	}
 	join(a: any, b: any, c: any, d?: any): any {
-		return this.chain((q: any) => q.join(a, b, c, d))
+		return this.chain((q: any) => q.join(a, b, c, d), viewDependenciesOf(a))
 	}
 	selectMany(a: any): any {
-		return this.chain((q: any) => q.selectMany(a))
+		return this.chain(
+			(q: any) => q.selectMany(a),
+			[opaqueViewDependency(null, 'selectMany callback source')]
+		)
 	}
 	defaultIfEmpty(d?: any): any {
 		return this.chain((q: any) => q.defaultIfEmpty(d))
@@ -2280,7 +2460,7 @@ class CachedQueryable<Entry> {
 			{ [Symbol.iterator]: () => rowsGen(rows) } as Iterable<Entry>,
 			this.cache
 		)
-		for (const w of this.wraps) q = w(q)
+		for (const step of this.wraps) q = step.fn(q)
 		for (const r of await q.toArray()) yield r as Entry
 	}
 	async first(p?: any): Promise<Entry> {

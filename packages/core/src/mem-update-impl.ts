@@ -6,7 +6,7 @@
  * untouched. Flavor-neutral. Imports only neutral leaves.
  */
 import type { WriteCommand } from './cud'
-import { assertSingle, resolvePatch } from './mem-mutate-common'
+import { applyPatches, assertSingle, resolvePatch } from './mem-mutate-common'
 import type { MemHandle } from './mem-sync'
 import { cloneRow, toArrayPredicate } from './mem-sync'
 
@@ -21,9 +21,11 @@ export function runArrayUpdate<Target extends object>(
 	})
 	assertSingle(command.expected, indices.length, 'update')
 	const patches = indices.map((index) => resolvePatch(command.patch, rows[index]))
-	indices.forEach((rowIndex, k) => {
-		Object.assign(rows[rowIndex], patches[k])
-	})
+	applyPatches(
+		rows,
+		indices.map((index) => rows[index]),
+		patches
+	)
 	return indices.map((index) => cloneRow(rows[index]))
 }
 
@@ -38,9 +40,7 @@ export function runSetUpdate<Target extends object>(
 	}
 	assertSingle(command.expected, matched.length, 'update')
 	const patches = matched.map((row) => resolvePatch(command.patch, row))
-	matched.forEach((row, k) => {
-		Object.assign(row, patches[k])
-	})
+	applyPatches(rows, matched, patches)
 	return matched.map(cloneRow)
 }
 

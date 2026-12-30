@@ -9,12 +9,39 @@
 import type { Patch, WriteCommand, WriteCommandSource } from './cud'
 import { cloneRow, definedPatch, scalarCollectionKind, scalarRowKind } from './mem-sync'
 import type { Queryable, SyncQueryable } from './query'
+import { publishViewSource } from './view-source'
 import { assertReadableQueryable } from './write-only-common'
 
 export function assertSingle(expected: 'one' | undefined, count: number, op: string): void {
 	if (expected !== 'one') return
 	if (count === 0) throw new Error(`Expected exactly one row for ${op}, but no rows matched.`)
 	if (count > 1) throw new Error(`Expected exactly one row for ${op}, but ${count} rows matched.`)
+}
+
+// Patches are normalized by definedPatch. A later field or row can throw even
+// after earlier assignments became visible, so track successful writes individually.
+export function applyPatches<T extends object>(
+	rows: T[] | Set<T>,
+	targets: T[],
+	patches: Partial<T>[],
+	inserts: T[] = []
+): void {
+	let mutated = false
+	try {
+		for (const [index, patch] of patches.entries()) {
+			for (const key of Object.keys(patch) as (keyof T)[]) {
+				targets[index][key] = patch[key] as T[typeof key]
+				mutated = true
+			}
+		}
+		for (const insert of inserts) {
+			if (rows instanceof Set) rows.add(cloneRow(insert))
+			else rows.push(cloneRow(insert))
+			mutated = true
+		}
+	} finally {
+		if (mutated) publishViewSource(rows)
+	}
 }
 
 export function resolvePatch<Entry>(patch: Patch<Entry>, row: Entry): Partial<Entry> {
@@ -171,8 +198,8 @@ export function planMerge<Target extends object, Source>(
 }
 /**
  * Merge pre-materialized source rows into an array target. Matches and
- * actions are fully computed before the array changes, so any failure
- * leaves the array untouched. Updates preserve target order, inserts append
+ * actions are fully computed before the array changes, so planning failures
+ * leave the array untouched. Updates preserve target order, inserts append
  * in source order, and affected snapshots return in source order.
  */
 export function applyArrayMerge<Target extends object, Source>(
@@ -182,26 +209,31 @@ export function applyArrayMerge<Target extends object, Source>(
 ): readonly Target[] {
 	const targetSnaps = rows.map(cloneRow)
 	const plan = planMerge(targetSnaps, sourceRows, command)
-	const affected: Target[] = []
-	for (const step of plan) {
-		if (step.targetIndex === -1) {
-			if (step.insert !== null) affected.push(cloneRow(step.insert))
-			continue
-		}
-		if (step.patch !== null) {
-			Object.assign(targetSnaps[step.targetIndex], step.patch)
-			affected.push(cloneRow(targetSnaps[step.targetIndex]))
+	return commitMerge(rows, rows, targetSnaps, plan)
+}
+
+function commitMerge<T extends object>(
+	rows: T[] | Set<T>,
+	members: T[],
+	snapshots: T[],
+	plan: MergePlan<T>[]
+): readonly T[] {
+	const affected: T[] = []
+	const targets: T[] = []
+	const patches: Partial<T>[] = []
+	const inserts: T[] = []
+	for (const { targetIndex, insert, patch } of plan) {
+		if (insert !== null) {
+			inserts.push(insert)
+			affected.push(cloneRow(insert))
+		} else if (patch !== null) {
+			targets.push(members[targetIndex])
+			patches.push(patch)
+			affected.push(cloneRow(Object.assign(snapshots[targetIndex], patch)))
 		}
 	}
-	for (const step of plan) {
-		if (step.targetIndex !== -1 && step.patch !== null) {
-			Object.assign(rows[step.targetIndex], step.patch)
-		}
-	}
-	for (const step of plan) {
-		if (step.targetIndex === -1 && step.insert !== null) rows.push(cloneRow(step.insert))
-	}
-	return affected.map(cloneRow)
+	applyPatches(rows, targets, patches, inserts)
+	return affected
 }
 /**
  * Delete a pre-materialized source's hit-set from an array target. The
@@ -218,6 +250,7 @@ export function applyArrayDeleteFrom<Target extends object, Source>(
 	const plan = planDeleteFrom(targetSnaps, sourceRows, command)
 	const removed = plan.indices.map((index) => cloneRow(rows[index]))
 	for (let k = plan.indices.length - 1; k >= 0; k--) rows.splice(plan.indices[k], 1)
+	if (removed.length > 0) publishViewSource(rows)
 	return removed
 }
 
@@ -235,24 +268,7 @@ export function applySetMerge<Target extends object, Source>(
 	const members = [...rows]
 	const memberSnaps = members.map(cloneRow)
 	const plan = planMerge(memberSnaps, sourceRows, command)
-	const affected: Target[] = []
-	for (const step of plan) {
-		if (step.targetIndex === -1) {
-			if (step.insert !== null) affected.push(cloneRow(step.insert))
-			continue
-		}
-		if (step.patch !== null) {
-			Object.assign(memberSnaps[step.targetIndex], step.patch)
-			affected.push(cloneRow(memberSnaps[step.targetIndex]))
-		}
-	}
-	members.forEach((member, index) => {
-		Object.assign(member, memberSnaps[index])
-	})
-	for (const step of plan) {
-		if (step.targetIndex === -1 && step.insert !== null) rows.add(cloneRow(step.insert))
-	}
-	return affected.map(cloneRow)
+	return commitMerge(rows, members, memberSnaps, plan)
 }
 /**
  * Delete a pre-materialized source's hit-set from a Set target. Works from
@@ -269,6 +285,7 @@ export function applySetDeleteFrom<Target extends object, Source>(
 	const plan = planDeleteFrom(memberSnaps, sourceRows, command)
 	const removed = plan.indices.map((index) => cloneRow(members[index]))
 	for (const index of plan.indices) rows.delete(members[index])
+	if (removed.length > 0) publishViewSource(rows)
 	return removed
 }
 

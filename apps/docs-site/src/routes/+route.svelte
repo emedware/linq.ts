@@ -109,7 +109,8 @@
 				{ href: '/core/ordering-paging', label: 'Ordering & paging' },
 				{ href: '/core/joins', label: 'Joins' },
 				{ href: '/core/set-ops', label: 'Set operations' },
-				{ href: '/core/aggregations', label: 'Aggregations' }
+				{ href: '/core/aggregations', label: 'Aggregations' },
+				{ href: '/core/observation', label: 'Observation & view listeners' }
 			]
 		},
 		{

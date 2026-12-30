@@ -77,6 +77,7 @@ export {
 } from './query'
 export * from './store'
 export * from './table'
+export * from './view-source'
 export { WriteOnlyQueryable, writeOptions } from './write-only'
 export type {
 	PendingWriteOptions,

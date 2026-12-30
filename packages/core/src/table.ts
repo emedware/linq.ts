@@ -27,6 +27,7 @@ import type { Await, IterableRoot, Predicate, Queryable, SameFlavor, SyncQueryab
 import type { AStore, TableDeleteOptions, TableMergeActions, TableUpdateOptions } from './store'
 import { TABLE_SOURCE } from './table-brand'
 import { installForwardingStubs } from './utils'
+import { opaqueViewDependency, VIEW_SOURCE, type ViewSourceMeta, viewSourceOf } from './view-source'
 
 export { isTable, TABLE_SOURCE } from './table-brand'
 
@@ -181,6 +182,13 @@ export abstract class AQueryTable<Entry, Handle, Async extends boolean = true> e
 	 */
 	source(): Queryable<Entry> & SyncQueryable<Entry> {
 		return this.queryable() as Queryable<Entry> & SyncQueryable<Entry>
+	}
+	get [VIEW_SOURCE](): ViewSourceMeta {
+		return (
+			viewSourceOf(this.source()) ?? {
+				dependencies: [opaqueViewDependency(this, 'table without source metadata')],
+			}
+		)
 	}
 	/**
 	 * Bind closure values for remotely compiled lambdas.

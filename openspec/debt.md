@@ -1,0 +1,1 @@
+- apps/editors/tests/quickfix.test.ts | low | The CRLF/Unicode quick-fix offsets test exceeded 2s in a serial full-suite run; passed with a 15s timeout.

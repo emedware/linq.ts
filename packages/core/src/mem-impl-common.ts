@@ -35,6 +35,38 @@ export function toRows<Entry>(other: SyncQueryable<Entry> | IterableRoot<Entry>)
 }
 
 /**
+ * Validate an explicit secondary operand at composition time without
+ * enumerating it: sync queryables and iterables pass; async queryables and
+ * non-iterable oracles fail loudly (never materialized lazily).
+ */
+export function assertSyncOther(other: unknown, op: string): void {
+	assertReadableQueryable(other, op)
+	if (other == null || (typeof other !== 'object' && typeof other !== 'function')) {
+		throw new Error(
+			`${op}() requires an Iterable or SyncQueryable secondary input (not supported).`
+		)
+	}
+	const anyOther = other as {
+		[Symbol.iterator]?: unknown
+		[Symbol.asyncIterator]?: unknown
+		toArray?: unknown
+	}
+	if (typeof anyOther[Symbol.asyncIterator] === 'function') {
+		throw new Error(
+			`${op}() secondary async Queryable is not supported; pass rows or a SyncQueryable.`
+		)
+	}
+	if (isSyncQueryable(other)) return
+	if (typeof anyOther[Symbol.iterator] === 'function') return
+	if (typeof anyOther.toArray === 'function') {
+		throw new Error(
+			`${op}() secondary async Queryable is not supported; pass rows or a SyncQueryable.`
+		)
+	}
+	assertIterableRoot(other as Iterable<unknown>, op)
+}
+
+/**
  * Optional O(1) membership probe on a read-only root. A root MAY expose
  * `has(entry): boolean` (e.g. a wrapper around `Set`); set combinators consult
  * it before snapshotting the inner side.

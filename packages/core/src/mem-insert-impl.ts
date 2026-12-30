@@ -8,6 +8,7 @@ import type { WriteCommand } from './cud'
 import { assertScalarInsertable } from './mem-mutate-common'
 import type { MemHandle } from './mem-sync'
 import { cloneRow } from './mem-sync'
+import { publishViewSource } from './view-source'
 
 /** Insert-only array path: no merge/deleteFrom planner in the closure. */
 export function runArrayInsert<Target extends object>(
@@ -17,6 +18,7 @@ export function runArrayInsert<Target extends object>(
 	assertScalarInsertable(command, rows)
 	const stored = command.rows.map(cloneRow)
 	rows.push(...stored)
+	publishViewSource(rows)
 	return stored.map(cloneRow)
 }
 
@@ -28,6 +30,7 @@ export function runSetInsert<Target extends object>(
 	assertScalarInsertable(command, rows)
 	const stored = command.rows.map(cloneRow)
 	for (const row of stored) rows.add(row)
+	publishViewSource(rows)
 	return stored.map(cloneRow)
 }
 

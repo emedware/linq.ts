@@ -480,7 +480,7 @@ describe('durable fault injection (F11: boundaries + POV + RAM-only conflicts)',
 		await db.destroy()
 	})
 	it('4.2: shutdown before send leaves prepared record discoverable and exactly replayable', async () => {
-		const { cache, server } = await makePair()
+		const { db, cache, server } = await makePair()
 		await cache.pull()
 		await cache.from<Parent>('parents').insert([{ id: 0, name: 'pre-send' }])
 		// Transport that throws BEFORE any remote effect on first push, but
@@ -502,5 +502,6 @@ describe('durable fault injection (F11: boundaries + POV + RAM-only conflicts)',
 		expect((await cache.recoverDurable()).status).to.equal('accepted')
 		expect(calls).to.equal(2)
 		void server
+		await db.destroy()
 	})
 })
