@@ -1,6 +1,6 @@
 {
 	"name": "@linq.ts/mongodb",
-	"version": "0.1.1",
+	"version": "0.1.2",
 	"description": "A read-only MongoDB aggregation provider for LINQ queries in TypeScript, with explicit scalar schemas and BSON-preserving cursors.",
 	"keywords": ["linq", "typescript", "query", "mongodb", "aggregation"],
 	"type": "module",
@@ -56,7 +56,7 @@
 		"typescript": "^5.9.3"
 	},
 	"dependencies": {
-		"@linq.ts/core": "workspace:*"
+		"@linq.ts/core": "workspace:^"
 	},
-	"files": ["dist", "README.md", "LICENSE.md"]
+	"files": ["dist", "README.md", "CHANGELOG.md", "LICENSE.md"]
 }

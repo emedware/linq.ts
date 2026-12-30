@@ -1,6 +1,6 @@
 {
 	"name": "@linq.ts/lq",
-	"version": "0.1.1",
+	"version": "0.1.2",
 	"description": "LINQ query comprehensions for TypeScript, with a tagged-template runtime and build-time compiler.",
 	"keywords": ["linq", "typescript", "query", "query-language", "tagged-template", "dsl", "compiler", "unplugin"],
 	"type": "module",
@@ -69,10 +69,10 @@
 		"test:watch": "mocha watch"
 	},
 	"types": "./dist/index.d.ts",
-	"files": ["dist", "skills", "README.md", "LICENSE.md"],
+	"files": ["dist", "skills", "README.md", "CHANGELOG.md", "LICENSE.md"],
 	"devDependencies": {
-		"@linq.ts/core": "workspace:*",
-		"@linq.ts/knex": "workspace:*",
+		"@linq.ts/core": "workspace:^",
+		"@linq.ts/knex": "workspace:^",
 		"@types/chai": "^5.2.3",
 		"@types/mocha": "^10.0.10",
 		"@types/node": "^26.6.11",
@@ -86,7 +86,7 @@
 		"typescript": "^5.9.3"
 	},
 	"dependencies": {
-		"@linq.ts/core": "workspace:*",
+		"@linq.ts/core": "workspace:^",
 		"acorn": "^8.11.0"
 	},
 	"peerDependencies": {

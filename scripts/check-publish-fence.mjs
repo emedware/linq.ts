@@ -1,3 +1,4 @@
+import { publicPackages } from './public-packages.mjs'
 import { execSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 const NL = String.fromCharCode(10)
@@ -6,7 +7,7 @@ const bad = []
 // Only these package names may ever publish to npm. Everything else
 // (including any future non-private packages/* addition) must be added
 // here deliberately.
-const PUBLISH_ALLOW = new Set(['@linq.ts/core', '@linq.ts/lq', '@linq.ts/knex', '@linq.ts/idb', '@linq.ts/google-sheets', '@linq.ts/mongodb'])
+const PUBLISH_ALLOW = new Set(publicPackages.map(name => '@linq.ts/' + name))
 for (const p of pkgs) {
   const j = JSON.parse(readFileSync(p, 'utf8'))
   const underApps = p.startsWith('apps/')

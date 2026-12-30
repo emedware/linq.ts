@@ -1,0 +1,93 @@
+name: Publish engine packages
+
+'on':
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Independent patches (single) or a coordinated major.minor change (line-cut)
+        type: choice
+        default: single
+        options: [single, line-cut]
+      tag:
+        description: npm dist-tag
+        type: string
+        required: true
+        default: latest
+      dry-run:
+        description: Verify and pack without publishing
+        type: boolean
+        default: true
+
+concurrency:
+  group: publish-engine
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: pnpm/action-setup@v5
+        with:
+          run_install: false
+
+      - name: Check release tooling and compare versions with npm
+        id: gate
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          node scripts/check-publish-fence.mjs
+          node --test scripts/publish-plan.test.mjs
+          node scripts/publish-plan.mjs "$MODE"
+
+      - name: Install release tools and workspace dependencies
+        if: steps.gate.outputs.publish != ''
+        run: |
+          npm install --global npm@11
+          pnpm install --frozen-lockfile
+          npx --yes playwright@1.49.1 install --only-shell chromium
+
+      - name: Verify release
+        if: steps.gate.outputs.publish != ''
+        env:
+          LINQ_SHEETS_LIVE: '0'
+        run: pnpm verify:release
+
+      # pnpm resolves workspace:^ before npm publishes the resulting archive.
+      - name: Pack and publish approved packages in dependency order
+        if: steps.gate.outputs.publish != ''
+        env:
+          PACKAGES: ${{ steps.gate.outputs.publish }}
+          TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          set -euo pipefail
+          read -ra packages <<< "$PACKAGES"
+          args=(--access public --tag="$TAG" --registry=https://registry.npmjs.org/)
+          if [[ "$DRY_RUN" != false ]]; then args+=(--dry-run); fi
+          destination=$(mktemp -d)
+          archives=()
+          for pkg in "${packages[@]}"; do
+            mkdir "$destination/$pkg"
+            pnpm --dir "packages/$pkg" pack --pack-destination "$destination/$pkg"
+            files=("$destination/$pkg"/*.tgz)
+            [[ ${#files[@]} == 1 && -f "${files[0]}" ]]
+            archives+=("${files[0]}")
+          done
+          for archive in "${archives[@]}"; do
+            npm publish "$archive" "${args[@]}"
+          done

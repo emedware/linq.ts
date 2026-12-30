@@ -1,72 +1,28 @@
 /**
- * Lightweight view-source metadata + signal registry shared by memory queries,
- * cached tables and the optional watch entry. Kept free of comparison/watch
- * code so ordinary read bundles only pay for the metadata symbol and registry.
+ * View-source metadata resolution shared by the optional watch entry and
+ * providers. Queryables carry only raw links/symbols from `view-link`; this
+ * module resolves them on demand and owns the public metadata constructors.
  */
+import {
+	VIEW_LINK,
+	VIEW_SOURCE,
+	type ViewDependency,
+	type ViewSourceLink,
+	type ViewSourceMeta,
+} from './view-link'
 
-export const VIEW_SOURCE: unique symbol = Symbol.for('linq.ts.viewSource') as never
+export type {
+	ViewDependency,
+	ViewSignalSource,
+	ViewSourceLink,
+	ViewSourceMeta,
+	ViewSourceSubscription,
+} from './view-link'
+export { VIEW_SOURCE } from './view-link'
+export { publishViewSource, subscribeViewSource } from './view-registry'
 
-export type ViewSignalSource = 'local-writes' | 'provider-events' | 'host-signals' | 'manual'
-
-export interface ViewDependency {
-	/** Underlying collection / cache instance identity. */
-	readonly id: object
-	/** Table name for cache dependencies; empty string for collection roots. */
-	readonly table: string
-	readonly kind: string
-	readonly sources: readonly ViewSignalSource[]
-	readonly complete: boolean
-	readonly reason?: string
-	readonly oneShot?: boolean
-}
-
-export interface ViewSourceMeta {
-	readonly dependencies: readonly ViewDependency[]
-	/** Identifiable one-shot root (generator/iterator object) rejected by watch before enumeration. */
-	readonly oneShot?: string
-}
-
-export interface ViewSourceSubscription {
-	readonly id: object
-	readonly table: string
-}
-
-type Listener = () => void
-const registry = new WeakMap<object, Map<string, Set<Listener>>>()
-
-/** Subscribe to published signals for one underlying collection/cache + table. */
-export function subscribeViewSource(id: object, table: string, listener: Listener): () => void {
-	let byTable = registry.get(id)
-	if (!byTable) {
-		byTable = new Map()
-		registry.set(id, byTable)
-	}
-	let set = byTable.get(table)
-	if (!set) {
-		set = new Set()
-		byTable.set(table, set)
-	}
-	set.add(listener)
-	return () => {
-		const current = registry.get(id)?.get(table)
-		if (!current) return
-		current.delete(listener)
-		if (current.size === 0) byTable?.delete(table)
-	}
-}
-
-/** Publish one committed change for an underlying collection/cache + table. */
-export function publishViewSource(id: object, table = ''): void {
-	const set = registry.get(id)?.get(table)
-	if (!set || set.size === 0) return
-	for (const listener of [...set]) {
-		try {
-			listener()
-		} catch {
-			/* source notifications must not break the writer */
-		}
-	}
-}
+const ONE_SHOT_MESSAGE =
+	'watch() requires a repeatable source; recreate the query/product instead of passing a one-shot generator'
 
 /** True for identifiable one-shot iterator/generator objects without invoking `Symbol.iterator`. */
 export function isOneShotIterable(value: unknown): boolean {
@@ -117,34 +73,6 @@ function oneShotViewDependency(source: unknown): ViewDependency {
 }
 const opaqueId: object = Object.freeze({})
 
-/** Read optional source metadata from a queryable/table/wrapper without enumerating it. */
-export function viewSourceOf(value: unknown): ViewSourceMeta | undefined {
-	if (value == null || (typeof value !== 'object' && typeof value !== 'function')) return undefined
-	try {
-		const raw = (value as Record<PropertyKey, unknown>)[VIEW_SOURCE]
-		const meta =
-			typeof raw === 'function' ? (raw as (this: unknown) => ViewSourceMeta).call(value) : raw
-		if (
-			meta != null &&
-			typeof meta === 'object' &&
-			Array.isArray((meta as ViewSourceMeta).dependencies)
-		)
-			return meta as ViewSourceMeta
-	} catch {
-		return undefined
-	}
-	return undefined
-}
-
-/** Dependencies for an explicit operand (queryable, array, Set, or opaque iterable). */
-export function viewDependenciesOf(value: unknown): ViewDependency[] {
-	const meta = viewSourceOf(value)
-	if (meta) return [...meta.dependencies]
-	if (Array.isArray(value) || value instanceof Set) return [memoryViewDependency(value)]
-	if (isOneShotIterable(value)) return [oneShotViewDependency(value)]
-	return [opaqueViewDependency(value)]
-}
-
 /** Union dependencies preserving first-seen order; deduplicated by identity + table. */
 export function mergeViewDependencies(
 	...lists: readonly (readonly ViewDependency[])[]
@@ -172,6 +100,77 @@ function identityId(obj: object): number {
 	return id
 }
 
+function isFinalMeta(value: unknown): value is ViewSourceMeta {
+	return (
+		value != null &&
+		typeof value === 'object' &&
+		Array.isArray((value as ViewSourceMeta).dependencies)
+	)
+}
+
+function isSourceLink(value: unknown): value is ViewSourceLink {
+	return value != null && typeof value === 'object' && (value as ViewSourceLink)[VIEW_LINK] === true
+}
+
+function finishViewMeta(deps: ViewDependency[]): ViewSourceMeta {
+	const dependencies = mergeViewDependencies(deps)
+	return dependencies.some((dep) => dep.oneShot)
+		? { dependencies, oneShot: ONE_SHOT_MESSAGE }
+		: { dependencies }
+}
+
+function sourceDependencies(value: unknown, seen: Set<object>): ViewDependency[] {
+	const meta = resolveViewMeta(value, seen)
+	if (meta) return [...meta.dependencies]
+	if (Array.isArray(value) || value instanceof Set) return [memoryViewDependency(value)]
+	if (isOneShotIterable(value)) return [oneShotViewDependency(value)]
+	return [opaqueViewDependency(value)]
+}
+
+function linkMeta(link: ViewSourceLink, seen: Set<object>): ViewSourceMeta {
+	const deps: ViewDependency[] = []
+	if (link.source !== undefined) deps.push(...sourceDependencies(link.source, seen))
+	if (link.extra) {
+		for (const item of link.extra) deps.push(...sourceDependencies(item, seen))
+	}
+	if (link.opaque) deps.push(opaqueViewDependency(null, link.opaque))
+	return finishViewMeta(deps)
+}
+
+function resolveViewMeta(value: unknown, seen: Set<object>): ViewSourceMeta | undefined {
+	if (isFinalMeta(value)) return value
+	if (isSourceLink(value)) return linkMeta(value, seen)
+	if (value == null || (typeof value !== 'object' && typeof value !== 'function')) return undefined
+	if (seen.has(value)) return undefined
+	seen.add(value)
+	try {
+		let raw: unknown
+		try {
+			raw = (value as Record<PropertyKey, unknown>)[VIEW_SOURCE]
+		} catch {
+			return undefined
+		}
+		if (raw === undefined) return undefined
+		const meta = typeof raw === 'function' ? (raw as (this: unknown) => unknown).call(value) : raw
+		if (meta === undefined) return undefined
+		if (isFinalMeta(meta)) return meta
+		if (isSourceLink(meta)) return linkMeta(meta, seen)
+		return finishViewMeta(sourceDependencies(meta, seen))
+	} finally {
+		seen.delete(value)
+	}
+}
+
+/** Read optional source metadata from a queryable/table/wrapper without enumerating it. */
+export function viewSourceOf(value: unknown): ViewSourceMeta | undefined {
+	return resolveViewMeta(value, new Set())
+}
+
+/** Dependencies for an explicit operand (queryable, array, Set, or opaque iterable). */
+export function viewDependenciesOf(value: unknown): ViewDependency[] {
+	return sourceDependencies(value, new Set())
+}
+
 /** Derive metadata for a memory root iterable without enumerating it. */
 export function rootViewSource(root: unknown): ViewSourceMeta {
 	if (Array.isArray(root) || root instanceof Set) {
@@ -180,8 +179,7 @@ export function rootViewSource(root: unknown): ViewSourceMeta {
 	if (isOneShotIterable(root)) {
 		return {
 			dependencies: [oneShotViewDependency(root)],
-			oneShot:
-				'watch() requires a repeatable source; recreate the query/product instead of passing a one-shot generator',
+			oneShot: ONE_SHOT_MESSAGE,
 		}
 	}
 	const meta = viewSourceOf(root)

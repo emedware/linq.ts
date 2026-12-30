@@ -25,15 +25,7 @@ import {
 	throwOutOfRange,
 	validateIndexArg,
 } from './query'
-import {
-	mergeViewDependencies,
-	opaqueViewDependency,
-	rootViewSource,
-	VIEW_SOURCE,
-	type ViewDependency,
-	type ViewSourceMeta,
-	viewSourceOf,
-} from './view-source'
+import { VIEW_LINK, VIEW_SOURCE, type ViewSourceLink } from './view-link'
 import { assertReadableQueryable } from './write-only-common'
 
 export { hasProbe, isSyncQueryable, keySet, structuredCloneSafe, toRows } from './mem-impl-common'
@@ -153,34 +145,21 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry>, MemQueryCon
 	readonly owner: object
 	/** @internal Plugin composition state. */
 	bindings: Bindings = {}
-	private readonly viewDeps: readonly ViewDependency[]
-	private readonly viewOneShot: string | undefined
+	/** @internal Raw view source link resolved lazily by the optional watch entry. */
+	readonly viewSource: unknown
 	constructor(
 		/** @internal */ public root: Iterable<Entry>,
 		/** @internal */ public ops: ArrayOp<Entry>[] = [],
 		owner?: object,
 		bindings: Bindings = {},
-		deps?: readonly ViewDependency[],
-		oneShot?: string
+		source: unknown = root
 	) {
 		this.owner = owner ?? defaultMemOwner
 		this.bindings = { ...bindings }
-		if (deps === undefined) {
-			const meta = rootViewSource(root)
-			this.viewDeps = [...meta.dependencies]
-			this.viewOneShot = meta.oneShot
-		} else {
-			this.viewDeps = [...deps]
-			const depOneShot = deps.find((dep) => dep.oneShot)
-			this.viewOneShot =
-				oneShot ?? (depOneShot ? (depOneShot.reason ?? 'one-shot iterator root') : undefined)
-		}
+		this.viewSource = source
 	}
-	get [VIEW_SOURCE](): ViewSourceMeta {
-		return {
-			dependencies: this.viewDeps,
-			...(this.viewOneShot !== undefined ? { oneShot: this.viewOneShot } : {}),
-		}
+	get [VIEW_SOURCE](): unknown {
+		return this.viewSource
 	}
 	/** @internal Shared factory for plugin-created views; no plugin imports the adapter. */
 	spawn<Output>(
@@ -188,10 +167,9 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry>, MemQueryCon
 		ops: ArrayOp<Output>[] = [],
 		owner = this.owner,
 		bindings = this.bindings,
-		deps: readonly ViewDependency[] = this.viewDeps,
-		oneShot: string | undefined = this.viewOneShot
+		source: unknown = this.viewSource
 	): DirectQueryable<Output> {
-		return new DirectQueryable(root, ops, owner, bindings, deps, oneShot)
+		return new DirectQueryable(root, ops, owner, bindings, source)
 	}
 	/** The in-memory root, for provider introspection/CUD discrimination. */
 	get rootRef(): Iterable<Entry> {
@@ -207,8 +185,7 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry>, MemQueryCon
 			[...this.ops, op],
 			this.owner,
 			this.bindings,
-			this.viewDeps,
-			this.viewOneShot
+			this.viewSource
 		)
 	}
 	/** Explicit bind: snapshot + last-wins merge; operators freeze run closures at composition. */
@@ -219,8 +196,7 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry>, MemQueryCon
 			[...this.ops],
 			this.owner,
 			mergeBindings(this.bindings, next),
-			this.viewDeps,
-			this.viewOneShot
+			this.viewSource
 		)
 	}
 	/** Freeze one row-callback against the active snapshot (no-op when no binds). */
@@ -265,14 +241,7 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry>, MemQueryCon
 				for (const row of self.execute()) yield sel(row)
 			},
 		}
-		return new DirectQueryable<Output>(
-			mapped,
-			[],
-			this.owner,
-			this.bindings,
-			this.viewDeps,
-			this.viewOneShot
-		)
+		return new DirectQueryable<Output>(mapped, [], this.owner, this.bindings, this.viewSource)
 	}
 	toArray(): Entry[] {
 		return [...this.execute()]
@@ -467,17 +436,12 @@ export class DirectQueryable<Entry> implements SyncQueryable<Entry>, MemQueryCon
 			}
 		}
 		const flatIterable: Iterable<Output> = { [Symbol.iterator]: flat }
-		const deps = mergeViewDependencies(this.viewDeps, [
-			opaqueViewDependency(null, 'selectMany callback source'),
-		])
-		return new DirectQueryable<Output>(
-			flatIterable,
-			[],
-			this.owner,
-			this.bindings,
-			deps,
-			this.viewOneShot
-		)
+		const source: ViewSourceLink = {
+			[VIEW_LINK]: true,
+			source: this.viewSource,
+			opaque: 'selectMany callback source',
+		}
+		return new DirectQueryable<Output>(flatIterable, [], this.owner, this.bindings, source)
 	}
 	groupJoin<Inner, Key, Result>(
 		inner: SyncQueryable<Inner> | IterableRoot<Inner>,
@@ -649,12 +613,8 @@ export class MemQueryable<Entry> implements Queryable<Entry> {
 	get owner(): object {
 		return this.directSource.owner
 	}
-	get [VIEW_SOURCE](): ViewSourceMeta {
-		return (
-			viewSourceOf(this.directSource) ?? {
-				dependencies: [opaqueViewDependency(this, 'wrapper without source metadata')],
-			}
-		)
+	get [VIEW_SOURCE](): unknown {
+		return this.directSource
 	}
 	get syncQueryable(): SyncQueryable<Entry> {
 		return this.directSource

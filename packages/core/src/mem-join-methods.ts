@@ -5,10 +5,10 @@ import { assertSyncOther } from './mem-impl-common'
 import { runGroupJoin, runJoin } from './mem-join-impl'
 import type { MemQueryContext } from './mem-query-context'
 import type { IterableRoot, SyncQueryable } from './query'
-import { mergeViewDependencies, viewDependenciesOf, viewSourceOf } from './view-source'
+import { VIEW_LINK, type ViewSourceLink } from './view-link'
 
-function joinDeps(self: unknown, inner: unknown) {
-	return mergeViewDependencies(viewSourceOf(self)?.dependencies ?? [], viewDependenciesOf(inner))
+function joinSource(self: { viewSource: unknown }, inner: unknown): ViewSourceLink {
+	return { [VIEW_LINK]: true, source: self.viewSource, extra: [inner] }
 }
 
 export function queryJoin<Entry, Inner, Key, Result>(
@@ -35,7 +35,7 @@ export function queryJoin<Entry, Inner, Key, Result>(
 			)
 		},
 	}
-	return self.spawn<Result>(joined, [], self.owner, self.bindings, joinDeps(this, inner))
+	return self.spawn<Result>(joined, [], self.owner, self.bindings, joinSource(this, inner))
 }
 
 export function queryGroupJoin<Entry, Inner, Key, Result>(
@@ -62,5 +62,5 @@ export function queryGroupJoin<Entry, Inner, Key, Result>(
 			)
 		},
 	}
-	return self.spawn<Result>(gen, [], self.owner, self.bindings, joinDeps(this, inner))
+	return self.spawn<Result>(gen, [], self.owner, self.bindings, joinSource(this, inner))
 }

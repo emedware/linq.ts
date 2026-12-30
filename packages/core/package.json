@@ -1,6 +1,6 @@
 {
   "name": "@linq.ts/core",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Composable LINQ queries for TypeScript arrays, sets, and iterables, with synchronous and asynchronous APIs.",
   "keywords": [
     "linq",
@@ -195,6 +195,7 @@
     "dist",
     "skills",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE.md"
   ]
 }

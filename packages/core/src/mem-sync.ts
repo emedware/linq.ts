@@ -17,7 +17,6 @@ import type { SyncQueryable } from './query'
 import { assertIterableRoot, stableKey } from './query'
 import { syncReadOwner } from './sync-read-owner'
 import { TABLE_SOURCE } from './table-brand'
-import { VIEW_SOURCE, viewSourceOf } from './view-source'
 import { assertReadableQueryable } from './write-only-common'
 
 /** Clone a row so stored, staged, and returned snapshots never alias each other. */
@@ -348,10 +347,6 @@ export class SyncMemStoreShell extends AExecutor<MemHandle, false> {
 					return (view as SyncQueryable<object>).bind(values)
 				},
 			}) as object
-			Object.defineProperty(shell, VIEW_SOURCE, {
-				value: viewSourceOf(view),
-				configurable: true,
-			})
 			return shell as unknown as SyncMemTableShell<object>
 		}
 		return SyncMemStore.readableFrom(source as Iterable<Entry>)

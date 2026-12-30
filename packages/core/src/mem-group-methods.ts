@@ -5,7 +5,6 @@ import type { LxValue } from './lx-types'
 import { runAggregateBy, runGroupBy, runToLookup } from './mem-group-impl'
 import type { MemQueryContext } from './mem-query-context'
 import type { SyncQueryable } from './query'
-import { viewSourceOf } from './view-source'
 
 export function queryGroupBy<Entry, Key extends LxValue, Result>(
 	this: MemQueryContext<Entry>,
@@ -26,13 +25,7 @@ export function queryGroupBy<Entry, Key extends LxValue, Result>(
 			(rows, owner, bindings) => self.spawn<Entry>(rows, [], owner, bindings)
 		)
 	}
-	return self.spawn<Result>(
-		{ [Symbol.iterator]: grouped },
-		[],
-		self.owner,
-		self.bindings,
-		viewSourceOf(this)?.dependencies ?? []
-	)
+	return self.spawn<Result>({ [Symbol.iterator]: grouped })
 }
 
 export function queryCountBy<Entry, Key>(
@@ -57,13 +50,7 @@ export function queryAggregateBy<Entry, Key, Acc>(
 			yield* runAggregateBy(self.execute(), keySelector, seed, func)
 		},
 	}
-	return this.spawn<{ key: Key; value: Acc }>(
-		iterable,
-		[],
-		self.owner,
-		self.bindings,
-		viewSourceOf(this)?.dependencies ?? []
-	)
+	return this.spawn<{ key: Key; value: Acc }>(iterable)
 }
 
 export function queryToLookup<Entry, Key, Element = Entry>(

@@ -55,19 +55,19 @@ importers:
   apps/docs-site:
     dependencies:
       '@linq.ts/core':
-        specifier: workspace:*
+        specifier: workspace:^
         version: link:../../packages/core
       '@linq.ts/idb':
-        specifier: workspace:*
+        specifier: workspace:^
         version: link:../../packages/idb
       '@linq.ts/knex':
-        specifier: workspace:*
+        specifier: workspace:^
         version: link:../../packages/knex
       '@linq.ts/lq':
-        specifier: workspace:*
+        specifier: workspace:^
         version: link:../../packages/lq
       '@linq.ts/mongodb':
-        specifier: workspace:*
+        specifier: workspace:^
         version: link:../../packages/mongodb
       '@swelte/core':
         specifier: ^0.2.2
@@ -143,14 +143,14 @@ importers:
   apps/editors:
     dependencies:
       '@linq.ts/lq':
-        specifier: workspace:*
+        specifier: workspace:^
         version: link:../../packages/lq
       acorn:
         specifier: ^8.19.0
         version: 8.19.0
     devDependencies:
       '@linq.ts/core':
-        specifier: workspace:*
+        specifier: workspace:^
         version: link:../../packages/core
       '@types/chai':
         specifier: ^5.2.3
@@ -232,7 +232,7 @@ importers:
   packages/google-sheets:
     dependencies:
       '@linq.ts/core':
-        specifier: workspace:*
+        specifier: workspace:^
         version: link:../core
     devDependencies:
       '@types/chai':
@@ -269,7 +269,7 @@ importers:
   packages/idb:
     dependencies:
       '@linq.ts/core':
-        specifier: workspace:*
+        specifier: workspace:^
         version: link:../core
     devDependencies:
       '@types/chai':
@@ -306,7 +306,7 @@ importers:
   packages/knex:
     dependencies:
       '@linq.ts/core':
-        specifier: workspace:*
+        specifier: workspace:^
         version: link:../core
       knex:
         specifier: ^3.3.0
@@ -352,7 +352,7 @@ importers:
   packages/lq:
     dependencies:
       '@linq.ts/core':
-        specifier: workspace:*
+        specifier: workspace:^
         version: link:../core
       acorn:
         specifier: ^8.11.0
@@ -365,7 +365,7 @@ importers:
         version: 2.3.11
     devDependencies:
       '@linq.ts/knex':
-        specifier: workspace:*
+        specifier: workspace:^
         version: link:../knex
       '@types/chai':
         specifier: ^5.2.3
@@ -404,7 +404,7 @@ importers:
   packages/mongodb:
     dependencies:
       '@linq.ts/core':
-        specifier: workspace:*
+        specifier: workspace:^
         version: link:../core
     devDependencies:
       '@types/chai':
@@ -441,7 +441,7 @@ importers:
   packages/postgrest:
     dependencies:
       '@linq.ts/core':
-        specifier: workspace:*
+        specifier: workspace:^
         version: link:../core
     devDependencies:
       '@types/chai':

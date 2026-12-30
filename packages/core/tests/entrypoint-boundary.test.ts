@@ -277,6 +277,8 @@ describe('provider entrypoint bundle boundary (3.2)', () => {
 			console.log(from([1, 2]).toArray())
 		`)
 		expect(readInputs.join('\n')).to.not.contain('watch.ts')
+		expect(readInputs.join('\n')).to.not.contain('view-source.ts')
+		expect(readInputs.join('\n')).to.not.contain('view-registry.ts')
 		const watchInputs = await bundleInputs(`
 			import { watch } from '@linq.ts/core/watch'
 			console.log(typeof watch)

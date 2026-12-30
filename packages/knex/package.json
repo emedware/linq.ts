@@ -73,12 +73,13 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
-    "@linq.ts/core": "workspace:*",
+    "@linq.ts/core": "workspace:^",
     "knex": "^3.3.0"
   },
   "files": [
     "dist",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE.md"
   ]
 }

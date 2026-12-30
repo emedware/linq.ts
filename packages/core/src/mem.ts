@@ -8,7 +8,7 @@ import { assertMemTransactionEnabled } from './mem-transaction-guard'
 import type { IterableRoot, Queryable, SyncQueryable } from './query'
 import { AStore } from './store'
 import { ATable } from './table'
-import { publishViewSource } from './view-source'
+import { publishViewSource } from './view-registry'
 
 export type { MemHandle, SyncMemTable } from './mem-sync'
 // Back-compat: `mem.ts` stays the full async+sync entry, so sync helpers

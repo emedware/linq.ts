@@ -233,23 +233,21 @@ Chromium IndexedDB fixture. Every required stage runs or the command fails.
 
 ## Publishing
 
-Use the pinned pnpm toolchain from the repository root. Start from the reviewed,
-committed release revision, with all six public package versions aligned.
+Run **Actions → Publish engine packages** on the reviewed release revision.
+Configure [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
+for each public package with GitHub repository `emedware/linq.ts` and workflow
+filename `publish-engine.yml`. The workflow uses OIDC without an npm token.
 
-```sh
-pnpm install --frozen-lockfile
-pnpm verify:release
-pnpm --filter @linq.ts/core --filter @linq.ts/lq --filter @linq.ts/knex --filter @linq.ts/idb --filter @linq.ts/google-sheets --filter @linq.ts/mongodb -r publish --access public
-```
+Leave **dry-run** enabled to review the plan and test the tarballs. To publish,
+run again on the same revision with dry-run disabled. The npm dist-tag defaults
+to `latest`. Each run checks npm again, so a retry skips versions already published.
 
-The core `prepublishOnly` hook runs the full release gate because core changes
-affect all providers. The lq, Knex, IndexedDB, Google Sheets, and MongoDB hooks build the selected package
-and its workspace dependencies, then check its types, tests, lint, and package
-contents. These hooks also run for direct publishes from a package directory.
-`prepublishOnly` keeps fixture packing from recursively triggering verification.
+- **single** allows independent patch bumps on the current major.minor line.
+- **line-cut** allows a coordinated major.minor change across all public packages.
+- Both modes reject stale versions and mixed local lines. Private packages,
+  including PostgREST, are excluded. No Git tags are required.
 
-The verification checks both npm and pnpm file lists, license text, export targets,
-and packed dependency versions. Publish with pnpm so `workspace:*` dependencies
-become registry versions. Keep the default clean Git checks enabled. Publishing
-is a separate, explicit step; verification never publishes. After a successful
-publish, tag the released revision `v0.1.1` and create the matching GitHub release.
+Preview the registry comparison locally with `node scripts/publish-plan.mjs single`.
+The workflow runs `pnpm verify:release`, then packs all selected libraries using
+pnpm so `workspace:^` becomes a caret range. It publishes the resulting tarballs
+with npm, starting with Core when selected. The workflow never bumps versions.

@@ -10,7 +10,11 @@ import {
 	type SyncQueryable,
 	validateIndexArg,
 } from './query'
-import { mergeViewDependencies, viewDependenciesOf, viewSourceOf } from './view-source'
+import { VIEW_LINK, type ViewSourceLink } from './view-link'
+
+function otherSource(self: { viewSource: unknown }, other: unknown): ViewSourceLink {
+	return { [VIEW_LINK]: true, source: self.viewSource, extra: [other] }
+}
 
 export function queryConcat<Entry>(
 	this: MemQueryContext<Entry>,
@@ -18,17 +22,13 @@ export function queryConcat<Entry>(
 ): SyncQueryable<Entry> {
 	assertSyncOther(other, 'concat')
 	const self = this
-	const deps = mergeViewDependencies(
-		viewSourceOf(this)?.dependencies ?? [],
-		viewDependenciesOf(other)
-	)
 	const iterable: Iterable<Entry> = {
 		*[Symbol.iterator]() {
 			const rows = isSyncQueryable<Entry>(other) ? other.toArray() : (other as Iterable<Entry>)
 			yield* runConcatAfter(self.execute(), rows)
 		},
 	}
-	return this.spawn<Entry>(iterable, [], self.owner, self.bindings, deps)
+	return self.spawn<Entry>(iterable, [], undefined, undefined, otherSource(this, other))
 }
 
 export function queryAppend<Entry>(
@@ -99,13 +99,7 @@ export function queryChunk<Entry>(
 			yield* runChunk(self.execute(), size)
 		},
 	}
-	return this.spawn<Entry[]>(
-		iterable,
-		[],
-		self.owner,
-		self.bindings,
-		viewSourceOf(this)?.dependencies ?? []
-	)
+	return this.spawn<Entry[]>(iterable)
 }
 
 export function queryZip<Entry, Other, Result>(
@@ -115,16 +109,12 @@ export function queryZip<Entry, Other, Result>(
 ): SyncQueryable<Result> {
 	assertSyncOther(other, 'zip')
 	const self = this
-	const deps = mergeViewDependencies(
-		viewSourceOf(this)?.dependencies ?? [],
-		viewDependenciesOf(other)
-	)
 	const iterable: Iterable<Result> = {
 		*[Symbol.iterator]() {
 			yield* runZip(self.execute(), other, selector)
 		},
 	}
-	return this.spawn<Result>(iterable, [], self.owner, self.bindings, deps)
+	return self.spawn<Result>(iterable, [], undefined, undefined, otherSource(this, other))
 }
 
 export function queryDefaultIfEmpty<Entry>(

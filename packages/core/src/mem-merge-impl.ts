@@ -22,7 +22,7 @@ import {
 import type { MemHandle } from './mem-sync'
 import { cloneRow, toArrayPredicate } from './mem-sync'
 import type { SyncQueryable } from './query'
-import { publishViewSource } from './view-source'
+import { publishViewSource } from './view-registry'
 import { assertReadableQueryable } from './write-only-common'
 
 /**

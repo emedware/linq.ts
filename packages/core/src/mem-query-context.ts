@@ -2,13 +2,14 @@
 import type { Bindings } from './bindings'
 import type { ArrayOp } from './mem-linq'
 import type { SyncQueryable } from './query'
-import type { ViewDependency } from './view-source'
 
 export interface MemQueryContext<Entry> extends SyncQueryable<Entry> {
 	readonly owner: object
 	root: Iterable<Entry>
 	ops: ArrayOp<Entry>[]
 	bindings: Bindings
+	/** @internal Raw view source link resolved lazily by watch. */
+	readonly viewSource: unknown
 	execute(): Iterable<Entry>
 	freeze<T extends (row: never) => unknown>(run: T): T
 	cloneWithOp(op: ArrayOp<Entry>): MemQueryContext<Entry>
@@ -17,6 +18,6 @@ export interface MemQueryContext<Entry> extends SyncQueryable<Entry> {
 		ops?: ArrayOp<Output>[],
 		owner?: object,
 		bindings?: Bindings,
-		deps?: readonly ViewDependency[]
+		source?: unknown
 	): MemQueryContext<Output>
 }

@@ -44,7 +44,7 @@
 		"typescript": "^5.9.3"
 	},
 	"dependencies": {
-		"@linq.ts/core": "workspace:*"
+		"@linq.ts/core": "workspace:^"
 	},
 	"files": ["dist", "README.md", "LICENSE.md"]
 }

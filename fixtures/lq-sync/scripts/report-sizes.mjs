@@ -19,6 +19,12 @@ import { gzipSync } from 'node:zlib'
 // array/Set snapshots, and callback isolation add ~2.45 kB minified even to
 // base reads. Ceilings allow 3% over measured output, rounded up to 100 raw
 // bytes / 50 gzip bytes. Feature-isolation assertions remain in force.
+// Rebased after add-view-listeners: queryables now carry only a tiny lazy
+// view link (symbol + raw source/operand refs) and writers publish committed
+// signals through view-registry; metadata resolution lives solely in the
+// optional watch entry. Read-only and narrow-write ceilings need no raise.
+// Carry/mem/cud retain residual growth from lazy join/set/sequence operand
+// composition and partial-write signaling, rebased with the same 3% policy.
 const CEILINGS = {
 	'dist/bundle.js': { raw: 34500, gzip: 10350 },
 	'dist/bundle.min.js': { raw: 13700, gzip: 4300 },
@@ -28,12 +34,12 @@ const CEILINGS = {
 	'dist/bundle-insert.min.js': { raw: 24200, gzip: 7300 },
 	'dist/bundle-combined.js': { raw: 68400, gzip: 19150 },
 	'dist/bundle-combined.min.js': { raw: 26400, gzip: 7950 },
-	'dist/bundle-mem.js': { raw: 87700, gzip: 21800 },
-	'dist/bundle-mem.min.js': { raw: 34300, gzip: 9200 },
-	'dist/bundle-cud.js': { raw: 102300, gzip: 25750 },
-	'dist/bundle-cud.min.js': { raw: 40000, gzip: 10700 },
-	'dist/bundle-carry.js': { raw: 52000, gzip: 14300 },
-	'dist/bundle-carry.min.js': { raw: 20800, gzip: 6350 },
+	'dist/bundle-mem.js': { raw: 90200, gzip: 22350 },
+	'dist/bundle-mem.min.js': { raw: 35700, gzip: 9550 },
+	'dist/bundle-cud.js': { raw: 106100, gzip: 26800 },
+	'dist/bundle-cud.min.js': { raw: 41300, gzip: 11050 },
+	'dist/bundle-carry.js': { raw: 53300, gzip: 14500 },
+	'dist/bundle-carry.min.js': { raw: 21800, gzip: 6600 },
 	'dist/bundle-missing-read.js': { raw: 41600, gzip: 11950 },
 	'dist/bundle-missing-read.min.js': { raw: 16200, gzip: 5050 },
 	'dist/bundle-missing-write.js': { raw: 41700, gzip: 11950 },

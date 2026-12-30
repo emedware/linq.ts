@@ -10,10 +10,10 @@ import {
 	runUnionBy,
 } from './mem-set-impl'
 import type { IterableRoot, SyncQueryable } from './query'
-import { mergeViewDependencies, viewDependenciesOf, viewSourceOf } from './view-source'
+import { VIEW_LINK, type ViewSourceLink } from './view-link'
 
-function setDeps(self: unknown, other: unknown) {
-	return mergeViewDependencies(viewSourceOf(self)?.dependencies ?? [], viewDependenciesOf(other))
+function setSource(self: { viewSource: unknown }, other: unknown): ViewSourceLink {
+	return { [VIEW_LINK]: true, source: self.viewSource, extra: [other] }
 }
 function lazy<Entry>(
 	self: { execute(): Iterable<Entry> },
@@ -47,13 +47,13 @@ export function queryUnion<Entry>(
 	other: SyncQueryable<Entry> | IterableRoot<Entry>
 ): SyncQueryable<Entry> {
 	assertSyncOther(other, 'union')
-	const deps = setDeps(this, other)
+	const source = setSource(this, other)
 	return this.spawn<Entry>(
 		lazy(this, (up) => runUnion(up, other)),
 		[],
 		this.owner,
 		this.bindings,
-		deps
+		source
 	)
 }
 
@@ -66,13 +66,13 @@ export function queryUnionBy<Entry, Key>(
 	const key = this.freeze(keySelector as unknown as (row: never) => unknown) as (
 		entry: Entry
 	) => unknown
-	const deps = setDeps(this, other)
+	const source = setSource(this, other)
 	return this.spawn<Entry>(
 		lazy(this, (up) => runUnionBy(up, other, key)),
 		[],
 		this.owner,
 		this.bindings,
-		deps
+		source
 	)
 }
 
@@ -81,13 +81,13 @@ export function queryIntersect<Entry>(
 	other: SyncQueryable<Entry> | IterableRoot<Entry>
 ): SyncQueryable<Entry> {
 	assertSyncOther(other, 'intersect')
-	const deps = setDeps(this, other)
+	const source = setSource(this, other)
 	return this.spawn<Entry>(
 		lazy(this, (up) => runIntersect(up, other)),
 		[],
 		this.owner,
 		this.bindings,
-		deps
+		source
 	)
 }
 
@@ -100,13 +100,13 @@ export function queryIntersectBy<Entry, Key>(
 	const key = this.freeze(keySelector as unknown as (row: never) => unknown) as (
 		entry: Entry
 	) => unknown
-	const deps = setDeps(this, other)
+	const source = setSource(this, other)
 	return this.spawn<Entry>(
 		lazy(this, (up) => runIntersectBy(up, other, key)),
 		[],
 		this.owner,
 		this.bindings,
-		deps
+		source
 	)
 }
 
@@ -115,13 +115,13 @@ export function queryExcept<Entry>(
 	other: SyncQueryable<Entry> | IterableRoot<Entry>
 ): SyncQueryable<Entry> {
 	assertSyncOther(other, 'except')
-	const deps = setDeps(this, other)
+	const source = setSource(this, other)
 	return this.spawn<Entry>(
 		lazy(this, (up) => runExcept(up, other)),
 		[],
 		this.owner,
 		this.bindings,
-		deps
+		source
 	)
 }
 
@@ -134,12 +134,12 @@ export function queryExceptBy<Entry, Key>(
 	const key = this.freeze(keySelector as unknown as (row: never) => unknown) as (
 		entry: Entry
 	) => unknown
-	const deps = setDeps(this, other)
+	const source = setSource(this, other)
 	return this.spawn<Entry>(
 		lazy(this, (up) => runExceptBy(up, other, key)),
 		[],
 		this.owner,
 		this.bindings,
-		deps
+		source
 	)
 }

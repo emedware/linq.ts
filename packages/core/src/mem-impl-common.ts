@@ -41,29 +41,18 @@ export function toRows<Entry>(other: SyncQueryable<Entry> | IterableRoot<Entry>)
  */
 export function assertSyncOther(other: unknown, op: string): void {
 	assertReadableQueryable(other, op)
-	if (other == null || (typeof other !== 'object' && typeof other !== 'function')) {
-		throw new Error(
-			`${op}() requires an Iterable or SyncQueryable secondary input (not supported).`
+	if (other != null && (typeof other === 'object' || typeof other === 'function')) {
+		const candidate = other as {
+			[Symbol.iterator]?: unknown
+			[Symbol.asyncIterator]?: unknown
+		}
+		if (
+			typeof candidate[Symbol.asyncIterator] !== 'function' &&
+			(isSyncQueryable(other) || typeof candidate[Symbol.iterator] === 'function')
 		)
+			return
 	}
-	const anyOther = other as {
-		[Symbol.iterator]?: unknown
-		[Symbol.asyncIterator]?: unknown
-		toArray?: unknown
-	}
-	if (typeof anyOther[Symbol.asyncIterator] === 'function') {
-		throw new Error(
-			`${op}() secondary async Queryable is not supported; pass rows or a SyncQueryable.`
-		)
-	}
-	if (isSyncQueryable(other)) return
-	if (typeof anyOther[Symbol.iterator] === 'function') return
-	if (typeof anyOther.toArray === 'function') {
-		throw new Error(
-			`${op}() secondary async Queryable is not supported; pass rows or a SyncQueryable.`
-		)
-	}
-	assertIterableRoot(other as Iterable<unknown>, op)
+	throw new Error(`${op}() requires an Iterable or SyncQueryable secondary input (not supported).`)
 }
 
 /**

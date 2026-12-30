@@ -8,7 +8,7 @@ import type { WriteCommand } from './cud'
 import { assertScalarInsertable } from './mem-mutate-common'
 import type { MemHandle } from './mem-sync'
 import { cloneRow } from './mem-sync'
-import { publishViewSource } from './view-source'
+import { publishViewSource } from './view-registry'
 
 /** Insert-only array path: no merge/deleteFrom planner in the closure. */
 export function runArrayInsert<Target extends object>(

@@ -3,7 +3,6 @@
 import type { ArrayOp } from './mem-linq'
 import type { MemQueryContext } from './mem-query-context'
 import type { Ordering, SyncQueryable } from './query'
-import { viewSourceOf } from './view-source'
 
 function withOrder<Entry>(
 	query: MemQueryContext<Entry>,
@@ -21,13 +20,7 @@ function withOrder<Entry>(
 			? [...query.ops.slice(0, -1), { kind: 'order', orders: [...last.orders, order] }]
 			: [...query.ops, { kind: 'order', orders: [order] }]
 		: [...query.ops.filter((op) => op.kind !== 'order'), { kind: 'order', orders: [order] }]
-	return query.spawn(
-		query.root,
-		ops,
-		query.owner,
-		query.bindings,
-		viewSourceOf(query)?.dependencies ?? []
-	)
+	return query.spawn(query.root, ops)
 }
 export function queryOrderBy<Entry>(
 	this: MemQueryContext<Entry>,

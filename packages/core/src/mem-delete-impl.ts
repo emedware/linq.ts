@@ -8,7 +8,7 @@ import type { WriteCommand } from './cud'
 import { assertSingle } from './mem-mutate-common'
 import type { MemHandle } from './mem-sync'
 import { cloneRow, toArrayPredicate } from './mem-sync'
-import { publishViewSource } from './view-source'
+import { publishViewSource } from './view-registry'
 
 export function runArrayDelete<Target extends object>(
 	rows: Target[],

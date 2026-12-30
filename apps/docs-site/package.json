@@ -20,10 +20,10 @@
     "bundle:report": "node scripts/bundle-report.mjs"
   },
   "dependencies": {
-    "@linq.ts/core": "workspace:*",
-    "@linq.ts/idb": "workspace:*",
-    "@linq.ts/knex": "workspace:*",
-    "@linq.ts/lq": "workspace:*",
+    "@linq.ts/core": "workspace:^",
+    "@linq.ts/idb": "workspace:^",
+    "@linq.ts/knex": "workspace:^",
+    "@linq.ts/lq": "workspace:^",
     "@swelte/core": "^0.2.2",
     "@swelte/ssr-qjs": "^0.2.1",
     "acorn": "^8.19.0",
@@ -31,7 +31,7 @@
     "prettier": "^3.6.2",
     "sql-formatter": "^15.4.6",
     "svelte": "^5.0.0",
-    "@linq.ts/mongodb": "workspace:*"
+    "@linq.ts/mongodb": "workspace:^"
   },
   "devDependencies": {
     "@codemirror/lang-javascript": "^6.2.5",

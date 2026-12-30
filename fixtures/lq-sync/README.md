@@ -37,6 +37,16 @@ snapshotting, and callback isolation. Current minified sizes are base 13213 B
 Ceilings were rebased to these outputs with 3% headroom, rounded up to
 100 raw bytes / 50 gzip bytes.
 
+View observation (`add-view-listeners`) initially grew every bundle by ~3 kB
+raw / ~1.9 kB minified because queryables resolved view metadata eagerly from
+a shared module. Queryables now carry only a tiny lazy `view-link` (marker
+symbols + raw source/operand references); `watch` owns metadata resolution
+and `view-registry` owns committed-write signals, so read-only and
+narrow-write ceilings did not move. Residual growth in carry/mem/cud comes
+from lazy join/set/sequence operand composition and partial-write signaling;
+those three families were rebased with the same 3% policy (carry min 21148 B,
+mem min 34577 B, cud min 40057 B).
+
 Installs `@linq.ts/core` + `@linq.ts/lq` from packed tarballs, like an
 external user — never through the `workspace:` protocol. Root
 `pnpm-workspace.yaml` intentionally has no `fixtures/*` entry, and root

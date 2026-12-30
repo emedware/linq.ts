@@ -28,8 +28,8 @@
   },
   "types": "./dist/index.d.ts",
   "devDependencies": {
-    "@linq.ts/core": "workspace:*",
-    "@linq.ts/lq": "workspace:*",
+    "@linq.ts/core": "workspace:^",
+    "@linq.ts/lq": "workspace:^",
     "@types/chai": "^5.2.3",
     "@types/mocha": "^10.0.10",
     "@types/node": "^26.6.11",
@@ -45,7 +45,7 @@
     "vscode-textmate": "^9.4.1"
   },
   "dependencies": {
-    "@linq.ts/lq": "workspace:*",
+    "@linq.ts/lq": "workspace:^",
     "acorn": "^8.19.0"
   }
 }

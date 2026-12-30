@@ -9,7 +9,7 @@
 import type { Patch, WriteCommand, WriteCommandSource } from './cud'
 import { cloneRow, definedPatch, scalarCollectionKind, scalarRowKind } from './mem-sync'
 import type { Queryable, SyncQueryable } from './query'
-import { publishViewSource } from './view-source'
+import { publishViewSource } from './view-registry'
 import { assertReadableQueryable } from './write-only-common'
 
 export function assertSingle(expected: 'one' | undefined, count: number, op: string): void {
